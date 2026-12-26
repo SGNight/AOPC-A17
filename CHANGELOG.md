@@ -10534,3 +10534,7 @@ The running kernel still carries the bug.
 ## [2026-12-26] docs | **README grammar/language pass and docs/tools links** | *Improved README wording, fixed typos/formatting, and added documentation and tools reference tables linking key docs and scripts.*
 
 - **Not claimed:** that every tool script is documented individually in README (full list remains in `tools/`).
+
+## [2026-12-26] docs | **create `aopc-ui/README.md` and update `aopc-keymapper/README.md`** | *Added `aopc-ui/README.md` crediting Boringdroid (`https://github.com/boringdroid`) and documenting the SystemUI-linked architecture, components, Material 3/accent sync, recent shade (552dp, 3 columns) and startup receiver changes, build/check commands, and license. Updated `aopc-keymapper/README.md` with the `out/aopc-keymapper/` output paths, updated permissions (`INJECT_EVENTS` removed), `Identity.kt`/`ControlClient.kt`, sight controls (`pov`/`free look`), board labels, F12 hotkey, physical-match sensitivity default, 2026-12-24 engine fixes, 14-entry preset catalog, test commands, and license.*
+
+- **Not claimed:** that code or staged APKs were changed — docs only.

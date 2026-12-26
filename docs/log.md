@@ -10709,3 +10709,7 @@ at **L3**.
 ## [2026-12-26] docs | **README polished with docs and tools references** | *Reworded README for grammar/clarity, kept the user's updated status content, fixed the Panda Gaming Studio link formatting, and added Documentation/Tools sections pointing to key docs and build/debug scripts.*
 
 - **Not claimed:** full per-script docs for every tool; README links to representative scripts and `tools/`.
+
+## [2026-12-26] docs | **add `aopc-ui/README.md` and refresh `aopc-keymapper/README.md`** | *Created `aopc-ui/README.md` (referencing Boringdroid at `https://github.com/boringdroid`, SystemUI library architecture, panels, Material 3 accent sync, 552dp 3-column Action Center, `init` package receiver, verification commands, and AOPC-NC-SA 1.0 license). Updated `aopc-keymapper/README.md` to reflect `out/aopc-keymapper/` APK outputs, dropped `INJECT_EVENTS` permission and bar back button, sight controls, board labels, F12 hotkey, physical-match mouse sensitivity default, `Identity`/`ControlClient`, framework engine fixes, 14-entry catalog, and verification commands.*
+
+- **Not claimed:** any runtime or build change; documentation only.
