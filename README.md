@@ -5,7 +5,7 @@
 <h1 align="center">AOPC — Android on PC</h1>
 
 <p align="center">
-  <b>Native Android 17 (x86_64) for bare-metal PCs</b><br/>
+  <b>Android 17 r2 (x86_64) for bare-metal PCs</b><br/>
   Real hardware · Real GPUs · Mainline Linux kernel — not an emulator, not a VM image.
 </p>
 
@@ -33,7 +33,7 @@
 
 ## ✨ What is AOPC?
 
-**AOPC** (*Android on PC*) is a clean, reproducible **port layer** that brings **native Android 17** to standard `x86_64` PCs and laptops.
+**AOPC** (*Android on PC*) is a clean, native **Android 17** x86_64 port to standard `x86_64` PCs and laptops.
 
 Instead of committing gigabytes of upstream source code or binaries, this repository keeps only what belongs to the port:
 - 🎯 **Device target** (`android_17/device/aopc/`) — init scripts, SELinux policy, overlays, and hardware configs
