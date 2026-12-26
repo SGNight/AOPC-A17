@@ -10717,3 +10717,7 @@ at **L3**.
 ## [2026-12-26] docs | **update `patches/README.md` to match all 143 current patches** | *Refreshed the patch directory table, licensing (`grub/`), `libnb` upstream status (`bd49fd2` on `main`, `v0.3.0` pinned base for `0001`–`0023`), export depth examples, fold history, and the complete per-project listing (99 Android, 20 Linux `v7.3.11`, 23 `libnb`, 1 GRUB = 143 total).*
 
 - **Not claimed:** any change to patches or applied trees; documentation only.
+
+## [2026-12-26] port | **slim down GRUB config and move static boot flags into the kernel** | *Added `CONFIG_SECURITY_DMESG_RESTRICT=y`, `CONFIG_PROC_MEM_ALWAYS_FORCE=y`, `CONFIG_LOG_BUF_SHIFT=22`, and `# CONFIG_X86_KERNEL_IBT is not set` to `config/aopc.fragment`, and exported `patches/linux/0032-aopc-default-static-boot-flags-on-in-the-kernel.patch` defaulting `nouveau_atomic=1`, `amdgpu_runtime_pm=0`, `amdgpu_dc_debug_mask=0x410`, `aopc_release`, `aopc_fake_uname`, `aopc_fake_cpuinfo`, and `aopc_maps_enabled=true` (all still overridable/disableable on the command line). Rewrote the `grub.cfg` heredoc in `tools/mkdisk.sh` (41,284 → 3,218 bytes), removing duplicated comments and redundant flags and collapsing the identical Nvidia/AMD offload entries into one `AOPC (dGPU Offload)` submenu.*
+
+- **Not claimed:** rebuilt or verified on hardware yet (`./build.sh kernel` and `./build.sh image` are needed before booting the new defaults).

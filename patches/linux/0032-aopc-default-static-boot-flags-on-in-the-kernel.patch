@@ -1,0 +1,156 @@
+From 18ab5567c98a2b7643985b26e980abb0f9f7a5f6 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Sat, 26 Dec 2026 19:54:44 +0530
+Subject: [PATCH] aopc: default static boot flags on in the kernel
+
+Move static command-line defaults into the kernel so custom dual-boot
+GRUB entries do not have to repeat them:
+
+  - nouveau_atomic = 1 (required for drm_hwcomposer atomic mode)
+  - amdgpu_runtime_pm = 0, amdgpu_dc_debug_mask = 0x410
+  - aopc_release, aopc_fake_uname, aopc_fake_cpuinfo default on
+    (with =off / =0 to disable, and aopc_release= still overrides)
+  - aopc_maps_enabled = true for all apps (aopc_maps_filter=off
+    still disables)
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c |  4 ++--
+ drivers/gpu/drm/nouveau/nouveau_drm.c   |  4 ++--
+ fs/aopc_cpuinfo.c                       | 11 ++++++++---
+ fs/proc/task_mmu.c                      |  2 +-
+ kernel/aopc_release.c                   | 21 ++++++++++++++++-----
+ 5 files changed, 29 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index 3deecb712668..104554d99a12 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -163,7 +163,7 @@ char amdgpu_lockup_timeout[AMDGPU_MAX_TIMEOUT_PARAM_LENGTH];
+ int amdgpu_dpm = -1;
+ int amdgpu_fw_load_type = -1;
+ int amdgpu_aspm = -1;
+-int amdgpu_runtime_pm = -1;
++int amdgpu_runtime_pm = 0;
+ uint amdgpu_ip_block_mask = 0xffffffff;
+ int amdgpu_bapm = -1;
+ int amdgpu_deep_color;
+@@ -218,7 +218,7 @@ int amdgpu_smu_pptable_id = -1;
+  * EDP NO POWER SEQUENCING (bit 4) disabled by default
+  */
+ uint amdgpu_dc_feature_mask = 2;
+-uint amdgpu_dc_debug_mask;
++uint amdgpu_dc_debug_mask = 0x410;
+ uint amdgpu_dc_visual_confirm;
+ int amdgpu_async_gfx_ring = 1;
+ int amdgpu_mcbp = -1;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 5d724a2b7e36..1e50ee07f093 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -103,8 +103,8 @@ MODULE_PARM_DESC(modeset, "enable driver (default: auto, "
+ int nouveau_modeset = -1;
+ module_param_named(modeset, nouveau_modeset, int, 0400);
+ 
+-MODULE_PARM_DESC(atomic, "Expose atomic ioctl (default: disabled)");
+-static int nouveau_atomic = 0;
++MODULE_PARM_DESC(atomic, "Expose atomic ioctl (default: enabled for drm_hwcomposer)");
++static int nouveau_atomic = 1;
+ module_param_named(atomic, nouveau_atomic, int, 0400);
+ 
+ MODULE_PARM_DESC(runpm, "disable (0), force enable (1), optimus only default (-1)");
+diff --git a/fs/aopc_cpuinfo.c b/fs/aopc_cpuinfo.c
+index 05acb1f8594b..f0786dea52b9 100644
+--- a/fs/aopc_cpuinfo.c
++++ b/fs/aopc_cpuinfo.c
+@@ -76,7 +76,7 @@
+  */
+ #define AOPC_CPUINFO_MAX 8192
+ 
+-static bool aopc_cpuinfo_set;
++static bool aopc_cpuinfo_set = true;
+ 
+ /*
+  * The parameter.  The name has no '=' -- it is a switch, like
+@@ -84,8 +84,13 @@ static bool aopc_cpuinfo_set;
+  */
+ static int __init aopc_fake_cpuinfo_setup(char *s)
+ {
+-	aopc_cpuinfo_set = true;
+-	pr_info("aopc_fake_cpuinfo: the apps are told the phone's own cpuinfo\n");
++	if (s && (!strcmp(s, "=off") || !strcmp(s, "=0"))) {
++		aopc_cpuinfo_set = false;
++		pr_info("aopc_fake_cpuinfo: disabled\n");
++	} else {
++		aopc_cpuinfo_set = true;
++		pr_info("aopc_fake_cpuinfo: the apps are told the phone's own cpuinfo\n");
++	}
+ 	return 1;
+ }
+ __setup("aopc_fake_cpuinfo", aopc_fake_cpuinfo_setup);
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index fbc33b33cb94..0ef08246f0b0 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -611,7 +611,7 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ #define AOPC_MAPS_UID_MIN	10000
+ #define AOPC_MAPS_UID_MAX	20000
+ 
+-static bool aopc_maps_enabled;
++static bool aopc_maps_enabled = true;
+ static int aopc_maps_uid = -1;
+ 
+ /*
+diff --git a/kernel/aopc_release.c b/kernel/aopc_release.c
+index 349e34b66096..ca3356951c71 100644
+--- a/kernel/aopc_release.c
++++ b/kernel/aopc_release.c
+@@ -68,16 +68,18 @@
+  */
+ #define AOPC_MACHINE		"aarch64"
+ 
+-static char aopc_release_value[AOPC_RELEASE_LEN];
++#define AOPC_DEFAULT_RELEASE	"6.6.75-android17-11-00034-g8f3c1d9a2b-ab12345678"
++
++static char aopc_release_value[AOPC_RELEASE_LEN] = AOPC_DEFAULT_RELEASE;
+ /*
+  * The version banner, built once from the release: "Linux version
+  * <release>".  The banner is the third field of the utsname, and the
+  * kernel's own one carries the port's kernel string and the BUILD HOST's
+  * name -- so it says as much about the port as the release does.
+  */
+-static char aopc_version_value[128];
+-static bool aopc_release_set;
+-static bool aopc_machine_set;
++static char aopc_version_value[128] = "Linux version " AOPC_DEFAULT_RELEASE;
++static bool aopc_release_set = true;
++static bool aopc_machine_set = true;
+ 
+ /*
+  * The parameters.
+@@ -91,6 +93,12 @@ static int __init aopc_release_setup(char *s)
+ 	if (!s || !*s)
+ 		return 1;
+ 
++	if (!strcmp(s, "off") || !strcmp(s, "0")) {
++		aopc_release_set = false;
++		pr_info("aopc_release: disabled\n");
++		return 1;
++	}
++
+ 	strscpy(aopc_release_value, s, sizeof(aopc_release_value));
+ 	/*
+ 	 * The banner is built HERE, at the boot, and read afterwards: the
+@@ -111,7 +119,10 @@ __setup("aopc_release=", aopc_release_setup);
+ 
+ static int __init aopc_fake_uname_setup(char *s)
+ {
+-	aopc_machine_set = true;
++	if (s && (!strcmp(s, "=off") || !strcmp(s, "=0")))
++		aopc_machine_set = false;
++	else
++		aopc_machine_set = true;
+ 	return 1;
+ }
+ __setup("aopc_fake_uname", aopc_fake_uname_setup);
+-- 
+2.56.1
+

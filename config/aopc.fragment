@@ -1457,3 +1457,10 @@ CONFIG_HID_SENSOR_MAGNETOMETER_3D=y
 CONFIG_HID_SENSOR_ALS=y
 CONFIG_INTEL_ISH_HID=y
 CONFIG_ACPI_ALS=y
+
+# --- Cmdline defaults baked into the kernel for minimal dual-boot GRUB -----
+# Move static boot flags out of grub.cfg so custom dual-boot entries stay short.
+CONFIG_SECURITY_DMESG_RESTRICT=y
+CONFIG_PROC_MEM_ALWAYS_FORCE=y
+CONFIG_LOG_BUF_SHIFT=22
+# CONFIG_X86_KERNEL_IBT is not set
