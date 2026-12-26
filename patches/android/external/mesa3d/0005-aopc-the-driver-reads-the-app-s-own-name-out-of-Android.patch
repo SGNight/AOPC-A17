@@ -1,0 +1,112 @@
+From 177477d838ab8a416805d9fbc4f07b4b6744b7ad Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Thu, 15 Oct 2026 09:15:25 +0530
+Subject: [PATCH] aopc: the driver reads the app's own name out of Android
+
+The driver's own XML config is keyed by the application's name, and on
+Android the process name is not the package name: a secondary process is
+'package:remote', and the packers rename themselves. The config is enabled
+on Android, the real package name is reported, and an app is matched by
+its name with the ':suffix' ignored.
+
+--- aopc: enable xmlconfig (drirc) on Android
+
+Upstream meson.build excludes Android from xmlconfig support, which
+compiles out all drirc parsing (WITH_XMLCONFIG=0). Per-application
+GL overrides keyed on the Android package name need it. expat is
+already vendored and statically linked by our build.
+
+Change-Id: I36dcd5059403d91ef0548448dcabe82f9ca7aabb
+
+--- aopc: report the real package name on Android
+
+getprogname() returns app_process for every app, so drirc
+executable= matching never fires. Read argv[0] via /proc/self/cmdline
+(the zygote-written package name) when it looks like one.
+
+Change-Id: I1aa5711fba8e8d8cb5cc24c93a93194794440646
+
+--- aopc: match drirc apps ignoring the :suffix
+
+App processes run as package:suffix (plugin, push, ...). Truncate at
+the first colon before comparing, so one entry covers all of a
+package's processes.
+
+Change-Id: Ie8127b80ff1323ec37117d369a44a88c7445e5e8
+Rebased onto Mesa 26.3.3: upstream rewrote meson.build's TLS descriptor probe
+(it now builds a shared library to test -mtls-dialect, and adds
+-fzero-init-padding-bits=unions to the warning flags), seventeen lines above
+the hunk, so it moved from 1918 to 1935.  The change itself is untouched.
+
+---
+ meson.build          |  4 ++--
+ src/util/u_process.c | 12 ++++++++++++
+ src/util/xmlconfig.c | 18 ++++++++++++++++--
+ 3 files changed, 30 insertions(+), 4 deletions(-)
+diff --git a/meson.build b/meson.build
+index 7fe7b53..b4dc9ad 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1935,8 +1935,8 @@ endif
+ 
+ # We don't require expat on Android or Windows
+ use_xmlconfig = get_option('xmlconfig') \
+-  .require(not (with_platform_android or with_platform_windows),
+-           error_message : 'xmlconfig not available on Android or Windows') \
++  .require(not with_platform_windows,
++           error_message : 'xmlconfig not available on Windows') \
+   .require(dep_expat.found(),
+            error_message : 'requires expat') \
+   .allowed()
+diff --git a/src/util/u_process.c b/src/util/u_process.c
+index 6846acd..ade1f86 100644
+--- a/src/util/u_process.c
++++ b/src/util/u_process.c
+@@ -111,6 +111,18 @@ __getProgramName()
+ static char *
+ __getProgramName()
+ {
++#if DETECT_OS_ANDROID
++   /* getprogname() returns "app_process" for every app. The real package name
++    * is argv[0] as written by the zygote, readable from /proc/self/cmdline. */
++   int f = open("/proc/self/cmdline", O_RDONLY);
++   if (f >= 0) {
++      char buf[256] = {0};
++      ssize_t n = read(f, buf, sizeof(buf) - 1);
++      close(f);
++      if (n > 0 && strchr(buf, '.') != NULL)
++         return strndup(buf, n);
++   }
++#endif
+    const char *program_name = getprogname();
+    if (program_name) {
+       return strdup(program_name);
+diff --git a/src/util/xmlconfig.c b/src/util/xmlconfig.c
+index c83bc0c..798d30d 100644
+--- a/src/util/xmlconfig.c
++++ b/src/util/xmlconfig.c
+@@ -866,8 +866,22 @@ parseAppAttr(struct OptConfData *data, const char **attr)
+          application_versions = attr[i+1];
+       else XML_WARNING("unknown application attribute: %s.", attr[i]);
+    }
+-   if (exec && strcmp(exec, data->execName)) {
+-      data->ignoringApp = data->inApp;
++   if (exec) {
++#ifdef __ANDROID__
++      /* App processes are "package:suffix" (e.g. com.pkg:plugin); the drirc
++       * entry names the base package. Compare against the truncated name. */
++      char execBase[256];
++      strncpy(execBase, data->execName, sizeof(execBase) - 1);
++      execBase[sizeof(execBase) - 1] = '\0';
++      char *colon = strchr(execBase, ':');
++      if (colon)
++         *colon = '\0';
++      if (strcmp(exec, execBase))
++         data->ignoringApp = data->inApp;
++#else
++      if (strcmp(exec, data->execName))
++         data->ignoringApp = data->inApp;
++#endif
+    } else if (exec_regexp) {
+       regex_t re;
+ 

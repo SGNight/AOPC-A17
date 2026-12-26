@@ -1,0 +1,22 @@
+// The port's own wallpapers, offered by the AOSP wallpaper picker.
+//
+// A plain android_app with no code of its own beyond the marker receiver. The
+// picker finds the partner customization app by the broadcast receiver that
+// answers com.android.launcher3.action.PARTNER_CUSTOMIZATION, and then reads
+// the wallpapers out of that app's resources, so the app is a resource holder.
+//
+// It is signed with the platform key, because the picker only accepts a SYSTEM
+// app as the partner, and it asks for no permission.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "AopcWallpapers",
+    srcs: ["src/main/java/**/*.java"],
+    manifest: "src/main/AndroidManifest.xml",
+    resource_dirs: ["src/main/res"],
+    certificate: "platform",
+    platform_apis: true,
+}

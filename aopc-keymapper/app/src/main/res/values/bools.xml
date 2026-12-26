@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Whether the system bars draw their icons dark.
+
+      The bars sit on the app's own surface colour, and the surface is the device's: the
+      day half is a light surface and the night half is a dark one. The icons have to
+      follow, or a dark icon sits on a dark bar and the clock cannot be read. The night
+      half answers false, in values-night/bools.xml.
+    -->
+    <bool name="md3_light_system_bars">true</bool>
+</resources>

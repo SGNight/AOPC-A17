@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The calendar widget's preview, as the widget picker shows it.
+
+  The picker inflates this layout on its own, so it has to carry its own sample text:
+  a previewLayout that points at the live shell shows an empty box, because the
+  shell's title and body are filled in by the widget at runtime.
+
+  It is today's date, the way the widget shows it.
+
+  Only classes a RemoteViews may inflate are used here (TextView, LinearLayout,
+  FrameLayout), because the picker inflates it the same way a widget is inflated.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/aopc_widget_surface"
+    android:gravity="center_vertical"
+    android:orientation="vertical"
+    android:padding="@dimen/aopc_widget_padding">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_aopc_calendar"
+            android:tint="@color/aopc_widget_on_surface_variant" />
+
+        <TextView
+            style="@style/AopcWidgetLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/aopc_widget_calendar_label" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="@dimen/aopc_widget_gap"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:orientation="vertical">
+
+        <TextView
+            style="@style/AopcWidgetDisplay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="21" />
+
+        <TextView
+            style="@style/AopcWidgetValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="Tue" />
+
+        <TextView
+            style="@style/AopcWidgetLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/aopc_widget_calendar_preview_month" />
+    </LinearLayout>
+</LinearLayout>

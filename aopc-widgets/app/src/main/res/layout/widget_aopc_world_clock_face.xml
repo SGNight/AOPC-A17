@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  One city, in its own pill: its name, its time, and its offset from the device's zone.
+
+  The pill is the whole card now. There is one city on screen at a time and the flipper
+  slides to the next, so there is nothing to line up beside and the pill can be as wide
+  as the card.
+
+  The layout_gravity is what centres it. A flipper puts each city in its own frame, and a
+  frame puts a child that does not ask for a gravity in the top corner: without it the pill
+  sits at the top of the card with the space below it, and the gravity on the pill's own
+  children would only centre the text inside it.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/aopc_widget_clock_face"
+    style="@style/AopcWidgetPill"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_gravity="center"
+    android:gravity="center"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/aopc_widget_clock_city"
+        style="@style/AopcWidgetLabel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1" />
+
+    <!--
+      The time.
+
+      A TextClock, not a Chronometer. A Chronometer shows the time *elapsed* since a
+      base, and its format string is applied to that elapsed-time string, so "HH:mm"
+      has no % conversion in it and comes out literally as "HH:mm". A TextClock shows the
+      time of day and is told which zone to show it in.
+    -->
+    <TextClock
+        android:id="@+id/aopc_widget_clock_time"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:format12Hour="h:mm a"
+        android:format24Hour="HH:mm"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/aopc_widget_primary"
+        android:textSize="@dimen/aopc_widget_clock_text"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/aopc_widget_clock_offset"
+        style="@style/AopcWidgetLabel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1" />
+</LinearLayout>

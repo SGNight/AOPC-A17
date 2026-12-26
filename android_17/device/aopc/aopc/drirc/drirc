@@ -1,0 +1,324 @@
+<?xml version="1.0" standalone="yes"?>
+<driconf>
+    <device>
+        <!--
+            The GL identity of the port: a Qualcomm Adreno.
+
+            The port claims to be a Galaxy Tab S9 Ultra (SM-X910), whose GPU
+            is the Adreno 740, so the renderer says "Adreno (TM) 740" and the
+            vendor is Qualcomm (Qualcomm's own driver reports that).
+
+            The extension list is the list a real Adreno driver reports: the 98
+            names captured on a real mobile device and filtered by what the platform's GLES
+            loader can answer (docs/games-debugging/data/adreno-extension-list.txt,
+            tools/gl-extension-safety.py).  A name is advertised only when the
+            loader exports every entry point it defines, or when it defines none
+            at all: the loader owns eglGetProcAddress, so a name it does not know
+            resolves to a NULL and the game jumps to pc 0x4 (measured 2026-11-21,
+            three runs out of three, with GL_ARM_shader_framebuffer_fetch).
+
+            Not every GL_QCOM_* name the phone reports has an entry point: three
+            of the thirteen it reports (motion_estimation, shading_rate,
+            frame_extrapolation) have none, and those three are not in the list.
+            The loader exports the Khronos registry and the entry points of the
+            vendor names it advertises.
+
+            The list is ONE LINE because the option's value is a single string:
+            the parser reads a value attribute, not a paragraph, so the names are
+            space separated and the file's own width is the price of it.  The
+            names are in the order the phone reports them.
+
+            The list is COPIED into every application entry, because the parser
+            has no way to share one: it reads a flat file of device, application
+            and option elements, with no profile and no include.  So the copies
+            are checked against the list they are made of by
+            tools/check-dric-extensions.py, which the precheck runs: one entry
+            edited and eleven left behind is a fault, not a difference.
+        -->
+        <!--
+            The Vulkan identity of the port: the same device, the same answers.
+
+            An application that asks for Vulkan reads the GPU's identity out of
+            seven fields, and the driver answers them: the vendor id, the
+            device id, the driver version, the driver id, the device name, the
+            driver name and the driver info.  The values below are the ones a
+            real Qualcomm driver reports, and they are the same GPU the GL
+            half above already claims: "Adreno (TM) 740" in both.
+
+                vendorID     0x5143      Qualcomm
+                deviceID     0x43050a01  the Adreno 740 of a Snapdragon 8 Gen 2
+                driverVersion 2150252597  0x802A4035, "512.576.53"
+                driverID     8           VK_DRIVER_ID_QUALCOMM_PROPRIETARY
+                driverName   Qualcomm Technologies Inc. / Adreno Vulkan Driver
+
+            The driver version is the loudest of them: Mesa's own is the Mesa
+            version (26.3.1), which an application reads as a version number
+            and nothing else, and which is the driver talking about itself.
+
+            The driver's own name has a NEWLINE in it, and the file has to
+            carry it: XML normalises a literal newline in an attribute value
+            to a space, so the newline is written as the character reference
+            &#10;, which is resolved after the normalisation and survives.
+            A space there would be a name no Qualcomm driver has ever reported.
+
+            The options are per application like every other option here: the
+            driver reads them for the application that opened the device, so an
+            application this file does not name is told the real driver.
+
+            The apiVersion is deliberately NOT here.  It is not an identity but
+            a promise about what the driver can do, and the instance's own
+            version is a different call (vkEnumerateInstanceVersion), so a
+            device that claims one version while the instance claims another
+            is a mismatch an application can see.
+        -->
+        <application name="Angry Birds 2" executable="com.rovio.baba">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_glsl_version" value="310" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Shadow Fight Arena" executable="com.nekki.shadowfightarena">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_glsl_version" value="300" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Shadow Fight 2" executable="com.nekki.shadowfight">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Candy Crush Saga" executable="com.king.candycrushsaga">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_glsl_version" value="300" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Among Us" executable="com.innersloth.spacemafia">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_glsl_version" value="300" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Call of Duty: Mobile" executable="com.activision.callofduty.shooter">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <!-- The GL extensions an Adreno reports.  The renderer string says
+                 "Adreno (TM) 740" and the extension list has to agree with it:
+                 a Qualcomm part reports the GL_QCOM_* extensions, and a list
+                 without them belongs to no Adreno at all.  The list is the 98
+                 names the file's own comment above describes, and
+                 force_gl_extensions REPLACES the list the driver would report
+                 where mesa_extension_override only appended names to it
+                 (src/mesa/main/extensions.c:
+                 _mesa_one_time_init_extension_overrides).
+                 No force_glsl_version here: a pinned GLSL version breaks this
+                 game's intro video (measured 2026-10-28, the magenta screen). -->
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Fortnite" executable="com.epicgames.fortnite">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <!-- The GL extensions an Adreno reports.  The renderer string says
+                 "Adreno (TM) 740" and the extension list has to agree with it:
+                 a Qualcomm part reports the GL_QCOM_* extensions, and a list
+                 without them belongs to no Adreno at all.  The list is the 98
+                 names the file's own comment above describes, and
+                 force_gl_extensions REPLACES the list the driver would report
+                 where mesa_extension_override only appended names to it
+                 (src/mesa/main/extensions.c:
+                 _mesa_one_time_init_extension_overrides).
+                 No force_glsl_version here: a pinned GLSL version breaks this
+                 game's intro video (measured 2026-10-28, the magenta screen). -->
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Free Fire Max" executable="com.dts.freefiremax">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Brawl Stars" executable="com.supercell.brawlstars">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Critical Strike 2" executable="com.critical.strike2">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Modern Ops" executable="com.gamedevltd.modernstrike">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Mob Control" executable="com.edkongames.mobs">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <!--
+            The port's own test app.
+
+            The AOPC Build Tester app is the port's measurement of its
+            own spoof: it is an arm64 app, so it runs in the process a
+            game runs in, and it asks the GPU what it is.  Naming it here is
+            what makes the measurement mean something: without an entry
+            the driver tells the app the truth, which is what the
+            per-application options are for (an application this file does
+            not name is told the real driver).
+        -->
+        <application name="AOPC Build Tester" executable="aopc.osarch.probe">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Google Play Store" executable="com.android.vending">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_glsl_version" value="310" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+        <application name="Clash of Clans" executable="com.supercell.clashofclans">
+            <option name="force_gl_vendor" value="Qualcomm" />
+            <option name="force_gl_renderer" value="Adreno (TM) 740" />
+            <option name="force_gl_version_suffix" value="V@0610.0 (GIT@5e2a3c1)" />
+            <option name="force_glsl_version" value="310" />
+            <option name="force_gl_extensions" value="GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_EGL_sync GL_OES_vertex_half_float GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_compressed_ETC1_RGB8_texture GL_AMD_compressed_ATC_texture GL_KHR_texture_compression_astc_ldr GL_KHR_texture_compression_astc_hdr GL_OES_texture_compression_astc GL_OES_texture_npot GL_EXT_texture_filter_anisotropic GL_EXT_texture_format_BGRA8888 GL_EXT_read_format_bgra GL_OES_texture_3D GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_QCOM_alpha_test GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_depth_texture GL_OES_depth_texture_cube_map GL_EXT_sRGB GL_OES_texture_float GL_OES_texture_float_linear GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_texture_type_2_10_10_10_REV GL_EXT_texture_sRGB_decode GL_EXT_texture_format_sRGB_override GL_OES_element_index_uint GL_EXT_copy_image GL_EXT_geometry_shader GL_EXT_tessellation_shader GL_OES_texture_stencil8 GL_EXT_shader_io_blocks GL_OES_shader_image_atomic GL_OES_sample_variables GL_EXT_texture_border_clamp GL_EXT_EGL_image_external_wrap_modes GL_EXT_multisampled_render_to_texture GL_EXT_multisampled_render_to_texture2 GL_OES_shader_multisample_interpolation GL_EXT_texture_cube_map_array GL_EXT_draw_buffers_indexed GL_EXT_gpu_shader5 GL_EXT_robustness GL_EXT_texture_buffer GL_EXT_shader_framebuffer_fetch GL_OES_texture_storage_multisample_2d_array GL_OES_sample_shading GL_OES_get_program_binary GL_EXT_debug_label GL_KHR_blend_equation_advanced GL_KHR_blend_equation_advanced_coherent GL_QCOM_tiled_rendering GL_ANDROID_extension_pack_es31a GL_EXT_primitive_bounding_box GL_OES_standard_derivatives GL_OES_vertex_array_object GL_EXT_disjoint_timer_query GL_KHR_debug GL_EXT_YUV_target GL_EXT_sRGB_write_control GL_EXT_texture_norm16 GL_EXT_discard_framebuffer GL_OES_surfaceless_context GL_OVR_multiview2 GL_EXT_texture_sRGB_R8 GL_KHR_no_error GL_EXT_debug_marker GL_OES_EGL_image_external_essl3 GL_OVR_multiview_multisampled_render_to_texture GL_EXT_buffer_storage GL_EXT_external_buffer GL_EXT_blit_framebuffer_params GL_EXT_clip_cull_distance GL_EXT_protected_textures GL_EXT_shader_non_constant_global_initializers GL_QCOM_texture_foveated GL_QCOM_texture_foveated2 GL_QCOM_texture_foveated_subsampled_layout GL_QCOM_shader_framebuffer_fetch_noncoherent GL_QCOM_shader_framebuffer_fetch_rate GL_EXT_memory_object GL_EXT_memory_object_fd GL_EXT_EGL_image_array GL_NV_shader_noperspective_interpolation GL_KHR_robust_buffer_access_behavior GL_EXT_EGL_image_storage GL_EXT_blend_func_extended GL_EXT_clip_control GL_OES_texture_view GL_EXT_fragment_invocation_density GL_QCOM_YUV_texture_gather GL_IMG_texture_filter_cubic GL_QCOM_render_shared_exponent" />
+            <option name="force_egl_version" value="1.5" />
+            <option name="force_vk_devicename" value="Adreno (TM) 740" />
+            <option name="force_vk_vendor" value="0x5143" />
+            <option name="force_vk_device_id" value="0x43050a01" />
+            <option name="force_vk_driver_id" value="8" />
+            <option name="force_vk_driver_version" value="2150252597" />
+            <option name="force_vk_driver_name" value="Qualcomm Technologies Inc.&#10;Adreno Vulkan Driver" />
+            <option name="force_vk_driver_info" value="Driver Build: 5a00bbd4b7, I0f5aa60515, 1673930385&#10;Date: 01/16/23&#10;Compiler Version: EV031.36.08.13&#10;Driver Branch: mybranchebc43463-2207-f1f8-be1d-08f1eafda2d0" />
+        </application>
+    </device>
+</driconf>

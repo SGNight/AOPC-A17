@@ -1,0 +1,74 @@
+From 6822d5171209955195317c8154934c87af8fc336 Mon Sep 17 00:00:00 2001
+From: AOPC Port <port@localhost>
+Date: Wed, 2 Dec 2026 16:17:56 +0530
+Subject: [PATCH] aopc: the insets control leash comes back with the source
+
+The window that PROVIDES an insets source is leashed by the framework, and
+that leash carries the source's visibility: it is created hidden when the
+source is not client visible (updateControlForTarget) and its alpha is never
+changed afterwards. The provider window is a child of the leash, so it stays
+faded out -- invisible, and deaf to touches -- until the leash is re-created,
+and the leash is only re-created when the CONTROL TARGET changes.
+
+The AOPC taskbar provides the navigationBars inset, so it is the provider of
+that source, and this is the reported "the taskbar does not come back when I
+close a fullscreen app, I have to press the Win key":
+
+  * a fullscreen game is immersive, so it asks for the system bars to be
+    hidden -- the source is not client visible;
+  * Alt+F4 removes the task and the launcher becomes the control target, which
+    re-creates the leash -- but the source is still "not client visible" at
+    that moment, so the fresh leash is born hidden;
+  * the taskbar's own rule then says "show", and nothing re-creates the leash:
+    the taskbar's surface stays at alpha 0 and the bar never comes back. The
+    Win key changes the control target again, which is why it brought the
+    taskbar back.
+
+Measured on the port: dumpsys SurfaceFlinger reported the taskbar's layer as
+"invisible reason=alpha = 0 and no blur" while dumpsys window reported the
+same window as visible with a drawn surface, and the taskbar was absent from
+the accessibility tree. SurfaceFlinger multiplies the parent's alpha into the
+child (LayerSnapshotBuilder: snapshot.color.a = parentSnapshot.color.a *
+requested.color.a), so the leash's alpha is the alpha of the taskbar's layer.
+
+Un-fade the leash when the source becomes client visible again: the source is
+visible, so the window that provides it has to be visible too.
+
+Change-Id: I7c3f2a91b4d0e6c85f1a2b7d3e094c6a5d81f30
+---
+ .../server/wm/InsetsSourceProvider.java       | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/services/core/java/com/android/server/wm/InsetsSourceProvider.java b/services/core/java/com/android/server/wm/InsetsSourceProvider.java
+index a89ef9a871a8f..721647fac3e68 100644
+--- a/services/core/java/com/android/server/wm/InsetsSourceProvider.java
++++ b/services/core/java/com/android/server/wm/InsetsSourceProvider.java
+@@ -596,6 +596,28 @@ class InsetsSourceProvider {
+         }
+         mClientVisible = clientVisible;
+         updateVisibility();
++        // The control leash carries the visibility of the window that PROVIDES this source:
++        // it is created hidden when the source is not client visible (see
++        // updateControlForTarget) and its alpha is never changed afterwards. The provider
++        // window is a child of that leash, so it stays faded out -- invisible, and deaf to
++        // touches -- until the leash is re-created, and the leash is only re-created when
++        // the CONTROL TARGET changes.
++        //
++        // That is the AOPC taskbar's bug: the taskbar provides the navigationBars inset, so
++        // it is the provider of that source, and the leash around it is re-created when the
++        // app in front goes away (Alt+F4 removes the task, the launcher becomes the control
++        // target) -- at a moment when the source is still "not client visible", because the
++        // app that was immersive had asked for the bars to be hidden. The fresh leash is
++        // therefore born hidden, the taskbar's rule then says "show", and nothing re-creates
++        // the leash: the taskbar never comes back, and only the Win key (which changes the
++        // control target again) brings it back.
++        //
++        // Un-fade the leash when the source becomes client visible again. The source is
++        // visible, so the window that provides it has to be visible too.
++        final SurfaceControl leash = mControl != null ? mControl.getLeash() : null;
++        if (clientVisible && leash != null && mWin != null) {
++            mWin.getSyncTransaction().setAlpha(leash, 1f);
++        }
+         // The visibility change needs a traversal to apply.
+         mDisplayContent.setLayoutNeeded();
+         mDisplayContent.mWmService.mWindowPlacerLocked.requestTraversal();

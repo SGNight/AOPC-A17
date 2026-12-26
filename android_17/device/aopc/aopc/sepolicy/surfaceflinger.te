@@ -1,0 +1,98 @@
+# libdrm reads the GPU's PCI uevent to identify the driver. See device.te.
+allow surfaceflinger sysfs_pci:file r_file_perms;
+allow surfaceflinger sysfs_pci:dir r_dir_perms;
+allow bootanim sysfs_pci:file r_file_perms;
+allow bootanim sysfs_pci:dir r_dir_perms;
+
+# system_server and vold read the same PCI attributes (display info and block
+# device topology). These live here rather than in private/ because sysfs_pci is
+# declared in this directory's device.te -- system_ext private policy cannot see
+# a vendor-declared type and fails with "unknown type sysfs_pci".
+allow system_server sysfs_pci:file r_file_perms;
+allow system_server sysfs_pci:dir r_dir_perms;
+allow vold sysfs_pci:file rw_file_perms;
+allow vold sysfs_pci:dir r_dir_perms;
+
+# GPU clients need the same fallback, on any machine that is not one of the two
+# whose GPU BDF is spelled out in genfs_contexts.
+#
+# AOSP grants gpu_sphal_domain sysfs_gpu, and genfs_contexts labels the GPU
+# sysfs_gpu -- but genfscon takes LITERAL path prefixes with no wildcards, so
+# only the Intel laptop's 0000:00:02.0 and the workstation's
+# 0000:00:08.1/0000:17:00.0 actually carry that label. Every other machine's GPU
+# falls through to the broad /devices/pci0000:00 rule and is sysfs_pci, which
+# gpu_sphal_domain is not granted anywhere -- so on an unknown board every app
+# doing GL is denied reading its own GPU's sysfs.
+#
+# That is not theoretical any more: the DEFAULT GRUB entry boots
+# androidboot.selinux=enforcing (mkdisk.sh:291 sets default=0, and entry 0 at
+# :369-377 is the enforcing one). A genfs_contexts comment nearby claims "this
+# device boots permissive besides"; that is true of every entry EXCEPT the one
+# almost everybody will use.
+#
+# Granting the fallback type is the only fix that does not need a new line per
+# board. Read-only, and it is the same grant surfaceflinger, bootanim and
+# system_server already have above.
+#
+# Isolated app types have to be carved out. gpu_sphal_domain is an ATTRIBUTE and
+# it includes isolated_compute_app, which AOSP's sepolicy_test refuses to see
+# granted sysfs:
+#     Found prohibited permission granted for isolated like types. Please
+#     replace your allow statements that involve "-isolated_app" with
+#     "-isolated_app_all".
+#     allow isolated_compute_app sysfs_pci:file map ...
+# That is a build failure, not a runtime denial, and the message names the fix.
+# Isolated processes have no business reading GPU topology anyway.
+allow { gpu_sphal_domain -isolated_app_all } sysfs_pci:file r_file_perms;
+allow { gpu_sphal_domain -isolated_app_all } sysfs_pci:dir r_dir_perms;
+
+# Apps too. minigbm's mapper is a same-process HAL, so every app process runs
+# the same libdrm probe that SurfaceFlinger does -- 4346 denials from priv_app
+# alone in one boot. This is why the subtree got its own type: coredomain.te
+# objects to unlabelled kernel interfaces, not to labelled ones, so sysfs_pci is
+# grantable where plain sysfs was not.
+# Named app domains rather than the appdomain attribute. 'appdomain' pulls in
+# isolated_app, which isolated_app_all.te neverallows every sysfs_type bar a
+# short allowlist; and writing '{ appdomain -isolated_app }' to exclude it makes
+# sepolicy_test fail on an attribute this tree does not define
+# ("isolated_compute_allowed_property_type" does not exist). These three are the
+# ones that actually appear in the denial log.
+allow { priv_app platform_app system_app } sysfs_pci:file r_file_perms;
+allow { priv_app platform_app system_app } sysfs_pci:dir r_dir_perms;
+
+# system_suspend also reads a wakeup name under here, and is left denied:
+# it is a PRIVATE type, so vendor policy cannot name it ("unknown type
+# system_suspend"), and system_ext private policy cannot see sysfs_pci, which is
+# declared here. The read is informational -- a wakeup source's name -- so
+# neither half is worth relocating for.
+
+# The GPU's own PCI node is sysfs_gpu now (see genfs_contexts), so the domains
+# that read device topology need it under that type as well. Apps are not listed
+# here on purpose: AOSP's gpu_sphal_domain already grants them sysfs_gpu.
+allow surfaceflinger sysfs_gpu:file r_file_perms;
+allow surfaceflinger sysfs_gpu:dir r_dir_perms;
+allow bootanim sysfs_gpu:file r_file_perms;
+allow bootanim sysfs_gpu:dir r_dir_perms;
+allow system_server sysfs_gpu:file r_file_perms;
+allow system_server sysfs_gpu:dir r_dir_perms;
+allow { priv_app platform_app system_app } sysfs_gpu:file r_file_perms;
+allow { priv_app platform_app system_app } sysfs_gpu:dir r_dir_perms;
+
+# Apps need to walk THROUGH /sys/devices/pci0000:00 to reach the GPU.
+#
+# The GPU itself and libdrm's route to it are sysfs_gpu now (genfs_contexts),
+# which AOSP already grants every GL client. What was still missing is the one
+# directory in between:
+#
+#     avc: denied { search } for comm="RenderThread" name="pci0000:00"
+#          scontext=u:r:untrusted_app tcontext=u:object_r:sysfs_pci
+#
+# so enumeration stopped one level short and every app aborted on
+# EGL_NOT_INITIALIZED.
+#
+# 'search' only, exactly as hal_graphics_composer_default already does for the
+# backlight: it permits walking down to the GPU without reading a single PCI
+# attribute on the way. That is why it does not run into the neverallows
+# private/aopc_graphics.te warns about -- those forbid sysfs *file* reads
+# (app_neverallows.te 118-124, all ":file"), not directory traversal.
+allow appdomain sysfs_pci:dir search;

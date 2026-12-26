@@ -1,0 +1,7 @@
+# The host tests compile in a temporary directory, but a stray object file is
+# still a stray object file.
+*.o
+*.out
+
+# The instrument that is compiled on the host.
+tools/aopc-path-probe

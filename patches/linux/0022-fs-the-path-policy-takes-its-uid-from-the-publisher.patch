@@ -1,0 +1,838 @@
+From 60b2c0674a227861279f54f8be5fe1bb2f05cd53 Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Sat, 12 Dec 2026 11:25:18 +0530
+Subject: [PATCH] fs: the path policy takes its uid from the publisher
+
+THE NAME ALONE IS NOT ENOUGH
+
+The name alone is not enough, and a game says so.  The packer that ships
+with Clash of Clans renames the process -- the thread name AND argv[0] --
+to a system app's name, and it does it 0.12 s into the process's life,
+before its own environment check:
+
+    0 comm=ll.clashofclans cmd=com.supercell.clashofclans
+    6 comm=com.android.nfc   cmd=com.android.nfc
+
+A rule that matched the NAME only stopped matching at that moment, and the
+game saw the host: the port's own paths, the host's core count, the host's
+memory, x86_64, and the port's own kernel string (measured 2026-12-12).
+
+The uid cannot be renamed: it is assigned at install time, it does not
+change for the life of the process, and an app cannot change its own.  So a
+rule carries the uid as well, and a process the uid names is armed whatever
+it calls itself.
+
+The fast path is the uid's: it is a scan of a handful of numbers, and a
+process it names has its command line not read at all.
+
+The rule's uid starts UNKNOWN, and the parser is where that is said.  A rule
+that carries whatever the stack held can never be resolved -- the resolver
+fills the rules that are UNKNOWN -- and its garbage is published as a uid of
+its own, which is how root ended up armed on every process (measured on the
+port: the port's own daemon saw the tablet's memory and the port's own
+hidden paths).
+
+THE UID IS THE PUBLISHER'S
+
+The uid of a rule came from two places, and both of them were wrong.
+
+The first was the package manager's own list, /data/system/packages.list,
+read by the kernel when the table was written.  The list's format belongs
+to the package manager and is not stable: Settings.java says "DO NOT
+MODIFY THIS FORMAT UNLESS YOU CAN ALSO MODIFY ITS USERS FROM NATIVE
+CODE", and it names exactly one reader --
+system/core/libpackagelistparser/packagelistparser.cpp.  The kernel was
+a second, unlisted reader of it, and it worked only because the port
+runs SELinux permissive: the file is 0600 root, and the kernel opens it
+as every user.
+
+The second was the learning: a rule whose package had no uid yet was
+given the uid of the first process that answered to that package's
+NAME.  Any process that took the name took the rule with it -- and the
+port's own probe does exactly that, it answers to a game's name to
+measure what the game sees.  The uid list only ever grew, so a wrong
+binding stayed for the life of the boot.
+
+Measured on the port (2026-12-12), the armed uid list carried 10089
+and 10115: com.android.launcher3 and com.android.cts.priv.ctsshim,
+which are on no rule and on no package of the app list.  They could
+only have come in through the learning.
+
+So the uid is the PUBLISHER's now.  The rule names the package and the
+uid together:
+
+    <package> <uid> <path>
+
+and the port's own control daemon resolves the uid of every package on
+the app list and writes it into the rule.  A rule written without a uid
+-- the old "<package> <path>" -- is still accepted, and is matched by
+its name alone, which is what the table was before the uid was in it.
+
+The daemon is the right place for the read: it is the port's own
+program, it is tested on the host, it can refuse loudly, and it knows
+the app list.  It reads the list in userspace, where a refusal can be
+said out loud, and it reads the knob back afterwards to check that the
+armed uids are the ones it published.
+
+The learning is gone with the reader: the table is not changed by a
+process any more, so a process that answers to a package's name cannot
+take the rule with it.
+
+The rule's uid field is set where the rule is made, and it is the
+publisher's uid or UNKNOWN -- a rule that carried whatever the stack
+held would publish its garbage as a uid of its own, which is how root
+ended up armed on every process.
+
+THE DUMP CARRIES THE UID
+
+The table's format is "<package> <uid> <path>" and the dump was
+"<package> <path>": the uid was dropped on the way out, so a rule with no
+uid -- matched by its name alone, which is what a packer that renames
+itself walks out of -- could not be told apart from a rule with one. And
+the dump was the port's own tool's way back in: it took the second column
+as the path, and in the three-column form the second column is the uid.
+
+So the dump carries the uid, and the tool takes the last field.
+
+THE ARMED UIDS ARE REBUILT ON EVERY WRITE
+
+The fast path's list of uids only ever grew: a uid was added when a
+rule was published and was never taken away, so the armed set was the
+union of every table the port had ever published.
+
+That was the safe direction -- over-arming hides the port's paths from a
+process that should not have seen them, and it leaks nothing -- but it
+was not TRUE, and nothing could see that it was not: the armed set is
+the kernel's own, and the only way to know it is to read it back.
+
+So the list is rebuilt from the rules that were just published.  The
+armed set is then exactly the set the publisher named, and a uid that
+left the table stops being armed.
+
+The count is published LAST and with a release store, and the entries
+are written before it, so a reader that sees the count sees the entries
+that belong to it.  A reader that catches the list half-built finds the
+count of the list before, which is a moment of under-arming and not of
+over-arming.  The slot that is not used holds the UNKNOWN uid, which is
+not a process's uid, so the empty part of the list matches nothing.
+
+This is what makes the daemon's read-back check worth doing: the armed
+set is now the publisher's set and not the union of the publisher's
+sets, so a mismatch means the kernel did not take what it was given.
+
+THE UIDS ARE PUBLISHED BEFORE THE TABLE
+
+The table was published in three steps: the count, then the uid list, then
+the generation. Between the first and the second the new rules were
+visible with the PREVIOUS table's uids -- and a game that had just joined
+the app list was matched by its name alone in that window, which is what a
+packer that renames itself walks out of.
+
+The daemon republishes whenever a package is installed, so the window
+repeated at every publish. The uid list and the generation are built first
+now, and the count -- which is what makes the table visible -- is published
+last.
+---
+ fs/aopc_path_policy.c | 457 +++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 407 insertions(+), 50 deletions(-)
+
+diff --git a/fs/aopc_path_policy.c b/fs/aopc_path_policy.c
+index dc79b06bdf43..b648d791507f 100644
+--- a/fs/aopc_path_policy.c
++++ b/fs/aopc_path_policy.c
+@@ -18,14 +18,68 @@
+  *
+  * WHAT A RULE IS
+  *
+- *	<package> <path>
++ *	<package> <uid> <path>
+  *
+  * The package is the process's own command line -- the name the zygote
+- * gave the app -- and not a uid: a uid is assigned at install time, while
+- * the name is what both sides already know.  The path matches the path
+- * itself and everything under it.  A rule says: to a process with that
+- * name, that path is not there.  The answer is ENOENT and not EACCES: the
+- * path must not exist, and a permission error would be a different thing.
++ * gave the app -- and the rule ALSO carries the uid of that package.
++ * The path matches the path itself and everything under it.  A rule says:
++ * to a process with that name, that path is not there.  The answer is
++ * ENOENT and not EACCES: the path must not exist, and a permission error
++ * would be a different thing.
++ *
++ * WHY THE UID IS IN THE RULE (2026-12-12)
++ *
++ * The name alone is not enough, and a game says so.  The packer that
++ * ships with Clash of Clans renames the process -- the thread name AND
++ * argv[0] -- to a system app's name, and it does it 0.12 s into the
++ * process's life, before its own environment check:
++ *
++ *	0 comm=ll.clashofclans cmd=com.supercell.clashofclans
++ *	6 comm=com.android.nfc   cmd=com.android.nfc
++ *
++ * A rule that matched the NAME only stopped matching at that moment, and
++ * the game saw the host: the port's own paths, the host's core count,
++ * the host's memory, x86_64, and the port's own kernel string.
++ *
++ * The uid cannot be renamed: it is assigned at install time, it does not
++ * change for the life of the process, and an app cannot change its own.
++ * So the rule carries the uid as well, and a process the uid names is
++ * armed whatever it calls itself.
++ *
++ * WHERE THE UID COMES FROM (2026-12-12)
++ *
++ * From the PUBLISHER.  The rule names the package and the uid together:
++ *
++ *	<package> <uid> <path>
++ *
++ * and the publisher is the port's own control daemon, which resolves the
++ * uid of every package on the app list and writes it into the rule.  A
++ * rule written without a uid -- the old "<package> <path>" -- is matched
++ * by its name alone, which is what the table was before the uid was in it.
++ *
++ * The kernel does NOT read the package manager's own list
++ * (/data/system/packages.list) to find the uid.  It did, and that was
++ * wrong twice over:
++ *
++ *   - The list's format belongs to the package manager and is not
++ *     stable: Settings.java says "DO NOT MODIFY THIS FORMAT UNLESS YOU
++ *     CAN ALSO MODIFY ITS USERS FROM NATIVE CODE", and it names ONE
++ *     reader (system/core/libpackagelistparser).  A second reader in the
++ *     kernel is a second thing to keep in step with a format nobody
++ *     promised.
++ *
++ *   - A rule that answered to a package's NAME taught the table that
++ *     the package is the uid of whatever process asked.  Any process
++ *     that took the name -- the port's own probe does exactly that --
++ *     took the rule with it, and the uid list only grew, so the wrong
++ *     binding stayed for the life of the boot.  Measured on the port
++ *     (2026-12-12): the armed uid list carried 10089 and 10115, which
++ *     belong to no rule and to no package on the app list.
++ *
++ * The publisher is the port's own program: it can fail loudly, it is
++ * tested on the host, and it knows the app list.  So the kernel takes
++ * the uid it is given, and the daemon reads the knob back afterwards and
++ * checks that the armed uids are the ones it published.
+  *
+  * THE PATH IS THE RESOLVED ONE
+  *
+@@ -61,7 +115,9 @@
+  */
+ 
+ #include <linux/build_bug.h>
++#include <linux/cred.h>
+ #include <linux/errno.h>
++#include <linux/fcntl.h>
+ #include <linux/fs.h>
+ #include <linux/kernel.h>
+ #include <linux/mm.h>
+@@ -71,6 +127,8 @@
+ #include <linux/seq_file.h>
+ #include <linux/string.h>
+ #include <linux/uaccess.h>
++#include <linux/uidgid.h>
++#include <linux/user_namespace.h>
+ 
+ #include "aopc_meminfo.h"
+ #include "aopc_path_policy.h"
+@@ -113,6 +171,24 @@
+ #define AOPC_POLICY_INPUT_MAX	65536
+ #define AOPC_POLICY_CMDLINE_MAX	128
+ 
++/*
++ * The uid of a rule's package, and the place the uid comes from.
++ *
++ * A rule with no uid yet is matched by its name only: the package was not
++ * in the package list when the table was written, and no process has
++ * answered to its name yet.
++ */
++#define AOPC_POLICY_UID_UNKNOWN	0xffffffffU
++
++/*
++ * How many uids the fast path carries.
++ *
++ * The table has a rule per (package, path) pair, but the uids are per
++ * package: the port's app list has ten packages, so the uids are far
++ * fewer than the rules.
++ */
++#define AOPC_POLICY_MAX_UIDS	64
++
+ /* The stack buffer the command line is read into and the cache it is
+  * copied to have to be the same size: the copy is bounded by the smaller
+  * of the two, and a mismatch would silently truncate the name. */
+@@ -123,10 +199,21 @@ static_assert(sizeof(((struct task_struct *)0)->aopc_policy_cmdline) ==
+ struct aopc_policy_rule {
+ 	char	pkg[AOPC_POLICY_MAX_PKG];
+ 	char	path[AOPC_POLICY_MAX_PATH];
++	/* the package's uid, or AOPC_POLICY_UID_UNKNOWN */
++	unsigned int uid;
+ };
+ 
+ static struct aopc_policy_rule aopc_policy_rules[AOPC_POLICY_MAX_RULES];
+ static unsigned int aopc_policy_count;
++/*
++ * The uids of the table's packages, on their own.
++ *
++ * The fast path compares the current task's uid against them, and it must
++ * not walk the whole table for every path resolution: the table is 512
++ * rules of 292 bytes, and the uids are a handful of numbers.
++ */
++static unsigned int aopc_policy_uids[AOPC_POLICY_MAX_UIDS];
++static unsigned int aopc_policy_uid_count;
+ /* How many paths were checked, how many of them were hidden and how many
+  * directory entries were looked at.  The counters are a diagnostic, not a
+  * lock: a lost update costs nothing. */
+@@ -145,24 +232,7 @@ static DEFINE_MUTEX(aopc_policy_lock);
+  */
+ static unsigned int aopc_policy_generation;
+ 
+-/*
+- * The command line of the current task, read out of its own address space.
+- *
+- * The command line is the area of the mm between arg_start and arg_end, and
+- * the name the process answers to is the first string in it.  It is read
+- * with strncpy_from_user(): the kernel's own reader for a string that lives
+- * in user space.  Not access_remote_vm(), which is the API for ANOTHER
+- * task's address space -- it pins the page and takes the mmap lock, and it
+- * is what fs/proc/base.c uses to read somebody else's command line.
+- *
+- * The string lands in a STACK buffer and not in the cache: the hardened
+- * usercopy check rejects a copy whose destination is a slab object that
+- * declares no usercopy region, and the task struct is exactly such an
+- * object.  The first version of this read into the cache panicked the port
+- * in usercopy_abort() (measured 2026-12-06).
+- */
+-static int aopc_policy_read_cmdline(char *buf, size_t size)
+-{
++static int aopc_policy_read_cmdline(char *buf, size_t size){
+ 	char tmp[AOPC_POLICY_CMDLINE_MAX];
+ 	struct mm_struct *mm = current->mm;
+ 	unsigned long arg_start, arg_end;
+@@ -204,13 +274,101 @@ static int aopc_policy_read_cmdline(char *buf, size_t size)
+  * (Android renames an app in place, after the fork), and the ANSWER that
+  * goes with it is cached here, against the name the answer was made for.
+  */
++/*
++ * The uid of the process that is asking.
++ *
++ * The uid is the number the package manager gave the package, in the
++ * port's own user namespace (there is only one).  It is the REAL uid: an
++ * app's real uid and its effective uid are the same, and the real one is
++ * the one the package list carries.
++ */
++static unsigned int aopc_policy_current_uid(void)
++{
++	return from_kuid(&init_user_ns, current_cred()->uid);
++}
++
++/*
++ * Does the table name this uid?
++ *
++ * The uids are on their own, so this is a scan of a few numbers and not of
++ * the whole table.  The count is published with a release store, so a
++ * reader that sees a uid sees the array it belongs to.
++ */
++static bool aopc_policy_uid_armed(unsigned int uid)
++{
++	unsigned int i;
++	unsigned int count;
++
++	if (uid == AOPC_POLICY_UID_UNKNOWN)
++		return false;
++	count = smp_load_acquire(&aopc_policy_uid_count);
++	for (i = 0; i < count && i < AOPC_POLICY_MAX_UIDS; i++)
++		if (aopc_policy_uids[i] == uid)
++			return true;
++	return false;
++}
++
++/*
++ * The uids of the table's packages, REBUILT on every write.
++ *
++ * The list used to only ever GROW: a uid was added and never taken away,
++ * so a reader that read the count and the entries under it always read a
++ * prefix of the history, and a uid that was live was never missing from
++ * it.  That was the safe direction -- over-arming hides the port's paths
++ * from a process that should not have seen them, and it leaks nothing --
++ * but it was not TRUE.  A uid that belonged to a package that is gone
++ * stayed armed for the life of the boot, and nothing could see it: the
++ * armed set is the kernel's own, and the only way to know it is to read
++ * it back.
++ *
++ * So the list is rebuilt from the rules that were just published, and it
++ * holds their uids and nothing else.  The armed set is then exactly the
++ * set the publisher named, and a uid that left the table stops being
++ * armed.
++ *
++ * The count is published LAST and with a release store, and the entries
++ * are written before it, so a reader that sees the count sees the
++ * entries that belong to it.  A reader that catches the list half-built
++ * finds the count of the list before, which is a moment of under-arming
++ * and not of over-arming.
++ *
++ * The slot that is not used holds the UNKNOWN uid, which is not a
++ * process's uid, so the empty part of the list matches nothing.
++ */
++static void aopc_policy_uids_build(const struct aopc_policy_rule *rules,
++				    unsigned int n)
++{
++	unsigned int i, j;
++	unsigned int count = 0;
++
++	for (i = 0; i < AOPC_POLICY_MAX_UIDS; i++)
++		aopc_policy_uids[i] = AOPC_POLICY_UID_UNKNOWN;
++
++	for (i = 0; i < n; i++) {
++		unsigned int uid = rules[i].uid;
++
++		if (uid == AOPC_POLICY_UID_UNKNOWN)
++			continue;
++		for (j = 0; j < count; j++)
++			if (aopc_policy_uids[j] == uid)
++				break;
++		if (j != count)
++			continue;	/* already in the list */
++		if (count >= AOPC_POLICY_MAX_UIDS)
++			break;		/* the list is full */
++		aopc_policy_uids[count++] = uid;
++	}
++
++	smp_store_release(&aopc_policy_uid_count, count);
++}
++
+ /* Does a rule's package name name this process? */
+ static bool aopc_policy_pkg_matches(const char *pkg, const char *cmd)
+ {
+ 	size_t n = strlen(pkg);
+ 
+ 	/* a process with no name is named by no rule */
+-	if (!cmd[0])
++	if (!cmd || !cmd[0])
+ 		return false;
+ 	/*
+ 	 * There is no wildcard here, and there cannot be one: a rule for
+@@ -231,26 +389,76 @@ static bool aopc_policy_pkg_matches(const char *pkg, const char *cmd)
+  * made for.  The generation is read under the lock, so the answer and the
+  * number always describe the same table.
+  */
+-static bool aopc_policy_compute_armed(const char *cmd, unsigned int *gen)
++static bool aopc_policy_compute_armed(unsigned int uid, const char *cmd,
++				       unsigned int *gen)
+ {
+ 	unsigned int i;
+ 	bool armed = false;
+ 
+ 	mutex_lock(&aopc_policy_lock);
+ 	for (i = 0; i < aopc_policy_count; i++) {
+-		if (aopc_policy_pkg_matches(aopc_policy_rules[i].pkg, cmd)) {
++		struct aopc_policy_rule *r = &aopc_policy_rules[i];
++
++		/*
++		 * The uid names the process: it does not change for the life of
++		 * the process and the process cannot change it, so the answer
++		 * stands whatever the process calls itself.
++		 */
++		if (r->uid != AOPC_POLICY_UID_UNKNOWN && r->uid == uid) {
+ 			armed = true;
+-			break;
++			continue;
+ 		}
++		/*
++		 * The name names the process too, and the name is what the table
++		 * was written with.
++		 */
++		if (aopc_policy_pkg_matches(r->pkg, cmd))
++			armed = true;
+ 	}
++	/*
++	 * The table is NOT changed here.  It used to be: a rule that
++	 * answered to a package's name was given the uid of the process that
++	 * asked, so that the name the process takes later would not matter.
++	 * That taught the table whatever the first process to use the name
++	 * said, and the port's own probe does exactly that (measured
++	 * 2026-12-12: the armed uid list carried 10089 and 10115, which
++	 * belong to no rule and to no package on the app list).
++	 *
++	 * The uid is the PUBLISHER's to give now, and the publisher reads
++	 * the package manager's own list -- in userspace, where a refusal
++	 * can be said out loud.
++	 */
+ 	*gen = aopc_policy_generation;
+ 	mutex_unlock(&aopc_policy_lock);
+ 	return armed;
+ }
+ 
++/*
++ * The command line of the current task, read out of its own address space.
++ *
++ * The command line is the area of the mm between arg_start and arg_end, and
++ * the name the process answers to is the first string in it.  It is read
++ * with strncpy_from_user(): the kernel's own reader for a string that lives
++ * in user space.  Not access_remote_vm(), which is the API for ANOTHER
++ * task's address space -- it pins the page and takes the mmap lock, and it
++ * is what fs/proc/base.c uses to read somebody else's command line.
++ *
++ * The string lands in a STACK buffer and not in the cache: the hardened
++ * usercopy check rejects a copy whose destination is a slab object that
++ * declares no usercopy region, and the task struct is exactly such an
++ * object.  The first version of this read into the cache panicked the port
++ * in usercopy_abort() (measured 2026-12-06).
++ *
++ * The ANSWER that goes with the name is cached in the task, against the
++ * name the answer was made for.  Android renames an app in place, after
++ * the fork, and a packer renames itself too (measured 2026-12-12: the
++ * Supercell packer rewrites argv[0] 0.12 s into the process's life), so
++ * the answer is made again when the name is not the one it was made for.
++ */
+ static const char *aopc_policy_task_cmdline(void)
+ {
+ 	char tmp[AOPC_POLICY_CMDLINE_MAX];
++
+ 	struct task_struct *t = current;
+ 	unsigned int gen = 0;
+ 	int len;
+@@ -276,7 +484,7 @@ static const char *aopc_policy_task_cmdline(void)
+ 		return t->aopc_policy_cmdline;
+ 
+ 	t->aopc_policy_armed =
+-		aopc_policy_compute_armed(tmp, &gen) ? 1 : 0;
++		aopc_policy_compute_armed(aopc_policy_current_uid(), tmp, &gen) ? 1 : 0;
+ 	strscpy(t->aopc_policy_cmdline, tmp, sizeof(t->aopc_policy_cmdline));
+ 	smp_store_release(&t->aopc_policy_gen, gen);
+ 	return t->aopc_policy_cmdline;
+@@ -302,9 +510,19 @@ bool aopc_path_policy_active(void)
+  */
+ bool aopc_path_policy_armed_current(void)
+ {
++	unsigned int uid;
++
+ 	if (!aopc_path_policy_active())
+ 		return false;
+ 
++	/*
++	 * The uid first: it names the process whatever the process calls
++	 * itself, and it costs nothing.
++	 */
++	uid = aopc_policy_current_uid();
++	if (aopc_policy_uid_armed(uid))
++		return true;
++
+ 	aopc_policy_task_cmdline();
+ 	return READ_ONCE(current->aopc_policy_armed) != 0;
+ }
+@@ -323,9 +541,36 @@ bool aopc_path_policy_armed_cached(void)
+ 	if (!aopc_path_policy_active())
+ 		return false;
+ 
++	/*
++	 * The uid is read here and not the name: the name is a copy out of
++	 * the process's own address space and it can fault, and this answer
++	 * is asked from a seq_file's show, which is called with the file's
++	 * lock held.
++	 */
++	if (aopc_policy_uid_armed(aopc_policy_current_uid()))
++		return true;
++
+ 	return READ_ONCE(current->aopc_policy_armed) != 0;
+ }
+ 
++/*
++ * Does this rule apply to this process?
++ *
++ * Either the rule's uid is the process's uid, or the rule's package is
++ * the name the process answers to.  The uid cannot be renamed and the name
++ * can, and a packer that renames itself is the reason the uid is here
++ * (measured 2026-12-12: the Supercell packer rewrites argv[0] to a system
++ * app's name 0.12 s into the process's life, and the game saw the host
++ * from that moment on).
++ */
++static bool aopc_policy_rule_applies(const struct aopc_policy_rule *r,
++				      unsigned int uid, const char *cmd)
++{
++	if (r->uid != AOPC_POLICY_UID_UNKNOWN && r->uid == uid)
++		return true;
++	return aopc_policy_pkg_matches(r->pkg, cmd);
++}
++
+ /*
+  * Does a rule's path cover this path?
+  *
+@@ -347,7 +592,8 @@ static bool aopc_policy_path_covers(const char *rule, const char *path)
+  * The rule covers the path itself and everything under it, and the rule
+  * belongs to a package: the process has to be one the rule names.
+  */
+-static bool aopc_policy_path_hidden(const char *cmd, const char *path)
++static bool aopc_policy_path_hidden(unsigned int uid, const char *cmd,
++				    const char *path)
+ {
+ 	unsigned int i;
+ 	bool hidden = false;
+@@ -366,7 +612,7 @@ static bool aopc_policy_path_hidden(const char *cmd, const char *path)
+ 	for (i = 0; i < aopc_policy_count; i++) {
+ 		const struct aopc_policy_rule *r = &aopc_policy_rules[i];
+ 
+-		if (!aopc_policy_pkg_matches(r->pkg, cmd))
++		if (!aopc_policy_rule_applies(r, uid, cmd))
+ 			continue;
+ 		if (!aopc_policy_path_covers(r->path, path))
+ 			continue;
+@@ -406,25 +652,38 @@ int aopc_path_policy_check(const struct path *path)
+ {
+ 	char buf[AOPC_POLICY_PATH_MAX];
+ 	const char *cmd, *p;
++	unsigned int uid;
+ 
+ 	if (!aopc_path_policy_active())
+ 		return 0;
+ 
+ 	aopc_policy_checks++;
+ 
++	uid = aopc_policy_current_uid();
++
+ 	/*
+-	 * The name is read here, and the answer refreshed with it: a
+-	 * process no rule names pays nothing beyond this.
++	 * The uid first, because it is the cheap answer: it cannot change,
++	 * and it does not have to be read out of the process's own address
++	 * space.  A process the uid names is armed whatever it calls itself,
++	 * and its name is not read at all.
+ 	 */
+-	cmd = aopc_policy_task_cmdline();
+-	if (!current->aopc_policy_armed)
+-		return 0;
++	if (aopc_policy_uid_armed(uid)) {
++		cmd = NULL;
++	} else {
++		/*
++		 * The name is read here, and the answer refreshed with it: a
++		 * process no rule names pays nothing beyond this.
++		 */
++		cmd = aopc_policy_task_cmdline();
++		if (!READ_ONCE(current->aopc_policy_armed))
++			return 0;
++	}
+ 
+ 	p = aopc_policy_resolved_path(path, buf, sizeof(buf));
+ 	if (!p)
+ 		return 0;
+ 
+-	if (!aopc_policy_path_hidden(cmd, p))
++	if (!aopc_policy_path_hidden(uid, cmd, p))
+ 		return 0;
+ 
+ 	aopc_policy_hits++;
+@@ -512,7 +771,7 @@ static const char *aopc_policy_join(char *buf, size_t len, const char *dirpath,
+  */
+ static bool aopc_path_policy_hide_entry(const char *dirpath, struct dentry *dir,
+ 					const char *name, int namelen,
+-					const char *cmd)
++					unsigned int uid, const char *cmd)
+ {
+ 	char buf[AOPC_POLICY_PATH_MAX];
+ 	bool hidden = false;
+@@ -526,7 +785,7 @@ static bool aopc_path_policy_hide_entry(const char *dirpath, struct dentry *dir,
+ 
+ 	aopc_policy_entries++;
+ 
+-	if (aopc_policy_path_hidden(cmd, buf))
++	if (aopc_policy_path_hidden(uid, cmd, buf))
+ 		hidden = true;
+ 
+ 	if (hidden)
+@@ -545,7 +804,8 @@ struct aopc_policy_dir {
+ 	struct dir_context *orig;	/* the caller's own context */
+ 	struct dentry	*dir;	/* the directory being listed */
+ 	const char	*dirpath;	/* the resolved path: a pointer INTO dirbuf */
+-	const char	*cmd;	/* the name of the process reading it */
++	const char	*cmd;	/* the name of the process reading it, or NULL */
++	unsigned int	uid;	/* the uid of the process reading it */
+ 	char		dirbuf[AOPC_POLICY_PATH_MAX];
+ };
+ 
+@@ -562,7 +822,7 @@ static bool aopc_policy_dir_actor(struct dir_context *ctx, const char *name,
+ 	 * buffer is full or something went wrong.
+ 	 */
+ 	if (aopc_path_policy_hide_entry(dir->dirpath, dir->dir, name, namlen,
+-					dir->cmd))
++					dir->uid, dir->cmd))
+ 		return true;
+ 
+ 	if (!dir->orig->actor)
+@@ -581,6 +841,7 @@ static bool aopc_policy_dir_actor(struct dir_context *ctx, const char *name,
+ int aopc_path_policy_iterate(struct file *file, struct dir_context *ctx)
+ {
+ 	struct aopc_policy_dir dir;
++	unsigned int uid;
+ 	char *p;
+ 	int res;
+ 
+@@ -592,9 +853,16 @@ int aopc_path_policy_iterate(struct file *file, struct dir_context *ctx)
+ 	 * the entries of the listing are all for the same process, and
+ 	 * the name used to be read again for every one of them.
+ 	 */
+-	dir.cmd = aopc_policy_task_cmdline();
+-	if (!current->aopc_policy_armed)
+-		return file->f_op->iterate_shared(file, ctx);
++	uid = aopc_policy_current_uid();
++	if (aopc_policy_uid_armed(uid)) {
++		/* the uid names the process: the name is not read at all */
++		dir.cmd = NULL;
++	} else {
++		dir.cmd = aopc_policy_task_cmdline();
++		if (!READ_ONCE(current->aopc_policy_armed))
++			return file->f_op->iterate_shared(file, ctx);
++	}
++	dir.uid = uid;
+ 
+ 	/*
+ 	 * The resolved path of the directory being listed.
+@@ -637,7 +905,9 @@ int aopc_path_policy_iterate(struct file *file, struct dir_context *ctx)
+  */
+ static int aopc_policy_parse_line(char *line, struct aopc_policy_rule *rule)
+ {
+-	char *pkg = line, *path, *end;
++	char *pkg = line, *path, *end, *uid_text, *digits;
++	unsigned int uid = AOPC_POLICY_UID_UNKNOWN;
++	int ndigits = 0;
+ 
+ 	while (*pkg == ' ' || *pkg == '\t')
+ 		pkg++;
+@@ -653,6 +923,45 @@ static int aopc_policy_parse_line(char *line, struct aopc_policy_rule *rule)
+ 	while (*path == ' ' || *path == '\t')
+ 		path++;
+ 
++	/*
++	 * THE UID, WHEN THE PUBLISHER NAMED ONE (2026-12-12)
++	 *
++	 * The rule is "<package> <uid> <path>" when the publisher resolved
++	 * the package's uid, and "<package> <path>" when it did not.  The
++	 * two are told apart by the second field: a uid is a number and a
++	 * path is a path.
++	 *
++	 * A path that is a bare number is the one thing that could be read
++	 * the other way round, and there is no such path: the port's own
++	 * rules are all under /, and a rule whose path was a number would
++	 * name nothing.  So a second field that is all digits AND is
++	 * followed by something else is the uid, and a second field that is
++	 * all digits and is the last thing on the line is the path.
++	 */
++	uid_text = path;
++	while (*uid_text >= '0' && *uid_text <= '9') {
++		uid_text++;
++		ndigits++;
++	}
++	if (ndigits && ndigits <= 10 && (*uid_text == ' ' || *uid_text == '\t')) {
++		unsigned long long value = 0;
++
++		for (digits = path; digits < uid_text; digits++)
++			value = value * 10 + (unsigned long long)(*digits - '0');
++		/*
++		 * A uid of 0xffffffff is not a uid: it is what the list
++		 * carries for a package that has none, and it is the marker
++		 * this table uses for "this rule has no uid".  So it is
++		 * refused here rather than taken for a uid.
++		 */
++		if (value >= AOPC_POLICY_UID_UNKNOWN)
++			return -EINVAL;	/* not a uid */
++		uid = (unsigned int)value;
++		path = uid_text;
++		while (*path == ' ' || *path == '\t')
++			path++;
++	}
++
+ 	end = path + strlen(path);
+ 	while (end > path &&
+ 	       (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
+@@ -679,6 +988,15 @@ static int aopc_policy_parse_line(char *line, struct aopc_policy_rule *rule)
+ 
+ 	strscpy(rule->pkg, pkg, AOPC_POLICY_MAX_PKG);
+ 	strscpy(rule->path, path, AOPC_POLICY_MAX_PATH);
++	/*
++	 * The rule's uid is the one the publisher gave, or UNKNOWN: a rule
++	 * that was written without one has no uid, and it is matched by its
++	 * name alone.  The field has to be set HERE, where the rule is
++	 * made: a rule that carries whatever the stack held would publish
++	 * its garbage as a uid of its own -- which is how root ended up
++	 * armed on every process.
++	 */
++	rule->uid = uid;
+ 	return 1;
+ }
+ 
+@@ -687,13 +1005,32 @@ static int aopc_path_policy_show(struct seq_file *m, void *v)
+ 	unsigned int i;
+ 
+ 	mutex_lock(&aopc_policy_lock);
+-	seq_puts(m, "# aopc path policy: <package> <path>\n");
++	/*
++	 * The dump carries the UID, because the table's format does: a rule
++	 * is "<package> <uid> <path>", and a dump without the uid cannot be
++	 * told apart from a table that arms nothing by uid -- which is what a
++	 * rule with no uid is, and it is matched by its name alone, so a
++	 * packer that renames itself walks out of it.
++	 *
++	 * A rule with no uid carries AOPC_POLICY_UID_UNKNOWN (4294967295) and
++	 * says so here.
++	 */
++	seq_puts(m, "# aopc path policy: <package> <uid> <path>\n");
+ 	for (i = 0; i < aopc_policy_count; i++)
+-		seq_printf(m, "%s %s\n", aopc_policy_rules[i].pkg,
+-			   aopc_policy_rules[i].path);
++		seq_printf(m, "%s %u %s\n", aopc_policy_rules[i].pkg,
++			   aopc_policy_rules[i].uid, aopc_policy_rules[i].path);
+ 	seq_printf(m, "# checked %u, hidden %u, entries %u\n",
+ 		   READ_ONCE(aopc_policy_checks), READ_ONCE(aopc_policy_hits),
+ 		   READ_ONCE(aopc_policy_entries));
++	/*
++	 * The uids the table carries, so that the state of the arming is
++	 * visible in the dump: a package with no uid here is matched by its
++	 * name only, and a packer that renames itself walks out of it.
++	 */
++	seq_puts(m, "# uid");
++	for (i = 0; i < aopc_policy_uid_count && i < AOPC_POLICY_MAX_UIDS; i++)
++		seq_printf(m, " %u", aopc_policy_uids[i]);
++	seq_puts(m, "\n");
+ 	mutex_unlock(&aopc_policy_lock);
+ 	return 0;
+ }
+@@ -770,12 +1107,30 @@ static ssize_t aopc_path_policy_write(struct file *file, const char __user *ubuf
+ 		return err;
+ 	}
+ 
++	/*
++	 * The uids are the PUBLISHER's: they came with the rules, in the
++	 * rules, and the kernel reads them out of the rules.  Nothing is
++	 * resolved here, and the package manager's own list is not opened:
++	 * it is the publisher's to read (2026-12-12).
++	 */
+ 	mutex_lock(&aopc_policy_lock);
+ 	memset(aopc_policy_rules, 0, sizeof(aopc_policy_rules));
+ 	memcpy(aopc_policy_rules, rules, n * sizeof(*rules));
+ 	kfree(rules);
+-	/* the count is what makes the table visible: it is published last */
+-	smp_store_release(&aopc_policy_count, n);
++	/*
++	 * The fast path's list of uids is REBUILT from the rules that were
++	 * just published: the armed set is exactly the set the publisher
++	 * named, and a uid that left the table stops being armed.
++	 *
++	 * It is rebuilt BEFORE the table is published, and so is the
++	 * generation.  The count is what makes the table visible, and a table
++	 * that is visible with the PREVIOUS table's uids is a table in which
++	 * a game that has just joined the app list is matched by its name
++	 * alone -- and a packer that renames itself walks out of it.  The
++	 * window was short, but it repeated at every publish, and the daemon
++	 * republishes whenever a package is installed.
++	 */
++	aopc_policy_uids_build(aopc_policy_rules, n);
+ 	/*
+ 	 * The generation says which table the caches were made for.  It is
+ 	 * published under the lock, so a task that reads it and then takes
+@@ -783,6 +1138,8 @@ static ssize_t aopc_path_policy_write(struct file *file, const char __user *ubuf
+ 	 */
+ 	aopc_policy_generation++;
+ 	smp_store_release(&aopc_policy_generation, aopc_policy_generation);
++	/* the count is what makes the table visible: it is published last */
++	smp_store_release(&aopc_policy_count, n);
+ 	mutex_unlock(&aopc_policy_lock);
+ 
+ 	kfree(buf);

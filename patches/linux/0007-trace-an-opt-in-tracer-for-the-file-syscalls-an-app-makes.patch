@@ -1,0 +1,731 @@
+From 05196dd99d170b899fb8b82d7373bcbc6a8971d2 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Sat, 14 Nov 2026 13:58:15 +0530
+Subject: [PATCH] trace: an opt-in tracer for the file syscalls an app makes
+
+The port's runtime spoof (tools/aopc-spoof) is a zygisk module that hooks
+libc's open/openat, so it sees the file reads a process makes *through libc*.
+An arm64 guest running under Houdini does not go through libc: its file
+syscalls are issued by Houdini's own trampoline, which calls the kernel
+directly.  That is why Call of Duty's emulator check still reads
+"LeiDianX86" even though the property layer, uname and the maps filter all
+answer phone-shaped -- the module never sees the read that decides it.
+
+The one layer that cannot be bypassed is the kernel's.  A kprobe on the
+syscall entry sees every attempt, successful or not, from libc or from
+the translator, and it sees the path the same way in both.
+
+Each line carries the USER-space address of the caller, which is what
+tells the two worlds apart: inside libhoudini.so it is the translator
+making a syscall for the guest, in an anonymous (JIT) mapping it is the
+guest's own translated code, anywhere else it is the host side of the
+process.  tools/codm-trace.py resolves it against the process's maps.
+
+Getting that address out of a kprobe takes one step that is easy to get
+wrong.  The handler's "regs" is the kernel exception frame, in which
+regs->ip is the kernel address of the breakpoint.  The user frame is the
+probed function's FIRST argument: on x86_64 the syscall wrappers are
+generated as __x64_sys_openat(const struct pt_regs *regs), so regs->di is
+the user frame that entry_SYSCALL_64 built on the per-CPU entry stack.
+It is validated with the syscall number in orig_ax, which only the real
+user frame carries.
+
+The path is copied with copy_from_user_nofault(), which on this kernel
+uses __copy_from_user_inatomic(): it cannot sleep and it cannot fault, so
+it is safe in a kprobe handler.  strncpy_from_user() is not -- it can
+fault in a page and sleep, and a kprobe handler runs in atomic context.
+
+THE TEN CALLS, NOT FOUR
+
+The tracer watched openat, openat2, statx and readlinkat, and none of
+the four calls the anti-cheat actually makes was in it: its existence
+check is access() (faccessat), its stat is stat() (newfstatat), its open
+is open() and its listing is getdents64().  A blind spot like that reads
+as "the game never touches that path", which is the wrong conclusion to
+draw from it.
+
+So the tracer watches all ten now: the four it watched and the six the
+anti-cheat uses, out of one table, so that adding a syscall is one line
+and not four.
+
+The listing names a descriptor and not a path, so it is printed with the
+directory the descriptor stands for: fget() takes the file table's
+spinlock and d_path() only reads the directory tree, so both are safe in
+a kprobe handler.
+
+And the repeat count belongs to the call and the path together: a path
+that is opened and then asked about with access() is two things the
+measurement wants to see, and a count that belonged to the path alone
+would swallow the second one whenever it landed on a count that is not a
+power of two.
+
+ONE GUARD, ONE PLACE
+
+A path is printed the first time it is seen and then again only when
+its count doubles.  Printed one per line, a game's thousands of opens a
+minute would wrap the kernel log ring buffer and the measurement would
+lose the interesting early lines.
+
+The listing (getdents64) was the one call that skipped both guards:
+it printed a line per walk, and the ring buffer wrapped and lost the
+early lines -- the exact silent failure the tracer exists to avoid,
+inside the tracer itself.  It now goes through the same
+aopc_trace_may_print() as every other call, and the copy of the
+limit code that lived in aopc_trace_common() is gone: one guard,
+one place.
+
+The setup handler also claims the parameter on every path now.  A
+__setup handler returns non-zero for "handled" and zero for "not
+handled", and the kernel carries on looking when it is zero -- so a
+bad value made the kernel complain that it does not know
+aopc_trace=, on every boot with a typo, and an empty value did the
+same.  Both now say what is wrong here, where it is about this
+parameter.
+
+THE TRACER IS OFF UNLESS THE COMMAND LINE ASKS FOR IT
+
+The tracer is off unless the kernel command line carries aopc_trace=<uid>
+(aopc_trace=1 traces every app).  Without it no probe is registered and
+the kernel behaves exactly as before.
+---
+ kernel/Makefile     |   3 +
+ kernel/aopc_trace.c | 616 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 619 insertions(+)
+ create mode 100644 kernel/aopc_trace.c
+
+diff --git a/kernel/Makefile b/kernel/Makefile
+index 1e1a31673577..f067e115eeee 100644
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -15,6 +15,9 @@ obj-y     = fork.o exec_domain.o exec_state.o panic.o \
+ obj-$(CONFIG_MULTIUSER) += groups.o
+ obj-$(CONFIG_VHOST_TASK) += vhost_task.o
+ 
++# The port's opt-in syscall tracer (aopc_trace= on the kernel command line).
++obj-y += aopc_trace.o
++
+ ifdef CONFIG_FUNCTION_TRACER
+ # Do not trace internal ftrace files
+ CFLAGS_REMOVE_irq_work.o = $(CC_FLAGS_FTRACE)
+diff --git a/kernel/aopc_trace.c b/kernel/aopc_trace.c
+new file mode 100644
+index 000000000000..1737af8ff321
+--- /dev/null
++++ b/kernel/aopc_trace.c
+@@ -0,0 +1,616 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * aopc_trace: an opt-in tracer for the file syscalls an app makes.
++ *
++ * WHY THIS EXISTS
++ *
++ * The port's runtime spoof (tools/aopc-spoof) is a zygisk module that hooks
++ * libc's open/openat, so it sees the file reads a process makes *through
++ * libc*.  An arm64 guest running under Houdini does not go through libc: its
++ * file syscalls are issued by Houdini's own trampoline, which calls the
++ * kernel directly.  That is why Call of Duty's emulator check still reads
++ * "LeiDianX86" even though the property layer, uname and the maps filter
++ * all answer phone-shaped: the module never sees the read that decides it.
++ *
++ * The one layer that cannot be bypassed is the kernel's.  This is the
++ * instrument that finds out what the guest actually reads: a kprobe on the
++ * syscall entry sees EVERY attempt -- successful or not -- from libc or from
++ * the translator, and it sees the path the same way in both.
++ *
++ * WHAT IT PRINTS
++ *
++ *   aopc_trace: openat uid=10131 pid=4406 tid=4406 comm=shooter nr=257 \
++ *               ip=0x7f9c4a2b1c30 path="/proc/self/maps" n=1
++ *
++ * "ip" is the USER-space address of the caller, and that is what tells the
++ * two worlds apart: inside libhoudini.so it is the translator making a
++ * syscall for the guest, in an anonymous (JIT) mapping it is the guest's own
++ * translated code, anywhere else it is the host side of the process.
++ * tools/codm-trace.py resolves it against the process's maps, so the trace
++ * says "the guest opened this" rather than "something opened this".
++ *
++ * THE SYSCALLS IT WATCHES
++ *
++ * The list is the one the anti-cheat uses.  Read in the anti-cheat's own
++ * code (libanogs.so, measured 2026-12-06): it imports access, stat,
++ * fstatat, opendir, readdir, fopen, open, readlink and popen, and bionic
++ * turns them into faccessat, newfstatat, open and getdents64.
++ *
++ * The first version of this tracer watched openat, openat2, statx and
++ * readlinkat, and none of the four calls the anti-cheat actually makes was
++ * in it.  A blind spot like that reads as "the game never touches that
++ * path", which is exactly the wrong conclusion to draw from it.
++ *
++ * WHERE THE ARGUMENTS AND THE IP COME FROM
++ *
++ * On x86_64 the syscall wrappers are generated as
++ *
++ *	long __x64_sys_openat(const struct pt_regs *regs)
++ *
++ * so the probed function's FIRST argument is a pointer to the USER's
++ * pt_regs -- the frame that entry_SYSCALL_64 built on the per-CPU entry
++ * stack.  The syscall's arguments and the user's RIP live in that frame.
++ *
++ * The kprobe handler's own "regs" is NOT that frame: it is the kernel's
++ * exception frame, in which regs->ip is the kernel address of the
++ * breakpoint (arch/x86/kernel/kprobes/core.c computes the probe address
++ * from it).  Reading the path or the IP straight out of the handler's regs
++ * would give the kernel address of the probe, which says nothing.
++ *
++ * So the handler takes regs->di -- the first argument -- and validates the
++ * pointer with the syscall number in orig_ax, which only the real user
++ * frame carries.  CONFIG_KPROBES_ON_FTRACE is off on this port, so the
++ * probe is an int3 and the first argument is still in rdi at the breakpoint.
++ *
++ * WHY THE PATH IS COPIED HERE
++ *
++ * The copy is done with copy_from_user_nofault(), which on this kernel
++ * (mm/maccess.c) uses __copy_from_user_inatomic(): it cannot sleep and it
++ * cannot fault, so it is safe in a kprobe handler.  The plain
++ * strncpy_from_user() is not -- it can fault in a page and sleep, and a
++ * kprobe handler runs in atomic context.
++ *
++ * WHY REPEATS ARE COLLAPSED
++ *
++ * A game opens thousands of files a minute.  Printed one per line, they
++ * would wrap the kernel log ring buffer and the measurement would lose the
++ * interesting early lines -- a silent failure.  So a path is printed the
++ * first time it is seen and then again only when its count doubles, which
++ * keeps the log to a logarithmic number of lines per path while still
++ * showing how often a path is actually read.
++ *
++ * The count belongs to the CALL and the path together: a path that is
++ * opened and then asked about with access() is two things the measurement
++ * wants to see, and a count that belonged to the path alone would swallow
++ * the second one whenever it landed on a count that is not a power of two.
++ *
++ * IT IS OFF BY DEFAULT
++ *
++ * The kernel command line turns it on:
++ *
++ *   aopc_trace=1        trace every app (uid >= 10000)
++ *   aopc_trace=10131    trace only that uid
++ *   aopc_trace=off      explicitly off
++ *
++ * Without the parameter nothing is probed, no probe is registered, and the
++ * kernel behaves exactly as it did before this file existed.
++ */
++
++#include <linux/dcache.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/kprobes.h>
++#include <linux/path.h>
++#include <linux/ptrace.h>
++#include <linux/sched.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <asm/unistd.h>
++
++#define AOPC_TRACE_PATH_MAX	192
++#define AOPC_TRACE_UID_MIN	10000
++#define AOPC_TRACE_UID_MAX	20000
++
++/*
++ * Which register of the user's frame holds the path.
++ *
++ * The x86_64 syscall arguments are the registers di, si, dx, r10, r8 and r9:
++ * the first, second, third, fourth, fifth and sixth argument.  The plain
++ * calls (open, readlink) take the path as their FIRST argument and the *at()
++ * calls (openat, faccessat, newfstatat, statx, readlinkat) take a directory
++ * file descriptor first and the path second.
++ */
++#define AOPC_TRACE_ARG_DI	0
++#define AOPC_TRACE_ARG_SI	1
++
++/* How many distinct paths are remembered for the repeat count. */
++#define AOPC_TRACE_SLOTS	512
++/*
++ * How much of a path is remembered.
++ *
++ * It is the WHOLE path buffer, and it has to be.  The slot's key is
++ * compared with strcmp(), so a key that is shorter than the path it was
++ * made from never matches that path again: every call looks like the first
++ * one, and the trace prints a line per call and wraps the ring buffer.
++ * The paths of a game are longer than a hundred characters.
++ */
++#define AOPC_TRACE_KEY_MAX	AOPC_TRACE_PATH_MAX
++/* Backstop so a pathological workload cannot flood the ring buffer. */
++#define AOPC_TRACE_LINE_MAX	20000
++
++static bool aopc_trace_enabled;
++static int aopc_trace_uid = -1;
++
++/*
++ * The parameter's value.
++ *
++ * Two things about __setup are easy to get wrong, and both were:
++ *
++ *   * The NAME ends with '='.  __setup("coredump_filter=", ...) is the
++ *     pattern the tree uses (kernel/fork.c:1048), and the reason is in
++ *     init/main.c:222: the handler is called with "line + strlen(name)",
++ *     where "line" is the whole "name=value" token.  With a name that does
++ *     NOT end in '=', the handler is handed "=value" -- and kstrtoint()
++ *     fails on that, so the tracer silently fell back to "every app"
++ *     instead of the uid that was asked for.
++ *
++ *   * The return value means "handled", not "error": the kernel does
++ *     "if (p->setup_func(line + n)) return true;" and stops looking.  (An
++ *     early_param() handler is the other way round -- non-zero is an error
++ *     there -- which is why the two look alike and are not.)
++ */
++static int __init aopc_trace_setup(char *s)
++{
++	int ret;
++
++	/*
++	 * An empty value is the parameter being cleared: off.
++	 *
++	 * The return value of a __setup handler means "handled", and 0
++	 * means "not handled" -- the kernel then carries on looking and
++	 * complains that it does not know the parameter.  So every path
++	 * out of this function returns 1, including the bad-value one:
++	 * the error is said here, where it is about this parameter.
++	 */
++	if (!s || !*s) {
++		aopc_trace_enabled = false;
++		return 1;
++	}
++
++	if (!strcmp(s, "off")) {
++		aopc_trace_enabled = false;
++		return 1;
++	}
++
++	if (!strcmp(s, "1") || !strcmp(s, "all")) {
++		aopc_trace_uid = -1;
++		aopc_trace_enabled = true;
++		return 1;
++	}
++
++	/* Base 10: a uid that starts with a zero is not an octal number. */
++	ret = kstrtoint(s, 10, &aopc_trace_uid);
++	if (ret || aopc_trace_uid < 0) {
++		pr_err("aopc_trace: bad value '%s' -- want a uid, 1, or off\n", s);
++		aopc_trace_uid = -1;
++		return 1;
++	}
++
++	aopc_trace_enabled = true;
++	return 1;
++}
++__setup("aopc_trace=", aopc_trace_setup);
++
++static inline bool aopc_trace_want(void)
++{
++	unsigned int uid;
++
++	if (!aopc_trace_enabled)
++		return false;
++
++	uid = from_kuid_munged(current_user_ns(), current_uid());
++
++	if (aopc_trace_uid >= 0)
++		return uid == (unsigned int)aopc_trace_uid;
++
++	return uid >= AOPC_TRACE_UID_MIN && uid < AOPC_TRACE_UID_MAX;
++}
++
++/*
++ * Find the USER's pt_regs among the probed function's arguments.
++ *
++ * regs is the kernel exception frame, so regs->di is the first C argument.
++ * For the x86_64 syscall wrappers that argument is the user frame, and it
++ * is identified by the syscall number it carries in orig_ax.
++ */
++static const struct pt_regs *aopc_trace_user_regs(struct pt_regs *regs, long nr)
++{
++	const struct pt_regs *ur = (const struct pt_regs *)regs->di;
++
++	if (ur && (long)ur->orig_ax == nr)
++		return ur;
++
++	return NULL;
++}
++
++/*
++ * Copy the path out of the user address space.
++ *
++ * copy_from_user_nofault() cannot sleep and cannot fault, which is what a
++ * kprobe handler needs.  It copies as much as it can and leaves the prefix
++ * it managed to copy in the buffer, so a path that ends near a page
++ * boundary is still worth printing even when the copy reports a fault.
++ */
++static void aopc_trace_path(char *buf, size_t len, const char __user *filename)
++{
++	memset(buf, 0, len);
++
++	if (!filename)
++		return;
++
++	/*
++	 * The return value is the number of bytes NOT copied; the buffer holds
++	 * the bytes that were.  The buffer was zeroed first, so the string
++	 * ends at the first NUL whether that is the end of the path or the
++	 * end of the copy.
++	 */
++	(void)copy_from_user_nofault(buf, filename, len - 1);
++}
++
++struct aopc_trace_slot {
++	u32 hash;
++	u32 count;
++	char call[16];
++	char path[AOPC_TRACE_KEY_MAX];
++};
++
++static struct aopc_trace_slot aopc_trace_slots[AOPC_TRACE_SLOTS];
++static DEFINE_SPINLOCK(aopc_trace_lock);
++static u32 aopc_trace_lines;
++static bool aopc_trace_limit_hit;
++
++/*
++ * Count how often a path has been seen and return the new count.  A path
++ * that is seen for the first time returns 1.
++ *
++ * The count is per CALL and per path, not per path: a path that is opened
++ * and then asked about with access() is two things the measurement wants
++ * to see, and a count that belonged to the path alone would swallow the
++ * second one whenever it landed on a count that is not a power of two.
++ */
++static u32 aopc_trace_note(const char *call, const char *path)
++{
++	u32 hash = 2166136261u;
++	const char *p;
++	unsigned int start;
++	unsigned long flags;
++	u32 count = 1;
++	unsigned int i;
++
++	for (p = call; *p; p++)
++		hash = (hash ^ (u8)*p) * 16777619u;
++	for (p = path; *p; p++)
++		hash = (hash ^ (u8)*p) * 16777619u;
++
++	start = hash % AOPC_TRACE_SLOTS;
++
++	spin_lock_irqsave(&aopc_trace_lock, flags);
++
++	for (i = 0; i < AOPC_TRACE_SLOTS; i++) {
++		struct aopc_trace_slot *s =
++			&aopc_trace_slots[(start + i) % AOPC_TRACE_SLOTS];
++
++		if (s->count == 0) {
++			s->hash = hash;
++			s->count = 1;
++			strscpy(s->call, call, sizeof(s->call));
++			strscpy(s->path, path, sizeof(s->path));
++			count = 1;
++			goto out;
++		}
++
++		if (s->hash == hash && !strcmp(s->call, call) &&
++		    !strcmp(s->path, path)) {
++			s->count++;
++			count = s->count;
++			goto out;
++		}
++	}
++
++	/*
++	 * The table is full of other paths.  Evict one: the evicted path
++	 * starts its count again if it shows up later, which costs a repeat
++	 * line and nothing else.
++	 */
++	{
++		struct aopc_trace_slot *s = &aopc_trace_slots[start];
++
++		s->hash = hash;
++		s->count = 1;
++		strscpy(s->call, call, sizeof(s->call));
++		strscpy(s->path, path, sizeof(s->path));
++		count = 1;
++	}
++
++out:
++	spin_unlock_irqrestore(&aopc_trace_lock, flags);
++	return count;
++}
++
++/*
++ * Print a path the first time it is seen and then only when its count
++ * doubles, so the log stays a logarithmic number of lines per path.
++ */
++static bool aopc_trace_worth_printing(u32 count)
++{
++	return count == 1 || !(count & (count - 1));
++}
++
++/*
++ * Should this line be printed at all?
++ *
++ * The count says whether the path is new or its count has doubled (the
++ * collapse), and the limit says whether the log has had enough.  BOTH
++ * apply to every call the tracer watches: a call that is printed without
++ * them can wrap the ring buffer and lose the early lines, which is the
++ * silent failure this file exists to avoid.  The listing used to be the
++ * one call that skipped both, and a game that walks a directory in a loop
++ * printed a line per walk.
++ */
++static bool aopc_trace_may_print(const char *call, const char *path, u32 *count)
++{
++	unsigned long flags;
++	u32 c;
++	bool limit = false;
++
++	c = aopc_trace_note(call, path);
++	*count = c;
++
++	if (!aopc_trace_worth_printing(c))
++		return false;
++
++	spin_lock_irqsave(&aopc_trace_lock, flags);
++	if (aopc_trace_lines >= AOPC_TRACE_LINE_MAX) {
++		limit = aopc_trace_limit_hit ? false : (aopc_trace_limit_hit = true);
++	} else {
++		aopc_trace_lines++;
++	}
++	spin_unlock_irqrestore(&aopc_trace_lock, flags);
++
++	if (limit) {
++		pr_info("aopc_trace: line limit reached, not printing any more\n");
++		return false;
++	}
++
++	return true;
++}
++
++static void aopc_trace_emit(const char *call, const struct pt_regs *ur,
++			     const char *path, u32 count)
++{
++	pr_info("aopc_trace: %s uid=%u pid=%d tid=%d comm=%s nr=%ld ip=%px path=\"%s\" n=%u\n",
++		call,
++		from_kuid_munged(current_user_ns(), current_uid()),
++		current->tgid, current->pid, current->comm,
++		ur ? (long)ur->orig_ax : -1L,
++		ur ? (void *)ur->ip : NULL,
++		path, count);
++}
++
++static int aopc_trace_common(const char *call, struct pt_regs *regs, long nr,
++			      int path_arg)
++{
++	const struct pt_regs *ur;
++	const char __user *filename;
++	char buf[AOPC_TRACE_PATH_MAX];
++	u32 count;
++
++	if (!aopc_trace_want())
++		return 0;
++
++	ur = aopc_trace_user_regs(regs, nr);
++
++	if (!ur) {
++		/* Should not happen; say so rather than print a wrong path. */
++		pr_info("aopc_trace: %s uid=%u pid=%d tid=%d comm=%s nr=%ld ip=? path=? n=?\n",
++			call,
++			from_kuid_munged(current_user_ns(), current_uid()),
++			current->tgid, current->pid, current->comm, nr);
++		return 0;
++	}
++
++	/*
++	 * Which register holds the path: the *at() calls take a directory
++	 * file descriptor first and the path second, and the plain calls
++	 * take the path first.
++	 */
++	filename = (path_arg == AOPC_TRACE_ARG_DI) ?
++			(const char __user *)ur->di :
++			(const char __user *)ur->si;
++
++	aopc_trace_path(buf, sizeof(buf), filename);
++
++	count = 0;
++	if (!aopc_trace_may_print(call, buf, &count))
++		return 0;
++
++	aopc_trace_emit(call, ur, buf, count);
++	return 0;
++}
++
++static int aopc_trace_open_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("open", regs, __NR_open, AOPC_TRACE_ARG_DI);
++}
++
++static int aopc_trace_openat_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("openat", regs, __NR_openat, AOPC_TRACE_ARG_SI);
++}
++
++static int aopc_trace_openat2_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("openat2", regs, __NR_openat2, AOPC_TRACE_ARG_SI);
++}
++
++static int aopc_trace_faccessat_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("faccessat", regs, __NR_faccessat,
++				 AOPC_TRACE_ARG_SI);
++}
++
++static int aopc_trace_faccessat2_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("faccessat2", regs, __NR_faccessat2,
++				 AOPC_TRACE_ARG_SI);
++}
++
++static int aopc_trace_newfstatat_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("newfstatat", regs, __NR_newfstatat,
++				 AOPC_TRACE_ARG_SI);
++}
++
++static int aopc_trace_statx_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("statx", regs, __NR_statx, AOPC_TRACE_ARG_SI);
++}
++
++static int aopc_trace_readlink_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("readlink", regs, __NR_readlink,
++				 AOPC_TRACE_ARG_DI);
++}
++
++static int aopc_trace_readlinkat_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	return aopc_trace_common("readlinkat", regs, __NR_readlinkat,
++				 AOPC_TRACE_ARG_SI);
++}
++
++/*
++ * The listing.
++ *
++ * getdents64() takes no path: it takes a file descriptor, a buffer and a
++ * count.  What the process wants to know is WHICH directory it is listing,
++ * so the descriptor is resolved to the path of the file it stands for.
++ *
++ * fget() takes the file table's spinlock and d_path() only reads the
++ * directory tree, so both are safe in a kprobe handler.
++ */
++static int aopc_trace_getdents64_pre(struct kprobe *p, struct pt_regs *regs)
++{
++	const struct pt_regs *ur;
++	struct file *file;
++	char buf[AOPC_TRACE_PATH_MAX];
++	unsigned int fd;
++	u32 count;
++
++	if (!aopc_trace_want())
++		return 0;
++
++	ur = aopc_trace_user_regs(regs, __NR_getdents64);
++	if (!ur) {
++		pr_info("aopc_trace: getdents64 uid=%u pid=%d tid=%d comm=%s nr=%ld ip=? fd=? dir=?\n",
++			from_kuid_munged(current_user_ns(), current_uid()),
++			current->tgid, current->pid, current->comm,
++			(long)__NR_getdents64);
++		return 0;
++	}
++
++	fd = (unsigned int)ur->di;
++	buf[0] = '\0';
++	file = fget(fd);
++	if (file) {
++		/*
++		 * The pointer d_path() RETURNS is the string: it builds the
++		 * path from the end of the buffer backwards, so the string
++		 * sits at the end of it and the start of the buffer is empty.
++		 */
++		char *p = d_path(&file->f_path, buf, sizeof(buf));
++
++		if (IS_ERR(p))
++			p = buf;
++		else
++			memmove(buf, p, strlen(p) + 1);
++		fput(file);
++	}
++
++	/*
++	 * The listing is collapsed and limited like every other call: a game
++	 * that walks a directory in a loop printed a line per walk, and the
++	 * ring buffer wrapped and lost the early lines.
++	 */
++	if (!aopc_trace_may_print("getdents64", buf, &count))
++		return 0;
++
++	pr_info("aopc_trace: getdents64 uid=%u pid=%d tid=%d comm=%s nr=%ld ip=%px fd=%u dir=\"%s\" n=%u\n",
++		from_kuid_munged(current_user_ns(), current_uid()),
++		current->tgid, current->pid, current->comm,
++		(long)ur->orig_ax, (void *)ur->ip, fd, buf, count);
++	return 0;
++}
++
++/*
++ * The probes.
++ *
++ * One table, so that adding a syscall is one line and not four: the
++ * symbol, the handler and the registration all follow from it.
++ */
++struct aopc_trace_probe {
++	const char *symbol;
++	int (*pre)(struct kprobe *, struct pt_regs *);
++};
++
++static const struct aopc_trace_probe aopc_trace_probes[] = {
++	{ "__x64_sys_open",		aopc_trace_open_pre },
++	{ "__x64_sys_openat",		aopc_trace_openat_pre },
++	{ "__x64_sys_openat2",		aopc_trace_openat2_pre },
++	{ "__x64_sys_faccessat",	aopc_trace_faccessat_pre },
++	{ "__x64_sys_faccessat2",	aopc_trace_faccessat2_pre },
++	{ "__x64_sys_newfstatat",	aopc_trace_newfstatat_pre },
++	{ "__x64_sys_statx",		aopc_trace_statx_pre },
++	{ "__x64_sys_readlink",		aopc_trace_readlink_pre },
++	{ "__x64_sys_readlinkat",	aopc_trace_readlinkat_pre },
++	{ "__x64_sys_getdents64",	aopc_trace_getdents64_pre },
++};
++
++static struct kprobe aopc_trace_kprobes[ARRAY_SIZE(aopc_trace_probes)];
++
++static int __init aopc_trace_init(void)
++{
++	unsigned int i;
++	int ret;
++
++	if (!aopc_trace_enabled) {
++		pr_info("aopc_trace: not armed (no aopc_trace= on the command line)\n");
++		return 0;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(aopc_trace_probes); i++) {
++		aopc_trace_kprobes[i].symbol_name = aopc_trace_probes[i].symbol;
++		aopc_trace_kprobes[i].pre_handler = aopc_trace_probes[i].pre;
++
++		ret = register_kprobe(&aopc_trace_kprobes[i]);
++		if (ret) {
++			pr_err("aopc_trace: %s probe failed: %d\n",
++			       aopc_trace_probes[i].symbol, ret);
++			while (i > 0)
++				unregister_kprobe(&aopc_trace_kprobes[--i]);
++			return ret;
++		}
++	}
++
++	if (aopc_trace_uid >= 0)
++		pr_info("aopc_trace: armed (uid %d), %u syscall(s)\n",
++			aopc_trace_uid,
++			(unsigned int)ARRAY_SIZE(aopc_trace_probes));
++	else
++		pr_info("aopc_trace: armed (all apps), %u syscall(s)\n",
++			(unsigned int)ARRAY_SIZE(aopc_trace_probes));
++	return 0;
++}
++late_initcall(aopc_trace_init);

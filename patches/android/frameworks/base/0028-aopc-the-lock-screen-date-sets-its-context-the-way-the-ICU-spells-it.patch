@@ -1,0 +1,27 @@
+From d6dd0b805ea83b5e67c4d8689b814526c136c34a Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:06:17 +0530
+Subject: [PATCH] aopc: the lock screen date sets its context the way the ICU
+ spells it
+
+Change-Id: I55f38eef59d70ba680a6f673d9d08bfc65a0ca36
+---
+ .../ui/composable/elements/ClockRegionElementProvider.kt        | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt
+index a51cfbcf7cd12..8334feb00dd33 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt
+@@ -273,7 +273,7 @@ private fun formatDate(context: Context): String {
+     val pattern = context.getString(R.string.system_ui_aod_date_pattern)
+     val format =
+         android.icu.text.DateFormat.getInstanceForSkeleton(pattern, Locale.getDefault())
+-    format.context = android.icu.text.DisplayContext.CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE
++    format.setContext(android.icu.text.DisplayContext.CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE)
+     return format.format(java.util.Date())
+ }
+ 
+-- 
+2.56.1
+

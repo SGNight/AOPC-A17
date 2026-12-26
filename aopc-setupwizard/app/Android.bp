@@ -1,0 +1,43 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// The Setup Wizard: the port's own first-boot flow.
+//
+// It is a privileged, platform-signed app, and it has to be both. The wizard is
+// the HOME activity while it is pending, so the framework launches it at
+// systemReady and it owns the screen before the lock screen; and it writes
+// settings that only a privileged app may write (the system locale, the
+// timezone, the night mode). platform_apis buys the hidden APIs that the
+// locale and the keyboard layout need.
+//
+// The wallpapers are not in this tree: the staging script copies them in from
+// aopc-wallpapers/, so no binary is tracked in git and there is still only one
+// copy of each image in the repository.
+android_app {
+    name: "AopcSetupWizard",
+
+    srcs: ["src/main/java/**/*.kt"],
+    resource_dirs: ["src/main/res"],
+    manifest: "src/main/AndroidManifest.xml",
+    asset_dirs: ["src/main/assets"],
+
+    platform_apis: true,
+    privileged: true,
+    certificate: "platform",
+
+    // The tree's own Compose prebuilts, the same modules the desktop shell is
+    // built from. Nothing is fetched and nothing is pinned.
+    static_libs: [
+        "androidx.activity_activity",
+        "androidx.activity_activity-compose",
+        "androidx.compose.foundation_foundation",
+        "androidx.compose.material3_material3",
+        "androidx.compose.material_material-icons-core",
+        "androidx.compose.runtime_runtime",
+        "androidx.compose.ui_ui",
+        "androidx.core_core-ktx",
+        "androidx.lifecycle_lifecycle-runtime-ktx",
+        "androidx.savedstate_savedstate",
+    ],
+}

@@ -1,0 +1,608 @@
+# The paths the kernel's path policy hides from the games on the app list.
+#
+# They are the port's own x86 marks: the paths that make the anti-cheat's
+# brand scan fire.  Measured 2026-12-07 over all 972 rule paths of the
+# decrypted rule sets: eleven of them are still there on the port
+# (docs/codm/data/measured-brand-holes.txt), and those eleven are here --
+# the ten that are not under /sys/module by their own rule, and the Intel
+# ACPI sound module under the /sys/module rule that covers them all.
+#
+# ONLY WHAT IS ON THIS PORT.  A rule for a path that is not there is a rule
+# that cannot fire: the kernel answers ENOENT for a path it hides and
+# ENOENT for a path that was never there, so for the game the rule changes
+# nothing -- and the port's own check (tools/aopc-path-policy.sh --check)
+# cannot tell the two apart.  So a path is in this file only while it IS on
+# the port, and the file was measured against the live port on 2026-12-20:
+# every path stat'ed on the device, and the game's own reads taken from the
+# kernel's tracer (patch 0007).
+#
+# What was on the port and is not on it any more came out of this file:
+#
+#   /sys/class/misc/qemu       the QEMU misc device.  Bare metal has none,
+#                              and the port is not a QEMU host.
+#   /system/bin/houdini64      the runner's OLD name.  The rename landed
+#                              (the image and the port both carry aopchd64),
+#                              so the path the anti-cheat's own rule names
+#                              (id 45) can never fire again.
+#   /sys/fs/bpf/aopc           the port's own BPF directory: not mounted.
+#   /data/adb/modules          KernelSU's folders: the port has no module
+#   /data/adb/modules_disabled  installed, and the /data/adb rule below
+#   /data/adb/ksu               covers every one of them anyway.
+#   /data/adb/ksud
+#   /dev/hidraw2               the raw HID nodes the kernel numbers as it
+#   /dev/hidraw3               finds devices.  The port has two (hidraw0
+#                              and hidraw1); a new device is a new rule,
+#                              and the port's own check reports the hole.
+#
+# A RULE COVERS A PATH AND EVERYTHING UNDER IT (the kernel's own rule:
+# "the path itself, or something under it").  So a directory is one rule,
+# not one per file in it: /sys/module/snd_intel_sdw_acpi covers its
+# parameters and its uevent, /vendor/firmware/intel covers the sof tree,
+# and /system/framework/oat/x86 covers the oat files.  With eleven packages
+# on the app list every path costs eleven rules, so the merge is eleven rules
+# saved per directory.
+#
+# The AREA is the twelfth, and it is not a brand record: it is the port's
+# own property surface.  An armed guest can map /dev/__properties__ and
+# read the port's real values out of the mapping (measured 2026-12-08,
+# docs/codm/data/measured-area-holes.txt), and the anti-cheat reads it by
+# path.  A phone's app cannot read it -- the stock SELinux policy denies
+# it and the port is permissive -- so the answer there is "not there".
+#
+# The image carries the PATHS; the packages come from the app list at run
+# time (/data/aopc/identity/identity.apps).  So the policy follows the
+# player's own list, and a game that enters the list is covered at once:
+# no reboot, and nothing to arm by hand.
+#
+# The LAST TWO are the port's OWN directories, and they are not a brand
+# record: they are the port's name.  /system/etc is world-readable and
+# /data is world-readable too, so a game that lists either of them sees
+# "aopc" -- the port's own name, in a directory whose whole purpose is the
+# port's own identity.  The policy hides the directory, and with it the
+# NAME in the listing of the parent (the listing compares the entry's own
+# path), so the name is not there either.
+#
+# The COUNT is the last one, and it is not a brand record either: it is the
+# HOST's core count, in the sysfs file that says which cores are up.  The
+# game's own report carried it (processorCount:16 on a sixteen-core host,
+# where the tablet has eight).  Measured 2026-12-08: with this one path
+# hidden from the armed package the report says eight, and with the SAME
+# rule and the package taken OFF the app list (so the port's own identity
+# does not apply) it still says eight -- so the number comes from the file
+# and not from the identity (docs/codm/README.md).
+#
+# /sys/devices/system/cpu/possible is NOT in this file on purpose: it is
+# the other half of the same answer, and hiding it makes the report say
+# ONE (measured, same round).  The port's own identity already answers the
+# Java API (Runtime.availableProcessors) for an armed process; this path
+# answers the FILE.
+#
+# THE PORT'S OWN EMULATOR MARKS.  These are not brand records either -- they
+# are the port's own tell, and the anti-cheat was SEEN to read them (the
+# kernel's tracer, 2026-12-07, docs/codm/data/measured-live-marks.txt):
+#
+#   /sys/bus/virtio        the emulator's bus.  A bare PC has none; this
+#                          port's kernel has the virtio driver, so the
+#                          directory is there for every app to read.
+#   /sys/class/misc/qemu   the QEMU misc device.  It is NOT on this port
+#                          (bare metal: /sys/class/misc carries no qemu,
+#                          vbox, vhost or aivm entry), so it is not in the
+#                          table either: a rule for a path that is not
+#                          there is a rule that cannot fire.
+#   /system/framework/x86  the x86 oat tree.  A phone has arm64 and no x86
+#                          tree, and the anti-cheat has its own check for
+#                          it (a path that holds BOTH "/system" and "/x86"),
+#                          so this is the port's architecture showing
+#                          through a file name.
+#
+# The MuMu-style locations the anti-cheat probes (/system/app/com.mumu.*,
+# EmuCoreService, LudashiAccount) are NOT here on purpose: they are not in
+# this build at all -- the port is not a MuMu-style emulator -- so there is
+# nothing to hide.  Measured on the port, 2026-12-10: /system/app carries no
+# mumu, emu or ludashi entry.
+#
+# THE TRANSLATOR'S OWN MARKS.  The port runs the arm64 guest through Houdini,
+# and the translator leaves three of its own marks where a phone has none:
+# the interpreter binary, the directory the translator keeps its
+# configuration in, and the kernel's own binfmt_misc registration for it.
+# The third is the loudest: /proc/sys/fs/binfmt_misc/arm64_dyn reads
+# (on an image built before the rename)
+#
+#   enabled
+#   interpreter /system/bin/houdini64
+#   flags: P
+#   offset 0
+#   magic 7f454c460201010000000000000000000300b7
+#
+# and the anti-cheat's own rule set has a path that is exactly
+# /system/bin/houdini64 (the rule YYX-CloudInstanPlay, id 45).  A phone has
+# no such interpreter and no such registration: it runs arm64 natively.
+#
+# The port RENAMES the runner to aopchd64, so that rule can never fire at
+# all -- the path it names is not there any more, for any process.  The rule
+# below hides the new name from the games.
+#
+# ONLY THE NEW NAME IS HERE.  The rename landed with the image, and the
+# port carries it too: /system/bin/houdini64 is not there any more
+# (measured on the port, 2026-12-20), so the path the anti-cheat's own
+# rule set names (id 45) can never fire -- a path that is not there cannot
+# be a record, and a rule for it would be a rule that cannot fire.
+#
+# /system/etc/houdini is GONE: the directory that named the translator is
+# not in the image any more, and the guest's cpuinfo file moved with it.
+# The bridge rewrites the path the translator reads, byte for byte (the
+# libnb patch 0009), and the image, the seed, the daemon and bionic follow
+# the new path (/system/etc/aopccpu/cpuinfo.arm64.txt).
+#
+# THE NEW DIRECTORY IS NOT HERE either, and for the same reason as the old
+# one: the identity's guest cpuinfo file lives inside it, and hiding the
+# directory would take the guest's /proc/cpuinfo with it.  The name in it
+# is the port's own, and the port's own name is not an emulator tell.
+#
+# The binfmt registration strings moved INTO the port's own directory
+# (/system/etc/aopc/arm64_exe and /system/etc/aopc/arm64_dyn), which IS in
+# the table below: they name the interpreter ("::/system/bin/aopchd64:P"),
+# a game that reads them learns the runner's path -- which is exactly the
+# path the anti-cheat's own rule set names (the rule YYX-CloudInstanPlay,
+# id 45), and the one the rename exists to kill.  The strings do not have
+# to live where the games can read them: init copies them into
+# /proc/sys/fs/binfmt_misc/register as root, and the path policy never
+# filters root.  The translator's blob does not read them (the only path
+# inside it is the guest's cpuinfo), so hiding them costs the guest
+# nothing.  Measured on the port, 2026-12-12: with the rule the strings
+# are absent to every package on the app list (stat, open and listing)
+# and the guest's cpuinfo is still there.
+#
+# THE PORT'S OWN FILES, measured against a real phone (a LineageOS Poco F5
+# over USB, 2026-12-11, docs/codm/data/measured-phone-vs-port-files.txt):
+# the names below are on the port and are NOT on a phone, and a game that
+# lists the directory sees them.  The policy hides the path, and with it
+# the NAME in the listing of the parent -- the listing compares the entry's
+# own path -- so the name is not there either.
+#
+#   /system/framework/x86_64   the architecture, next to the x86 tree
+#   /system/xbin/su            the root binary (a phone has none; this one
+#                              cannot be run, but it is in the listing)
+#   /system/bin/kcmdlinemodprobe  the port's own tool (it writes the
+#                              kernel's command line)
+#   /vendor/etc/fstab.aopc     the port's own name
+#   /vendor/bin/aopc_*         the port's own name, five times
+#   /system/lib64/libclang_rt.* and libclcore_x86.bc
+#                              the x86 names in the library directory
+#
+# The RUNNER carries an exception: "!<package> <path>" hides the path from
+# every package on the list except that one.  The port's own instrument is
+# on the list -- it has to be, it measures what a game sees -- and it runs
+# the runner to read the translator's version, which is the one thing the
+# policy denies.  BOTH names carry it, because the rename lands with the
+# image and the running port still has the old one.
+#
+# THE COUNT: the kernel keeps 512 rules and the daemon refuses to publish
+# more, so the list is paths x packages and not paths alone.  With the eleven
+# packages of the app list that is forty-six paths and four exceptions:
+# forty-six x eleven + four x ten = 546 rules.  The table was 256 rules
+# until 2026-12-11, and it was the binding constraint: the port's own file
+# list grew, and the marks that did not fit were the ones below.  The kernel
+# keeps 1024 rules now (patches/linux/0016 raised it to 512 on 2026-12-11
+# and to 1024 on 2026-12-15, because the phone
+# comparison against a real POCO F5 found the port's own GPU drivers in the
+# vendor tree and four more paths would have taken EVERY rule with them --
+# the daemon refuses to publish a table that does not fit, and no policy at
+# all is worse than the marks it hides).
+#
+# The BYTES are the second limit: the kernel refuses a write over 64 KB
+# (AOPC_POLICY_INPUT_MAX) and a rule costs about fifty-seven bytes, so 546
+# rules is about 31 KB.  One more path is eleven more rules, and the rule
+# count binds before the bytes do.
+#
+# The translator's own TWO libraries are in the list now, with the
+# instrument's exception.  They were "CANNOT be hidden at all" before
+# 2026-12-15, and the reason it was believed was wrong: they are loaded by
+# the ZYGOTE, as root, and the app INHERITS the mappings -- the same
+# address and the same inode in the zygote, in system_server and in the
+# app's own process (778bfea00000) -- so the app's own uid never opens
+# either file.  What the games could see was the HELPER processes they
+# spawn, the shell and ls and grep the anti-cheat runs: those are the
+# HOST's binaries, they read the HOST's directory, and a walk of
+# /system/lib64 found "libhoudini.so" and "libnb.so" in it.
+#
+# The bridge (libnb.so) is the one the runner LINKS, so a game whose uid
+# cannot open it could not start the runner.  The guest does not run the
+# runner: the measured rounds show the guest exec'ing HOST binaries only
+# (stat, head, ls, grep, printf, getprop), the arm64 binary format never
+# comes up, so the bridge's own loader never runs for a game.  The
+# instrument keeps both files, because the instrument is the one that runs
+# the runner.
+#
+# The HOST'S OWN GPU DRIVERS are in the list now, and the phone
+# comparison is what put them there (a real POCO F5 over USB, 2026-12-15):
+# a phone's /vendor/lib64/hw holds "vulkan.adreno.so" and nothing else,
+# while the port's holds the host's AMD and Intel and Nouveau ICDs beside
+# it, and /vendor/lib64 holds the AMD DRM driver.  A walk of the vendor
+# tree found all of them, and the game sees the tree.
+#
+# What still CANNOT be hidden: the guest's own graphics -- the EGL and the
+# GLES and the driver behind them (/vendor/lib64/egl/libEGL_mesa.so,
+# /vendor/lib64/egl/libGLESv2_mesa.so, /vendor/lib64/libgallium_dri.so) and
+# the graphics mapper (/vendor/lib64/hw/gralloc.minigbm.so and
+# /vendor/lib64/hw/mapper.minigbm.so): the guest's own process opens them
+# BY PATH, so a rule that reached them would take the game's graphics with
+# it.  /system/lib64/arm64, which holds the guest's own libraries (the
+# translator maps them out of it, inside the game's own process); and
+# /system/etc/aopccpu, which holds the guest's own /proc/cpuinfo.  The
+# guest's cpuinfo has to stay READABLE: measured on the port, a rule that
+# hid the file made the guest answer with the HOST's own processor
+# ("16 cpus model=13th Gen Intel(R) Core(TM) i5-1340P").
+#
+# One path per line.  A comment and an empty line are not a path.
+/proc/sys/dev/mac_hid
+# The HOST'S OWN MODULE LIST.  /sys/module carries one directory per
+# loaded kernel module, and on this port the names are the PC's: i915,
+# amdgpu, intel_idle, snd_hda_intel, kvm, nvme and the rest.  A phone's
+# list is a handful of its own modules, and the anti-cheat's own rules
+# name two of the PC's trees (the PCMCIA ones and this Intel ACPI sound
+# module), so the whole directory goes: one rule covers every module
+# under it, and the eleven brand holes that were listed one by one
+# (docs/codm/data/measured-brand-holes.txt) are covered by this one.
+/sys/module
+/system/framework/oat/x86
+/vendor/firmware/intel
+/dev/__properties__
+/system/etc/aopc
+/data/aopc
+/sys/devices/system/cpu/online
+/sys/bus/virtio
+# The INTEL GPU'S OWN KNOBS.  /proc/sys/dev/i915 carries the i915 driver's
+# own parameters (perf_stream_paranoid, oa_max_sample_rate), and the name
+# of the directory is the tell: a phone has no i915, so the directory is
+# not there and the answer there is "not there".  The game read it on
+# 2026-12-20 (the kernel's tracer, patch 0007), and the directory is there
+# on the port.
+#
+/proc/sys/dev/i915
+# The MACHINE'S OWN BIOS IDENTITY.  /sys/devices/virtual/dmi/id carries
+# what the firmware says about the machine: sys_vendor LENOVO, the board
+# name (82WV), the BIOS date and the BIOS version.  A phone has no DMI
+# at all -- there is no firmware that describes the machine in that
+# shape -- so the answer there is "not there".  It is the same tell the
+# kernel's own release string is faked for: the banner carries the name
+# of the machine the kernel was built on.
+/sys/devices/virtual/dmi
+# The UEFI TABLES.  /sys/firmware/efi is the firmware's own interface
+# tables, and they exist on a UEFI machine only; a phone's firmware is a
+# device tree instead (/sys/firmware/devicetree).  Nothing on Android
+# reads them.
+/sys/firmware/efi
+/system/framework/x86
+/system/framework/x86_64
+/proc/sys/fs/binfmt_misc
+/system/xbin/su
+/vendor/etc/fstab.aopc
+/vendor/bin/aopc_audio_setup
+/vendor/bin/aopc_control
+/vendor/bin/aopc_gpu_pm.sh
+/vendor/bin/aopc_ksu_check.sh
+/vendor/bin/aopc_select_egl.sh
+/system/bin/kcmdlinemodprobe
+/system/lib64/libclang_rt.asan-x86_64-android.so
+/system/lib64/libclang_rt.ubsan_standalone-x86_64-android.so
+/system/lib64/libclcore_x86.bc
+/vendor/lib64/hw/vulkan.amd.so
+/vendor/lib64/hw/vulkan.intel.so
+/vendor/lib64/hw/vulkan.nouveau.so
+/vendor/lib64/libdrm_amdgpu.so
+/system/lib/libclang_rt.asan-i686-android.so
+/system/lib/libclang_rt.ubsan_standalone-i686-android.so
+/system/lib/libclcore_x86.bc
+/system/bin/tinycap
+/system/bin/tinyhostless
+/system/bin/tinymix
+/system/bin/tinypcminfo
+/system/bin/tinyplay
+!aopc.osarch.probe /system/bin/aopchd64
+!aopc.osarch.probe /system/lib64/libhoudini.so
+!aopc.osarch.probe /system/lib64/libnb.so
+
+# The INPUT DEVICES, and the port's own hardware in the list.
+#
+# The port's own touch screen is a VIRTUAL device: the framework made it,
+# and it carries the tablet's name ("Samsung SM-X910 Touchscreen"), so the
+# name is right.  But the DEVICE LIST is the port's own hardware, and a
+# phone's app cannot read it: the stock SELinux policy lets only the input
+# service open an event node.  This port runs permissive, so the games CAN
+# read it -- measured 2026-12-11 on the port, from the games' own view: the
+# listing of /dev/input holds thirteen event nodes, /sys/class/input holds
+# the same thirteen plus the thirteen input directories, and
+# /proc/bus/input/devices carries the whole list with its names: the
+# laptop's "Lid Switch", its "AT Translated Set 2 keyboard", its
+# "Ideapad extra buttons", its "ThinkPad Extra Buttons", its "Intel HID
+# events", and the port's own "AOPC Test Mouse" from the device test.
+# A phone has none of them.
+#
+# So the three paths are hidden from the games.  The framework is not
+# armed, so it keeps the input stack it needs to deliver the tap.
+/dev/input
+/proc/bus/input/devices
+/sys/class/input
+
+# THE THREE CHANNELS: TRACING, ADB, ROOT.
+#
+# The table above hides the port's own MARKS -- the paths that make the
+# anti-cheat's brand scan fire.  These six are different: they are the
+# channels through which a game looks for a TRACER, for ADB, and for
+# ROOT, and on this port every one of them answers.  Measured on the
+# port on 2026-12-14, as the game's own uid (10146), with the port
+# running:
+#
+#   /sys/kernel/debug        LISTABLE.  The port mounts debugfs read-write
+#                             and world-readable (0755), so a game reads
+#                             "acpi, asoc, bdi, ...".  A phone mounts no
+#                             debugfs at all for its apps.
+#   /sys/kernel/tracing      LISTABLE.  Tracefs, 0755: the game reads
+#                             "available_events", "available_tracers",
+#                             "README" -- and with them the fact that
+#                             something is tracing.  A phone's tracefs
+#                             is root:tracefs, not the app's.
+#   /sys/fs/bpf/aopc         The port's OWN eBPF objects (the syscall
+#                             tracer's pinned program and maps).  NOT on
+#                             this port: the bpffs carries no "aopc"
+#                             directory (measured 2026-12-20), so there
+#                             is nothing to hide.
+#   /data/adb                The ROOT channel.  It holds KernelSU's own
+#                             "ksud" and "ksu/" (measured on the port).
+#                             The directory is 0700, so the game cannot
+#                             read it -- but it can STAT it, and a phone
+#                             has no /data/adb at all, so the answer there
+#                             is "not there".
+#   /data/data/me.weishu.kernelsu
+#                             The same root channel, by the name the
+#                             anti-cheat's own scanner uses: the root
+#                             scan (sub_2B182C) carries this exact path
+#                             in its list (docs/codm/data/ace-strings.tsv,
+#                             offset 35668), and the manager app IS
+#                             installed on this port.
+#   /data/user/0/me.weishu.kernelsu
+#                             The same directory in the credential
+#                             store.  The anti-cheat's scan is measured
+#                             to have read this one too.
+#   /data/user_de/0/me.weishu.kernelsu
+#                             The same directory in the DEVICE-PROTECTED
+#                             credential store.  The port's own instrument
+#                             asked for it (the Build Tester's
+#                             BLOCKED_PATHS) and this list did not carry it,
+#                             so the table and the instrument disagreed.
+#                             Measured on the port on 2026-12-19: the
+#                             directory is there and an armed process
+#                             still resolved it.
+#
+# The three KERNELSU paths are the port's own root, and the port's root is
+# the port's business: the manager app is installed (it is how the
+# port's own root is administered), and the game may not enumerate it.
+# The rest are the port's own instrumentation: the tracer is kernel-side
+# and invisible in /proc, but the FILESYSTEM is not, and the anti-cheat
+# reads the filesystem too.
+#
+# What this does NOT close: the packer's watchdog child, which probes
+# ptrace from the inside.  That one is the kernel's business, not the
+# table's -- docs/44-the-status-file-does-not-tell-the-app.md.
+#
+# The TracerPid line in /proc/self/status is closed too, but not by this
+# table: it is the kernel's own filter (aopc_status_filter=<uid>), and it
+# is off by default -- the port's boot command line carries it
+# (aopc_status_filter=10146, measured on the running port 2026-12-14), so
+# the command line is what answers it.
+# docs/44-the-status-file-does-not-tell-the-app.md.
+/sys/kernel/debug
+/sys/kernel/tracing
+/data/adb
+/data/data/me.weishu.kernelsu
+/data/user/0/me.weishu.kernelsu
+/data/user_de/0/me.weishu.kernelsu
+
+# THE KERNELSU FOLDERS, BY NAME.
+#
+# The rule on /data/adb above covers all of them -- a rule covers a path
+# and everything under it -- and the game cannot read the directory either
+# way: it is 0700, so the game's own stat of a child answers EACCES and
+# not "there".  The four names are NOT in the table, because they are not
+# on this port: KernelSU creates the module folders when a module is
+# installed, and the port has none (measured on the port, 2026-12-20:
+# /data/adb holds "ksu/" and "ksud" and nothing else).  A rule for a path
+# that is not there cannot fire, and the /data/adb rule answers for all
+# of them.
+#
+# What the game sees today, measured with the port's own probe as the
+# game's uid (10131): /data/adb is ABSENT (the rule hides it) and its
+# children answer EACCES, which is the answer a phone gives too -- a
+# phone has no /data/adb at all.
+#
+
+# THE USB INPUTS.
+#
+# A tablet has no USB host bus, and a mouse or a keyboard plugged into
+# the port is the port's own mark: the game can read the bus, the HID
+# bus, the device tree of the input devices and the raw HID nodes, and
+# every one of them names the hardware.
+#
+# Measured on the port, 2026-12-18, with the port's own probe as the
+# game's uid (10131), with a MCHOSE M7 Ultra mouse plugged in:
+#
+#   /sys/bus/usb                 there.  The mouse's own product string
+#                                ("MCHOSE M7 Ultra"), the camera, the
+#                                hub -- and the xHCI driver's own
+#                                version string, which says "Linux
+#                                7.3.11-android17-9-00042-GSM".
+#   /sys/bus/hid                 there.  The HID bus.
+#   /sys/devices/virtual/input   there.  The input device tree.
+#   /sys/class/input/eventN      there.  The rule above hides the CLASS
+#                                directory, but every device in it is a
+#                                symlink, and the kernel compares the
+#                                RESOLVED path:
+#                                /sys/class/input/event11 resolves to
+#                                /sys/devices/virtual/input/..., so the
+#                                rule above matched nothing and the
+#                                device was there.  The rule on the
+#                                device tree below closes that one,
+#                                because it IS the path the kernel
+#                                resolves to.
+#   /sys/class/leds              there.  "input13::capslock",
+#                                "input4::numlock" -- the keyboard's
+#                                own LEDs, named after the input
+#                                devices.
+#   /sys/devices/platform/i8042  there.  The AT keyboard's serial port.
+#                                A tablet has no PS/2 controller.
+#   /dev/hidraw0 .. hidraw1      there in the listing of /dev.  A tablet
+#                                has no raw HID node.  The kernel numbers
+#                                the raw nodes as it finds devices, so the
+#                                port has two today and a third device
+#                                would be hidraw2.
+#
+# The framework's own blindfold (frameworks/base patch 0017) hides the devices from the
+# app's device LIST -- persist.aopc.input.<uid>.hide_input is set for the
+# game -- but it does not touch the filesystem: an app that reads /sys
+# reads the bus, and the mouse's name is in it.
+#
+# The blindfold and these rules are two halves of one thing: the first is
+# what the app asks the framework, the second is what it asks the
+# kernel.
+#
+# A NEW HID DEVICE IS A NEW RULE.  The raw nodes are numbered by the
+# kernel, and the MCHOSE mouse added two of them.  The port's own set of
+# input devices is stable, and tools/aopc-path-policy.sh --check asks
+# the port what the kernel hides, so a node that appears without a rule
+# is a hole that the check reports.
+#
+/sys/bus/usb
+/sys/bus/hid
+/sys/devices/virtual/input
+/sys/class/leds
+/sys/devices/platform/i8042
+/dev/hidraw0
+/dev/hidraw1
+
+# THE PORT'S OWN LEFTOVERS.
+#
+# /data/local/tmp is where the port's own tools work, and the tools leave
+# their files there: the identity table, the path policy, the bridge's
+# library, the logcat captures.  The directory is 0771 and the files are
+# world-readable, so an app that GUESSES a name can read the port's own
+# identity table -- and the table says, in the port's own words, which
+# paths the port hides.
+#
+# The anti-cheat's own root scan (sub_2B1484) reads /data/local, so the
+# directory is on its list, and this port has one.
+#
+# Measured on the port, 2026-12-18, as the game's uid: the game can
+# OPEN /data/local/tmp/identity.env and /data/local/tmp/policy.paths.
+# It cannot LIST the directory (0771), so the names are not handed to it,
+# but the files are there to be named.
+#
+# On a tablet the directory holds what adb puts there and nothing else,
+# and an app cannot read it either -- the rule makes the answer the same.
+#
+/data/local/tmp
+
+# THE SIXTEEN CORES.
+#
+# The port runs on a PC with sixteen cores.  The device the port claims to
+# be -- a Galaxy Tab S9 Ultra -- has eight, and the port's own reader
+# answers "8" to the armed processes (aopc_identity_cores()), so the count
+# is already right where the process itself is asked.
+#
+# It is not right in sysfs, and that is where the anti-cheat asks.  The
+# port's own trace of the game's own reads (docs/codm/data/measured-live-marks.txt,
+# measured 2026-12-07 with the kernel's own tracer, patch 0007) shows it
+# opening
+#
+#   /sys/devices/system/cpu/possible             "0-15"
+#   /sys/devices/system/cpu/cpu8 .. cpu15        the extra cores
+#   /sys/devices/system/cpu/cpufreq/policy8 .. policy15
+#
+# and the LISTING of /sys/devices/system/cpu holds cpu0 .. cpu15.  So the
+# sixteen are there for the count, whatever /proc/cpuinfo answers -- and
+# /proc/cpuinfo is answered with the tablet's own file, which says eight.
+#
+# The rules are one per path, because a rule covers the path and everything
+# under it and these are siblings: cpu8's own files go with cpu8.  The eight
+# cores the port claims to have are NOT in this table: cpu0 .. cpu7 and
+# policy0 .. policy7 stay readable, exactly as they are on the tablet, and
+# the listing shows eight.
+#
+# The extra cores' own files carry the HOST's chip as well (the topology
+# under cpu8 is the PC's), and a phone's eight cores carry the phone's own.
+#
+# /sys/devices/system/cpu/possible is NOT in this table, and it is
+# deliberately not: it is the file that says which cores the machine MAY
+# have ("0-15"), and the game's own report counts the cores through it.
+# Measured on the live port, 2026-12-08, one path at a time, with the
+# game's own report decoded (docs/codm/94-the-count-is-the-host-s-cores.md):
+#
+#   the shipped table            processorCount:16
+#   + cpu/online hidden          processorCount:8    (the tablet's count)
+#   + cpu/possible hidden        processorCount:1    (worse: the other half)
+#   + cpu/cpu8..15 hidden        processorCount:16   (no effect on the count)
+#
+# So the count comes from cpu/online -- which the table already hides -- and
+# hiding "possible" would replace it with one.  It stays visible, and what
+# it says is left to the follow-up that can answer with a different string:
+# a libc-level redirect of this one file for the armed processes, the way
+# /proc/cpuinfo is answered with the tablet's own file today.
+/sys/devices/system/cpu/cpu8
+/sys/devices/system/cpu/cpu9
+/sys/devices/system/cpu/cpu10
+/sys/devices/system/cpu/cpu11
+/sys/devices/system/cpu/cpu12
+/sys/devices/system/cpu/cpu13
+/sys/devices/system/cpu/cpu14
+/sys/devices/system/cpu/cpu15
+/sys/devices/system/cpu/cpufreq/policy8
+/sys/devices/system/cpu/cpufreq/policy9
+/sys/devices/system/cpu/cpufreq/policy10
+/sys/devices/system/cpu/cpufreq/policy11
+/sys/devices/system/cpu/cpufreq/policy12
+/sys/devices/system/cpu/cpufreq/policy13
+/sys/devices/system/cpu/cpufreq/policy14
+/sys/devices/system/cpu/cpufreq/policy15
+
+# THE PC'S OWN DISKS.
+#
+# /proc/partitions and /sys/block carry the names of the machine's own
+# disks: on this port "sda", "sda1" .. "sda5" and "nvme0n1", with their
+# sizes.  A phone answers its own storage names ("mmcblk0p1" and the
+# rest), and no brand record names a disk -- so this is the same kind of
+# rule as the ones above: a path a PC has and a phone has not.
+#
+# The property half of this family is already gone: the identity table
+# declares dev.mnt.blk.* and dev.mnt.dev.* absent, because the port's
+# answers there are the PC's own ("sda5", "sda4", "sda").  These two are
+# the file half of the same family.
+#
+# Measured on the port, 2026-12-22, with the game's own uid armed: both
+# paths are gone from the game's view (stat, open and listing), the game
+# runs, and the anti-cheat's verdict does not move -- "UnknownX86", the
+# answer the port gives with nothing hidden as well.
+#
+# NOT HERE, and why:
+#
+#   /proc/mounts             the owner's instruction was that ONE line
+#                            (the translator's own mount) has to go and
+#                            not the file; and the file cannot be hidden
+#                            by a rule either, because /proc/mounts is a
+#                            symlink to /proc/self/mounts, so the rule
+#                            names a path the read never resolves to
+#                            (measured 2026-12-21, again 2026-12-22).
+#   /proc/cpuinfo            the guest's own cpuinfo has to stay
+#                            READABLE: the bridge answers the guest with
+#                            the tablet's own file, and a rule that hid
+#                            the file made the guest answer with the
+#                            HOST's own processor ("16 cpus model=13th Gen
+#                            Intel(R) Core(TM) i5-1340P").  The host-side
+#                            view of that file is closed the other way,
+#                            by the kernel's own answer ("aarch64").
+#   /sys/devices/pci0000:00  the DRM driver's own device directory: the
+#                            graphics stack reads it, and it cannot be
+#                            hidden (the port's own census page,
+#                            2026-12-19).
+#   /sys/class/drm, /dev/dri a phone has both.  They stay.
+/proc/partitions
+/sys/block

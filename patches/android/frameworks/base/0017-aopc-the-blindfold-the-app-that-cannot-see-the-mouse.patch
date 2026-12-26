@@ -1,0 +1,468 @@
+From 8dc7162ac6efc1d8a625a6c722c32ffa1842b95e Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 14:25:03 +0530
+Subject: [PATCH] aopc: the blindfold: the app that cannot see the mouse
+
+The blindfold, in one piece: an app can be blind to the mouse and the keys,
+the switch that says so is a property per uid, and the property does not
+say 'emulator' -- a property name is a thing an app reads, and the shape of
+that name is the port's own.
+
+The half that works is the server's: the write is the framework's, because
+an app may not write a property, and the caller gate is a permission and
+not a uid. The shell has a switch of its own for it.
+
+--- aopc: an app can be blind to the mouse and the keys
+
+The port is a tablet and it is played with a mouse and a keyboard. An app
+that enumerates the input devices finds both, and a tablet has neither, so
+the list is wrong for the device the port says it is.
+
+The other fork of this port solves it the same way this patch does: a
+property per uid, and the app with that property sees a different device
+list. Here it is
+
+    setprop persist.aopc.emulator.<uid>.hide_input 1
+
+and the other fork's property name, persist.teambr.emulator.<uid>.hide_input,
+is read as well, so a script written for it works here.
+
+The list the app sees is the touch screens, the virtual keyboard, and nothing
+else. The other fork masks the sources instead, and masks them to
+SOURCE_UNKNOWN, which is the one thing that cannot be done here: the port
+has never masked a source that way, and the game is given touches by the key
+mapper, not by a device it can read a list of. Dropping the devices is the
+same statement without the crash the other fork had to fix.
+
+The virtual keyboard is the ONE that stays, and it is not an exception: every
+device has one -- a phone, a tablet, this port -- so hiding it makes the list
+LESS like the device the port claims to be. The framework leans on it too:
+KeyCharacterMap.load() falls back to the virtual keyboard when the device a
+key event came from is not in the app's list, and it THROWS when the fallback
+is not there either, so a blindfolded app that hid it died on the first key
+event that reached a window. Measured on the port (2026-12-09): one key
+event injected into the AT keyboard's own evdev node killed the game with
+KeyCharacterMap$UnavailableException -- "Could not load key character map
+for device 3" -- with the blindfold on, and did not with it off
+(docs/codm/README.md).
+
+The filter is in InputManagerGlobal, not in InputManager: InputDevice's own
+getDevice() and getDeviceIds() go through the global, and the apps that ask
+are the ones that matter. It is per uid and per process, so every other app
+keeps the real list, and the property is read once per process, so it has
+to be set before the app starts.
+
+The change notifications are filtered as well, not just the list. The
+service hands every listener the whole device list, and an app that was
+told "a device was added" for a device it may not look up would learn the
+id of the very mouse it is meant to be blind to -- and would get null for
+it. The cached value is keyed by the uid as well: every app is forked from
+the zygote, and a forked process inherits the statics of the process it
+came from, so a value that was computed for the parent's uid says nothing
+about this one.
+
+Change-Id: Icca940b0629146a39067573904bdc167ec9e5d9e
+
+--- aopc: the blindfold's property does not say emulator
+
+The property that tells an app to see the tablet's touch screen and
+nothing else was persist.aopc.emulator.<uid>.hide_input, with the other
+fork's persist.teambr.emulator.<uid>.hide_input read beside it.
+
+A property name is a thing an app READS: it is in the answer of getprop,
+and "emulator" is one of the words the anti-cheat looks for.  The port's
+own switch must not say it.
+
+The name is persist.aopc.input.<uid>.hide_input now, and the other fork's
+name is not read any more -- it said the same word, twice.
+
+The port's identity table hides the new name from the armed apps, the way
+it hid the old ones, so the switch stays invisible from the outside.
+
+Change-Id: I75e1e607110479ce968e8beda36d458444a6f555
+
+--- aopc: the blindfold's half that works is the server's
+
+The client's own filter (InputManagerGlobal.isVisibleToThisProcess) reads the
+property in the APP's process, and the port's identity table hides that
+property's NAME from the app -- a property name is a thing an app reads, and
+the port's own name must not be in the answer of getprop.  So the client
+reads an empty value and its filter never engages.
+
+Measured on the port on 2026-12-19, with the port's own instrument asking
+for the app's own device list: with the blindfold set, the list still held
+the mouse, the touchpad and the AT keyboard -- twelve devices, with and
+without the blindfold.  The dispatcher's half works (the click becomes a tap),
+because the dispatcher reads the property in system_server.
+
+The SERVER is not an armed process, so it reads the real value, and the list
+it hands out is filtered there: the touch screens stay, the virtual keyboard
+stays (every device has one, and the framework leans on it), and everything
+else goes for a blindfolded uid.
+
+Change-Id: I97a94fd7073f0fa667e7e39055f1c60ec141773e
+
+--- aopc: the desktop shell's own switch for the blindfold
+
+The blindfold is a property per uid -- persist.aopc.input.<uid>.hide_input --
+and the dispatcher reads it.  Nothing could turn it on except adb: an app may
+not write a property (neverallow priv_app_all property_type:property_service
+set;), and the desktop shell runs as a privileged app.
+
+So the write is the framework's.  This adds one method to the input manager:
+the shell asks system_server, and system_server writes the property.  Only the
+system may call it.
+
+The property needs a label of its own for that write to be allowed at all: an
+unlisted property takes the default label, and only init may set that one
+(neverallow { domain -init } default_prop:property_service set;).  The label
+is the port's own, in device/aopc/aopc/sepolicy/private/aopc_blindfold.te.
+
+The AIDL method is appended at the end of the interface on purpose: the
+transaction codes are declaration order, so inserting one renumbers every
+method after it.
+
+Change-Id: I8c127f1307992267bd51c64852193e443da2686e
+
+--- aopc: the switch's caller gate is a permission, not a uid
+
+The desktop shell runs as uid 10088, not 1000, so the uid check refused the
+one caller that is allowed to blind an app. Use the permission the neighbouring
+game key mapper methods already use, and let SystemUI ask for it.
+
+Change-Id: Ifeeda5b46cb15ea23ab96f3ad561a263d9e2116d
+---
+ .../java/android/hardware/input/IInputManager.aidl |   4 +
+ .../android/hardware/input/InputManagerGlobal.java | 160 ++++++++++++++++++++-
+ packages/SystemUI/AndroidManifest.xml              |   1 +
+ .../android/server/input/InputManagerService.java  |  57 +++++++-
+ 4 files changed, 212 insertions(+), 10 deletions(-)
+diff --git a/core/java/android/hardware/input/IInputManager.aidl b/core/java/android/hardware/input/IInputManager.aidl
+index 7072f86ee83b1..2fef835b62fb9 100644
+--- a/core/java/android/hardware/input/IInputManager.aidl
++++ b/core/java/android/hardware/input/IInputManager.aidl
+@@ -464,4 +464,8 @@ interface IInputManager {
+     // AOPC game key mapper: the task id of the game being mapped, so the engine can ask
+     // SurfaceFlinger for that game's frame rate. Zero means none. Same permission.
+     void setGameKeyMapperTaskId(in int taskId);
++    // AOPC: the blindfold, per uid: the app is told to see the tablet's touch screen and
++    // nothing else. The switch is a property per uid, an app may not write a property, and the
++    // dispatcher reads it -- so the write is the framework's. Requires the system uid.
++    void setInputHiddenForUid(in int uid, in boolean hidden);
+ }
+diff --git a/core/java/android/hardware/input/InputManagerGlobal.java b/core/java/android/hardware/input/InputManagerGlobal.java
+index a123bbe12f3d0..487ec8eea4c3b 100644
+--- a/core/java/android/hardware/input/InputManagerGlobal.java
++++ b/core/java/android/hardware/input/InputManagerGlobal.java
+@@ -46,6 +46,7 @@ import android.os.Looper;
+ import android.os.Message;
+ import android.os.Process;
+ import android.os.RemoteException;
++import android.os.SystemProperties;
+ import android.os.ServiceManager;
+ import android.os.VibrationEffect;
+ import android.os.Vibrator;
+@@ -233,6 +234,107 @@ public final class InputManagerGlobal {
+         return mVelocityTrackerStrategy;
+     }
+ 
++    // AOPC: an app can be told to see the tablet's touch screen and nothing
++    // else.
++    //
++    // The port is a tablet and it is played with a mouse and a keyboard, and
++    // an app that enumerates the input devices finds both. A tablet has
++    // neither, so the list is wrong for the device the port says it is.
++    //
++    // The property is per uid, so the app that is told to look at a tablet
++    // sees a tablet's list and every other app sees the real one:
++    //
++    //     setprop persist.aopc.input.<uid>.hide_input 1
++    //
++    // The name used to carry the word "emulator": the port's own was
++    // persist.aopc.emulator., and the other fork's persist.teambr.emulator.
++    // was read beside it.  A property name is a thing an app READS -- it is in
++    // the answer of getprop, and "emulator" is one of the words the
++    // anti-cheat looks for -- so the port's own switch must not say it.  The
++    // name is persist.aopc.input. now, and the other fork's name is not read
++    // any more: it said the same word, twice.
++    public static final String HIDE_INPUT_PROPERTY_PREFIX = "persist.aopc.input.";
++    public static final String HIDE_INPUT_PROPERTY_SUFFIX = ".hide_input";
++
++    // Cached: the property is read once per process, and the process is the
++    // app. The property has to be set before the app starts.
++    //
++    // The uid is part of the cache. Every app is forked from the zygote, and a
++    // forked process inherits the statics of the process it came from: a value
++    // that was computed for the parent's uid says nothing about this one, so
++    // it is computed again when the uid is not the one it was computed for.
++    private static int sHideInputUid = -1;
++    private static boolean sHideInput;
++
++    private static boolean isInputHiddenForThisProcess() {
++        final int uid = Process.myUid();
++        if (uid != sHideInputUid) {
++            sHideInputUid = uid;
++            sHideInput = isInputHiddenForUid(uid);
++        }
++        return sHideInput;
++    }
++
++    /**
++     * AOPC: whether the app with this uid is blind to the mouse.
++     *
++     * <p>The port's own statement, per uid: the app sees the tablet's touch screen and
++     * nothing else.
++     */
++    public static boolean isInputHiddenForUid(int uid) {
++        if (uid < 10000) {
++            return false;
++        }
++        String value = SystemProperties.get(
++                HIDE_INPUT_PROPERTY_PREFIX + uid + HIDE_INPUT_PROPERTY_SUFFIX, "0");
++        return "1".equals(value);
++    }
++
++    /**
++     * AOPC: blinds an app to the mouse, or lets it see the mouse again.
++     *
++     * <p>The switch is a property per uid, and an app may not write a property, so the
++     * write goes to system_server, which owns it.
++     */
++    public void setInputHiddenForUid(int uid, boolean hidden) {
++        try {
++            mIm.setInputHiddenForUid(uid, hidden);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * AOPC: a blindfolded app sees the touch screens and nothing else.
++     *
++     * The virtual keyboard is the ONE exception, and it is not one: every
++     * device has a virtual keyboard -- a phone, a tablet, this port -- so
++     * hiding it makes the list LESS like the device the port claims to be.
++     * The framework leans on it too: KeyCharacterMap.load() falls back to it
++     * when the device a key event came from is not in the app's list, and it
++     * THROWS when the fallback is not there either -- so a blindfolded app
++     * that hid it dies on the first key event that reaches a window
++     * (docs/codm/README.md, measured on
++     * the port: the same injected key kills the game with the blindfold on and
++     * does not with it off).
++     *
++     * @param device the device in question, or null when there is none.
++     * @return true when the app may see it.
++     */
++    private static boolean isVisibleToThisProcess(@Nullable InputDevice device) {
++        if (!isInputHiddenForThisProcess()) {
++            return true;
++        }
++        if (device != null && device.getId() == KeyCharacterMap.VIRTUAL_KEYBOARD) {
++            return true;
++        }
++        return isTouchScreen(device);
++    }
++
++    private static boolean isTouchScreen(@Nullable InputDevice device) {
++        return device != null && (device.getSources() & InputDevice.SOURCE_TOUCHSCREEN) != 0;
++    }
++
+     /**
+      * @see InputManager#getInputDevice(int)
+      */
+@@ -246,7 +348,26 @@ public final class InputManagerGlobal {
+                 return null;
+             }
+ 
+-            return getInputDeviceAtIndexLocked(index);
++            InputDevice inputDevice = getInputDeviceAtIndexLocked(index);
++            // AOPC: the app sees the touch screens and nothing else.
++            if (!isVisibleToThisProcess(inputDevice)) {
++                return null;
++            }
++            return inputDevice;
++        }
++    }
++
++
++    /**
++     * A device by its id, straight from the service. The service does not know
++     * about the blindfold: it is the app's own list that is filtered.
++     */
++    @Nullable
++    private InputDevice fetchInputDevice(int id) {
++        try {
++            return mIm.getInputDevice(id);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
+         }
+     }
+ 
+@@ -300,12 +421,17 @@ public final class InputManagerGlobal {
+                         final String name = device != null ? device.getName() : "<null>";
+                         Log.d(TAG, "Device removed: " + deviceId + " (" + name + ")");
+                     }
++                    // AOPC: a blindfolded app was never told that this device was
++                    // there, so it is not told that it is gone.
++                    final boolean visible = isVisibleToThisProcess(getInputDeviceAtIndexLocked(i));
+                     mInputDevices.removeAt(i);
+                     if (mInputDeviceSensorManager != null) {
+                         mInputDeviceSensorManager.onInputDeviceRemoved(deviceId);
+                     }
+-                    sendMessageToInputDeviceListenersLocked(
+-                            InputDeviceListenerDelegate.MSG_DEVICE_REMOVED, deviceId);
++                    if (visible) {
++                        sendMessageToInputDeviceListenersLocked(
++                                InputDeviceListenerDelegate.MSG_DEVICE_REMOVED, deviceId);
++                    }
+                 }
+             }
+ 
+@@ -325,11 +451,20 @@ public final class InputManagerGlobal {
+                             if (mInputDeviceSensorManager != null) {
+                                 mInputDeviceSensorManager.onInputDeviceChanged(deviceId);
+                             }
+-                            sendMessageToInputDeviceListenersLocked(
+-                                    InputDeviceListenerDelegate.MSG_DEVICE_CHANGED, deviceId);
++                            // AOPC: the app sees the touch screens and nothing else.
++                            if (isVisibleToThisProcess(device)) {
++                                sendMessageToInputDeviceListenersLocked(
++                                        InputDeviceListenerDelegate.MSG_DEVICE_CHANGED, deviceId);
++                            }
+                         }
+                     }
+                 } else {
++                    // AOPC: a blindfolded app is not told about the mouse and the
++                    // keys at all. It would look the device up, find nothing,
++                    // and know the id of the very device it may not see.
++                    if (!isVisibleToThisProcess(fetchInputDevice(deviceId))) {
++                        continue;
++                    }
+                     if (enableDebugLogs) {
+                         Log.d(TAG, "Device added: " + deviceId);
+                     }
+@@ -442,10 +577,21 @@ public final class InputManagerGlobal {
+ 
+             final int count = mInputDevices.size();
+             final int[] ids = new int[count];
++            int kept = 0;
+             for (int i = 0; i < count; i++) {
+-                ids[i] = mInputDevices.keyAt(i);
++                final int id = mInputDevices.keyAt(i);
++                // AOPC: the app sees the touch screens and nothing else.
++                if (!isVisibleToThisProcess(getInputDeviceAtIndexLocked(i))) {
++                    continue;
++                }
++                ids[kept++] = id;
++            }
++            if (kept == count) {
++                return ids;
+             }
+-            return ids;
++            final int[] visible = new int[kept];
++            System.arraycopy(ids, 0, visible, 0, kept);
++            return visible;
+         }
+     }
+ 
+diff --git a/packages/SystemUI/AndroidManifest.xml b/packages/SystemUI/AndroidManifest.xml
+index 48d1e306a48c6..46aab26821fd7 100644
+--- a/packages/SystemUI/AndroidManifest.xml
++++ b/packages/SystemUI/AndroidManifest.xml
+@@ -35,6 +35,7 @@
+     <uses-permission android:name="android.permission.WAKE_LOCK" />
+ 
+     <uses-permission android:name="android.permission.INJECT_EVENTS" />
++    <uses-permission android:name="android.permission.FILTER_EVENTS" />
+     <uses-permission android:name="android.permission.MODIFY_TOUCH_MODE_STATE" />
+     <uses-permission android:name="android.permission.DUMP" />
+     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+diff --git a/services/core/java/com/android/server/input/InputManagerService.java b/services/core/java/com/android/server/input/InputManagerService.java
+index f03ba3e3bfab6..c60f6a7ac0f8c 100644
+--- a/services/core/java/com/android/server/input/InputManagerService.java
++++ b/services/core/java/com/android/server/input/InputManagerService.java
+@@ -64,6 +64,7 @@ import android.hardware.input.BaseVirtualTouchDeviceConfig;
+ import android.hardware.input.ButtonCustomizationTrigger;
+ import android.hardware.input.HostUsiVersion;
+ import android.hardware.input.IGameKeyMapperObserver;
++import android.hardware.input.InputManagerGlobal;
+ import android.hardware.input.IInputDeviceBatteryListener;
+ import android.hardware.input.IInputDeviceBatteryState;
+ import android.hardware.input.IInputDevicesChangedListener;
+@@ -1567,12 +1568,58 @@ public class InputManagerService extends IInputManager.Stub
+      * @param deviceId The device id.
+      * @return The input device or null if not found.
+      */
++    /**
++     * AOPC: the blindfold, and the half of it that works.
++     *
++     * <p>The client's own filter (InputManagerGlobal.isVisibleToThisProcess)
++     * reads the property in the APP's process -- and the port's identity
++     * table hides that property's NAME from the app, because a property name
++     * is a thing an app reads and the port's own name must not be in the
++     * answer of getprop.  So the client reads an empty value and its filter
++     * never engages: measured on the port on 2026-12-19, the app's own
++     * device list held the mouse and the keyboard with the blindfold set.
++     *
++     * <p>The SERVER is not an armed process, so it reads the real value, and
++     * the list it hands out is filtered here.
++     *
++     * <p>The touch screens and the virtual keyboard stay: the panel is the
++     * device the port claims to have, and every device has a virtual
++     * keyboard (the framework leans on it as its fallback).
++     */
++    private boolean isVisibleToCaller(InputDevice device) {
++        final int uid = Binder.getCallingUid();
++        if (uid < 10000 || !"1".equals(SystemProperties.get(
++                InputManagerGlobal.HIDE_INPUT_PROPERTY_PREFIX + uid
++                        + InputManagerGlobal.HIDE_INPUT_PROPERTY_SUFFIX, "0"))) {
++            return true;
++        }
++        if (device.getId() == KeyCharacterMap.VIRTUAL_KEYBOARD) {
++            return true;
++        }
++        return (device.getSources() & InputDevice.SOURCE_TOUCHSCREEN) != 0;
++    }
++
++    /**
++     * AOPC: the blindfold, per uid: the app sees the tablet's touch screen and nothing else.
++     *
++     * <p>The switch is a property per uid and the dispatcher reads it. An app may not write a
++     * property, so the write is the framework's, and this is it. Only a holder of FILTER_EVENTS
++     * may call it: the desktop shell's own switch.
++     */
++    @Override // Binder call
++    public void setInputHiddenForUid(int uid, boolean hidden) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS, "setInputHiddenForUid");
++        SystemProperties.set(InputManagerGlobal.HIDE_INPUT_PROPERTY_PREFIX + uid
++                + InputManagerGlobal.HIDE_INPUT_PROPERTY_SUFFIX, hidden ? "1" : "0");
++    }
++
+     @Override // Binder call
+     public InputDevice getInputDevice(int deviceId) {
+         synchronized (mInputDevicesLock) {
+             for (final InputDevice inputDevice : mInputDevices) {
+                 if (inputDevice.getId() == deviceId) {
+-                    return inputDevice;
++                    return isVisibleToCaller(inputDevice) ? inputDevice : null;
+                 }
+             }
+         }
+@@ -1608,10 +1655,14 @@ public class InputManagerService extends IInputManager.Stub
+         synchronized (mInputDevicesLock) {
+             final int count = mInputDevices.length;
+             int[] ids = new int[count];
++            int n = 0;
+             for (int i = 0; i < count; i++) {
+-                ids[i] = mInputDevices[i].getId();
++                final InputDevice device = mInputDevices[i];
++                if (isVisibleToCaller(device)) {
++                    ids[n++] = device.getId();
++                }
+             }
+-            return ids;
++            return Arrays.copyOf(ids, n);
+         }
+     }
+ 

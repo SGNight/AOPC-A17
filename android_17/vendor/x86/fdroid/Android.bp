@@ -1,0 +1,46 @@
+// F-Droid (org.fdroid.fdroid) -- the free-software app store, bundled as a
+// prebuilt USER app so the device has a store that needs no Google account and
+// no Play dependency. It is the counterpart to AuroraStore: Aurora installs
+// from Google Play anonymously, F-Droid installs from its own signed repos.
+//
+// PROVENANCE. Fetched, not committed: tools/fetch-apps.sh pulls the build
+// below into F-Droid.apk and hard-fails unless it hashes to the sha256 listed
+// here. That script holds the canonical pin; this block records what the hash
+// means.
+//
+//   url          https://f-droid.org/repo/org.fdroid.fdroid_2000052.apk
+//   version      2.0.2 (versionCode 2000052), targetSdk 37
+//   sha256       19d51fad482239f6df6a99120e34513667e9a86d136dafdc4a211a68c3327b52
+//   signing cert 43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab
+//                CN=Ciaran Gultnieks (F-Droid's own release key)
+//
+// JNI: one entry, lib/x86_64/libandroidx.graphics.path.so. Universal is
+// deliberate: the ARM ABIs run through the Houdini bridge, and stripping to
+// x86_64 would mean re-signing, which breaks F-Droid's own update chain for
+// no gain.
+//
+// USER APP, NOT A SYSTEM APP (changed 2026-11-14). It used to be an
+// android_app_import in product/app -- a system app, so not uninstallable.
+// It is now preload data that aopc_preload.sh pm-installs at boot, and the
+// user can uninstall it like any other app.
+//
+// prebuilt_etc copies the file byte for byte, so F-Droid's own release
+// signature survives and the store keeps updating itself from F-Droid's own
+// index. That is the whole point of shipping it presigned: the old system
+// install had to repack and re-sign the archive to put it in product/app.
+//
+// Its runtime and special-access grants live in aopc_preload.sh, not in
+// permissions/aopc-default-permissions.xml: AOSP's default-permissions
+// mechanism skips any package without the SYSTEM flag, and this one is a
+// user app now.
+//
+// No priv-app, no allowlist: nothing here is signature|privileged, and the one
+// permission that would need it (INSTALL_PACKAGES, i.e. silent installs) is
+// deliberately not taken -- see docs/09-third-party-apps.md section 10.4.
+prebuilt_etc {
+    name: "Fdroid.preload",
+    src: "F-Droid.apk",
+    filename: "F-Droid.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}

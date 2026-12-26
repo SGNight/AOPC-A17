@@ -1,0 +1,65 @@
+From ad2c707b3331bd09f3a9f1318fd18c738f08ad74 Mon Sep 17 00:00:00 2001
+From: AOPC Port <port@localhost>
+Date: Wed, 18 Nov 2026 09:42:44 +0530
+Subject: [PATCH] launcher3: give the home page the height the device profile
+ was built for
+
+The launcher is started while the lock screen is up, and the system bars are
+hidden then: the device profile is built for a window without the navigation
+bar, and the workspace padding is derived from the insets of that moment. The
+navigation bar comes back with the lock screen, PagedView measures the page
+with the insets as they are now, and the padding still carries the ones the
+profile was built with, so the navigation bar is counted twice: the page comes
+up 88 px shorter than the profile says, a cell is shorter than the icon and
+the label together, and every label on the home screen is cut in half.
+
+The padding takes the difference, so the page is the height the profile was
+built for, and the home screen is laid out the same way whether the device has
+just been entered or not.
+
+Measured on the port (2026-11-18), the same launcher, the same grid and the
+same icons: after the keyguard was dismissed the page was 723 px where the
+device profile says 811, so a cell was 66 px against the profile's 75 -- with
+an icon of 57 and a label of 13, the label does not fit and is cut to its top
+half. With the page at the 811 px of the profile the cell is 75 and the label
+is whole.
+
+Change-Id: I61a8dc8e523fe89bec9d736ecc600c349bcad146
+---
+ src/com/android/launcher3/Workspace.java | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/com/android/launcher3/Workspace.java b/src/com/android/launcher3/Workspace.java
+index 633afa7f247..ab85333691a 100644
+--- a/src/com/android/launcher3/Workspace.java
++++ b/src/com/android/launcher3/Workspace.java
+@@ -467,7 +467,28 @@ public class Workspace<T extends View & PageIndicator> extends PagedView<T>
+         mWorkspaceFadeInAdjacentScreens = grid.shouldFadeAdjacentWorkspaceScreens();
+ 
+         Rect padding = grid.getWorkspaceProfile().getWorkspacePadding();
+-        setPadding(padding.left, padding.top, padding.right, padding.bottom);
++        // aopc_x86: give the page the height the device profile was built for.
++        //
++        // The launcher is started while the lock screen is up, and the system
++        // bars are hidden then: the device profile is built for a window without
++        // the navigation bar, and the workspace padding is derived from the
++        // insets of that moment. The navigation bar comes back with the lock
++        // screen, PagedView measures the page with the insets as they are now,
++        // and the padding still carries the ones the profile was built with, so
++        // the navigation bar is counted twice: the page comes up 88 px shorter
++        // than the profile says, a cell is shorter than the icon and the label
++        // together, and every label on the home screen is cut in half.
++        //
++        // The padding takes the difference, so the page is the height the
++        // profile was built for and the home screen is laid out the same way
++        // whether the device has just been entered or not.
++        Rect workspacePadding = new Rect(padding);
++        if (getHeight() > 0) {
++            workspacePadding.bottom = Math.max(0, getHeight() - workspacePadding.top
++                    - insets.top - insets.bottom - grid.getCellLayoutHeight());
++        }
++        setPadding(workspacePadding.left, workspacePadding.top,
++                workspacePadding.right, workspacePadding.bottom);
+         mInsets.set(insets);
+ 
+         if (mWorkspaceFadeInAdjacentScreens) {

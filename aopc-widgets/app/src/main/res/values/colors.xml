@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The widget design tokens.
+
+  There is no material library in this tree, so the roles the Material 3 colour scheme
+  would give are spelled out here. The values are a Material You tonal palette taken from
+  the widgets on Android 16: a pale sage surface, a darker sage for the pills inside it,
+  and a near-black green for the text, so a widget reads as one tonal family instead of
+  as white text on a grey box.
+
+  The surface is opaque: a widget sits on a wallpaper the user chose, and a translucent
+  one would make the text unreadable over a bright picture.
+
+  Every text role clears 4.5:1 against the surface it is drawn on. The dark scheme is
+  values-night/colors.xml: the same roles, tonally re-derived, never an inversion.
+-->
+<resources>
+    <color name="aopc_widget_surface">#FFE3E8D6</color>
+    <color name="aopc_widget_surface_pill">#FFD3DDC1</color>
+    <color name="aopc_widget_on_surface">#FF1A2410</color>
+    <color name="aopc_widget_on_surface_variant">#FF46522F</color>
+    <color name="aopc_widget_primary">#FF2E5A16</color>
+    <color name="aopc_widget_on_primary">#FFFFFFFF</color>
+</resources>

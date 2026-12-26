@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <string name="app_name">AOPC Wallpapers</string>
+
+    <!--
+      The wallpapers the picker offers under "On-device wallpapers".
+
+      Each item names a drawable. The picker looks for a second drawable with
+      the same name plus "_small" and uses that one as the tile, so a wallpaper
+      without its thumbnail is skipped rather than shown broken.
+    -->
+    <array name="partner_wallpapers">
+        <item>bg2</item>
+        <item>bg_light</item>
+    </array>
+
+</resources>

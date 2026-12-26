@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The world clock widget's preview, as the widget picker shows it.
+
+  One city, the way the widget shows it: the picker cannot run the flipper, so the
+  preview is the first city alone.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/aopc_widget_surface"
+    android:orientation="vertical"
+    android:padding="@dimen/aopc_widget_padding">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_aopc_world_clock"
+            android:tint="@color/aopc_widget_on_surface_variant" />
+
+        <TextView
+            style="@style/AopcWidgetLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/aopc_widget_world_clock_label" />
+    </LinearLayout>
+
+    <LinearLayout
+        style="@style/AopcWidgetPill"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="@dimen/aopc_widget_gap"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:orientation="vertical">
+
+        <TextView
+            style="@style/AopcWidgetLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/aopc_widget_city_bengaluru" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/aopc_widget_preview_time_bengaluru"
+            android:textColor="@color/aopc_widget_primary"
+            android:textSize="@dimen/aopc_widget_clock_text"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/AopcWidgetLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="+05:30" />
+    </LinearLayout>
+</LinearLayout>

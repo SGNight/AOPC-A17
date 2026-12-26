@@ -1,0 +1,30 @@
+{
+  "checks": [
+    {
+      "bytes": "01",
+      "file_offset": 2691927,
+      "name": "pool_b_reset",
+      "vaddr": 2691927,
+      "was": "01"
+    },
+    {
+      "bytes": "01",
+      "file_offset": 2693068,
+      "name": "pool_b_init",
+      "vaddr": 2693068,
+      "was": "01"
+    },
+    {
+      "bytes": "02",
+      "file_offset": 4480273,
+      "name": "ring_path_test",
+      "vaddr": 4480273,
+      "was": "02"
+    }
+  ],
+  "donor_sha256": "a252c506ea7435d99839f8ae741908f8c19e2d67a445919146128eabe7fee9cb",
+  "note": "The blob in the tree is the UNMODIFIED Intel donor. The three bytes above are what the donor holds, and they are the three bytes libnb changes in memory at load time (libnb/src/houdini_17_39885_patches.cpp). libnb/tools/check-patches.py reads the table and checks the blob against it; tools/houdini-swap.sh reads this file to verify that the bytes zygote has mapped are the ones the blob carries.",
+  "patched_by": "libnb (in memory, at load time)",
+  "patched_sha256": "a252c506ea7435d99839f8ae741908f8c19e2d67a445919146128eabe7fee9cb",
+  "tool": "libnb"
+}

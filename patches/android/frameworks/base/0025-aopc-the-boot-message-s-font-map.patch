@@ -1,0 +1,218 @@
+From 667362ce3109bd1c00167ab5d8556284ef38d406 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:18:38 +0530
+Subject: [PATCH] aopc: the boot message's font map
+
+The font map of the boot message, in one piece: the map needs the typeface
+it reads, it has to reach the native side, the lazy font loading is always
+on at r2, and the typefaces the map replaces are kept alive while a Paint
+points at them.
+
+--- aopc: the boot message's font map needs the typeface it reads
+
+The port loads the pre-installed system font map before the boot message
+is shown, so the message can be inflated at all -- the pending typefaces
+are still unset until the map is there, and getNativeInstance() throws
+"the typeface is not fully initialized" without it, which kills
+system_server on the policy thread.
+
+r2's SystemServer.java does not import android.graphics.Typeface: at the
+old base the import was there for upstream's own use, and r2 dropped it
+with that use.  The port's own line was left without it, and the
+framework's javac stopped on it:
+
+    frameworks/base/services/java/com/android/server/SystemServer.java:2014:
+    error: cannot find symbol
+        if (Typeface.ENABLE_LAZY_TYPEFACE_INITIALIZATION
+          symbol:   variable Typeface
+          location: class SystemServer
+
+So the file imports it now.
+Ied06f7c9d5d46ffccaf63e8b7f38bc559de660a7
+
+--- aopc: the lazy font loading is always on at r2
+
+The port loads the pre-installed system font map before the boot message
+is shown, and it guarded that with Typeface's lazy-initialization flag.
+r2 removed the flag: upstream's a775382fa79a0 ("Remove
+ENABLE_LAZY_TYPEFACE_INITIALIZATION") says it "is always enabled", and
+3b857168f9f48 then dropped the platform's own early load of the map from
+SystemServer, because "the optimized boot-time font loading is now
+always enabled".  The port's line kept the flag, and the framework's
+javac stopped on it:
+
+    frameworks/base/services/java/com/android/server/SystemServer.java:2015:
+    error: cannot find symbol
+            if (Typeface.ENABLE_LAZY_TYPEFACE_INITIALIZATION
+              symbol:   variable ENABLE_LAZY_TYPEFACE_INITIALIZATION
+              location: class Typeface
+
+The flag was always true, so the guard keeps its meaning without it: the
+map is still loaded here, before the boot message window is inflated,
+because the pending typefaces are unset until it is there and
+getNativeInstance() throws without it.
+I576fab01cfafe13446ff52fe83078142fe420f29
+
+Change-Id: Ie7063aef5f2df96606b254b7fedabc3756536903
+
+--- aopc: the boot message's font map has to reach the native side
+
+The port shows the boot message before FontManagerService, and it loads the
+pre-installed font map to do it: the pending typefaces are unset until the
+map is there, and getNativeInstance() throws without it.
+
+That map is the JAVA one.  Typeface's own javadoc says that
+loadPreinstalledSystemFontMap() "does not actually initialize the native
+system font APIs", and the framework provides loadNativeSystemFonts() for
+exactly that half.
+
+Without it the native side has no font collection, and the boot message's
+text is measured through PaintGlue::getMetricsInternal(), which asks the
+typeface for its collection and dereferences it:
+
+    #00 minikin::FontCollection::baseFontFaked(FontStyle)+36
+    #01 android::PaintGlue::getMetricsInternal
+    #02 android.widget.TextView.onMeasure
+
+A null collection is a SIGSEGV in system_server on the policy thread, and
+it is a crash the port has carried since the boot message moved this early
+(measured: 14 dropbox tombstones, 2026-12-20 to 2026-12-23).  The port
+recovers -- the third system_server loads the map and lives -- but the
+crash is there.
+
+This is the framework's own way to initialize the native side, so the port
+uses it rather than a second, port-local path.
+
+Change-Id: I8f2c0a4d61b47e9b0c53d7a4e2f19b6c3d8e5a71
+
+--- aopc: the typefaces the map replaces are kept alive while a Paint points at them
+
+The port loads the system font map early -- the boot message cannot be
+inflated without it -- and the map is replaced again when the deserialised
+one arrives.  A Paint keeps the native object of its typeface, and the native
+object dies with the Java one: the Cleaner that owns it runs when the Java
+Typeface is collected.
+
+So a Paint that was given a typeface before the replacement points at a
+native object that is gone.  The boot message's own dialog is one: it was
+inflated with the early map, and its text is measured later, when the map has
+been replaced.  The measurement asks the typeface for its font collection and
+dereferences it, and the collection is freed memory -- a tagged heap pointer
+in one crash, (uintptr_t)-1 in the next -- so the boot message's text kills
+system_server.
+
+The typefaces the map drops are kept in a list now, and they die with the
+process.  A Paint that points at one of them finds it alive.
+
+Change-Id: I39490a1dc89c92c72985f8288301d53bd5d351ed
+---
+ graphics/java/android/graphics/Typeface.java       | 25 +++++++++++++++++-
+ services/java/com/android/server/SystemServer.java | 30 ++++++++++++++--------
+ 2 files changed, 44 insertions(+), 11 deletions(-)
+diff --git a/graphics/java/android/graphics/Typeface.java b/graphics/java/android/graphics/Typeface.java
+index 98b8efbf8c26a..b1dee29af9b78 100644
+--- a/graphics/java/android/graphics/Typeface.java
++++ b/graphics/java/android/graphics/Typeface.java
+@@ -242,6 +242,17 @@ public class Typeface {
+     @UnsupportedAppUsage(trackingBug = 123769347)
+     static final Map<String, Typeface> sSystemFontMap = new ArrayMap<>();
+ 
++    // The typefaces the map has replaced.
++    //
++    // A Paint keeps the native object of its typeface, and the native object dies with
++    // the Java one: the Cleaner that owns it runs when the Java Typeface is collected.
++    // The map IS replaced -- the pre-installed map by the deserialised one -- and a
++    // Paint that was given a typeface before the replacement still points at the old
++    // native object.  So the old typefaces are kept here and they die with the
++    // process: a Paint that points at one of them finds it alive.
++    @GuardedBy("SYSTEM_FONT_MAP_LOCK")
++    private static final List<Typeface> sRetiredTypefaces = new ArrayList<>();
++
+     // DirectByteBuffer object to hold sSystemFontMap's backing memory mapping.
+     static ByteBuffer sSystemFontMapBuffer = null;
+     static SharedMemory sSystemFontMapSharedMemory = null;
+@@ -317,7 +328,16 @@ public class Typeface {
+             throw new IllegalStateException(
+                     "Do not call this method other than placeholder Typeface.");
+         }
+-        mPendingTypeface.set(initializedTypeface);
++        Typeface retired = mPendingTypeface.getAndSet(initializedTypeface);
++        if (retired != null && retired != initializedTypeface) {
++            // The old one is kept alive: a Paint that was given it before the map was
++            // replaced still points at its native object, and that object dies with
++            // the Java one.
++            synchronized (SYSTEM_FONT_MAP_LOCK) {
++                sRetiredTypefaces.add(retired);
++            }
++            Log.i(TAG, "the pending typeface is re-pointed, and the old one is kept alive");
++        }
+     }
+ 
+     @Hide
+@@ -1679,6 +1699,9 @@ public class Typeface {
+     public static void setSystemFontMap(Map<String, Typeface> systemFontMap,
+             List<String> genericFamilyMap) {
+         synchronized (SYSTEM_FONT_MAP_LOCK) {
++            // The typefaces the map is about to drop are kept alive: a Paint that was
++            // given one of them still points at its native object.
++            sRetiredTypefaces.addAll(sSystemFontMap.values());
+             sSystemFontMap.clear();
+             sSystemFontMap.putAll(systemFontMap);
+ 
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+index a663193f956b9..7fd37b3a90dbf 100644
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -56,6 +56,7 @@ import android.credentials.CredentialManager;
+ import android.database.sqlite.SQLiteCompatibilityWalFlags;
+ import android.database.sqlite.SQLiteGlobal;
+ import android.graphics.GraphicsStatsService;
++import android.graphics.Typeface;
+ import android.hardware.display.DisplayManagerInternal;
+ import android.net.ConnectivityManager;
+ import android.net.ConnectivityModuleConnector;
+@@ -1994,14 +1995,12 @@ public final class SystemServer implements Dumpable {
+         // tests to find them:
+         //
+         //  - The message is a text window, so system_server needs a font map. It has
+-        //    none this early: the optimized boot-time font loading leaves the map to
+-        //    FontManagerService, which starts further down, and the platform only loads
+-        //    the pre-installed map in startBootstrapServices when that optimization is
+-        //    off. Without a map the title cannot be inflated -- the pending typefaces
+-        //    are still unset, so Typeface.getNativeInstance() throws "The Typeface is
+-        //    not fully initialized." -- and system_server dies on the policy thread.
+-        //    The map is loaded here, the same way the platform loads it when the
+-        //    optimized font loading is off.
++        //    none this early: the platform's boot-time font loading is always the
++        //    optimized one, which leaves the map to FontManagerService, and that
++        //    service starts further down. Without a map the title cannot be inflated
++        //    -- the pending typefaces are still unset, so Typeface.getNativeInstance()
++        //    throws "The Typeface is not fully initialized." -- and system_server dies
++        //    on the policy thread. The map is loaded here, from the pre-installed fonts.
+         //  - A window asks for the input method manager when it is created -- ViewRootImpl
+         //    takes an InputMethodManager for the handwriting initiator -- and the service
+         //    is not published until the StartInputMethodManagerLifecycle block above.
+@@ -2011,10 +2010,21 @@ public final class SystemServer implements Dumpable {
+         // The dialog is put up in a helper that catches around the failure, so a boot
+         // message that cannot be shown is only a missing message and never a
+         // crash-looping system_server.
+-        if (Typeface.ENABLE_LAZY_TYPEFACE_INITIALIZATION
+-                && Typeface.getSystemFontMap().isEmpty()) {
++        if (Typeface.getSystemFontMap().isEmpty()) {
+             Slog.i(TAG, "Loading pre-installed system font map for the boot message.");
+             Typeface.loadPreinstalledSystemFontMap();
++            // The map above is the JAVA one.  It does not initialize the
++            // native system font APIs -- Typeface's own javadoc says so --
++            // and without them the native side has no font collection: the
++            // boot message's text is measured through
++            // PaintGlue::getMetricsInternal(), which asks the typeface for
++            // its collection and dereferences it, and a null collection is a
++            // SIGSEGV in system_server on the policy thread.
++            //
++            // The port shows the boot message here, before
++            // FontManagerService, so this is the only place the native side
++            // can be initialized for it.
++            Typeface.loadNativeSystemFonts();
+         }
+         wm.showBootMessage(
+                 context.getString(com.android.internal.R.string.android_start_title), true);

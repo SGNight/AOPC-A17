@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material Symbols Outlined: arrow_back_ios_new, 24dp, wght 400.
+     Fetched from fonts.gstatic.com render service; converted from the
+     Compose vector (moveTo -> M, lineTo -> L, relative ops kept.)
+     Taskbar nav back button glyph. Apache 2.0. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:width="24dp"
+    android:height="24dp">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M16,22 L6,12 L16,2 l1.78,1.77 L9.55,12 l8.23,8.23 L16,22 Z" />
+</vector>

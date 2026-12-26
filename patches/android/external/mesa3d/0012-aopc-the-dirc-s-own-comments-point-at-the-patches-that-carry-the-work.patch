@@ -1,0 +1,50 @@
+From cc02f8694160a57f69543ecadba51c2fe34c76a6 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:13:00 +0530
+Subject: [PATCH] aopc: the drirc's own comments point at the patches that
+ carry the work
+
+The series was renumbered when the patches that built one thing were merged
+into one, and two comments in it still named the old numbers: the EGL
+vendor's comment said "patch 0019" for the drirc identity, and the
+per-application identity's own comment said "patch 0009" for the patch that
+reads the app's name out of Android. Both now name the patch that carries
+the work.
+
+Nothing else changes: two comments, two numbers.
+
+Change-Id: I0bfaac62ab67f42fa1ef0a2f2912d17e01598df4
+Rebased onto Mesa 26.3.3: the change itself is untouched.  The hunk's recorded
+position was stale and is refreshed here (1166 to 1150): upstream removed the
+contextless GL version override from dri_util.c, sixteen lines above it.
+
+---
+ src/egl/main/eglapi.c                | 2 +-
+ src/gallium/frontends/dri/dri_util.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index 3f3cbee..6ef0ed6 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -810,7 +810,7 @@ eglQueryString(EGLDisplay dpy, EGLint name)
+    }
+    case EGL_VERSION: {
+       /* AOPC: an application with a drirc entry reports the EGL version it was
+-       * told it has, the same way it reports the vendor (patch 0019). The
++       * told it has, the same way it reports the vendor (patch 0010). The
+        * driver's own string is the answer when the application names none.
+        */
+       const char *version = dri_aopc_egl_version();
+diff --git a/src/gallium/frontends/dri/dri_util.c b/src/gallium/frontends/dri/dri_util.c
+index 410c513..5246eb1 100644
+--- a/src/gallium/frontends/dri/dri_util.c
++++ b/src/gallium/frontends/dri/dri_util.c
+@@ -1150,7 +1150,7 @@ dri_get_drm_device_info(const char *device_name, uint8_t *device_uuid, uint8_t *
+  * vendor -- and libEGL has no drirc parser of its own, so it asks here.
+  *
+  * The parse is done once per process and for the process's own name: xmlconfig
+- * matches `executable=` against the name patch 0009 reads out of
++ * matches `executable=` against the name patch 0005 reads out of
+  * /proc/self/cmdline, so an application with no entry gets nothing from this
+  * and keeps Mesa's own strings.
+  */

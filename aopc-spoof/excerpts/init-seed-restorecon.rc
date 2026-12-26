@@ -1,0 +1,7 @@
+# Relabel /data/aopc once aopc-seed has written it. The files it creates
+# inherit /data's label (system_data_root_file) which no app may read, and
+# file_contexts is only applied by an explicit restorecon. init does it
+# because it is the only domain that may set file contexts. See
+# aopc_runtime.te for the type and the file_contexts rule.
+on property:debug.aopc.seed.done=1
+    restorecon_recursive /data/aopc

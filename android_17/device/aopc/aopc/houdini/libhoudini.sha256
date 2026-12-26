@@ -1,0 +1,28 @@
+# libhoudini.so digest.
+#
+# The blob that ships is the UNMODIFIED Intel donor.
+#
+# The three fixes that used to live in three bytes of this file now live in
+# libnb (android_17/device/aopc/aopc/libnb): the shim IS the native bridge
+# ART loads.  It loads libhoudini.so, patches it in memory at load time, and
+# checks every byte against the value the unpatched build has there before it
+# writes it.  See libnb/README.md.
+#
+# shipped  the blob in the tree, byte for byte
+# donor    the same blob, as it came out of the recovery image
+#
+# tools/check-houdini-blob.sh refuses a tree that holds anything else, and
+# libnb/tools/check-patches.py refuses a tree whose blob does not match
+# libnb's patch table.  build.sh android runs both.
+#
+# The patched blob (5c4f83b0...) is what the A/B tooling produces and what
+# the device has been running; it is NOT what ships.  tools/apply-houdini-
+# patch.sh writes it outside the tree, so it can never end up in an image by
+# accident.
+#
+# The reason the check is a build step and not a habit is the same as it was
+# when the roles were reversed: an image that carries the wrong blob boots
+# cleanly, shows the desktop, and then freezes every game, with no visible
+# cause.  That happened on 2026-10-28.
+shipped a252c506ea7435d99839f8ae741908f8c19e2d67a445919146128eabe7fee9cb
+donor   a252c506ea7435d99839f8ae741908f8c19e2d67a445919146128eabe7fee9cb

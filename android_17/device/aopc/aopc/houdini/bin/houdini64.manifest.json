@@ -1,0 +1,7 @@
+{
+  "file": "houdini64",
+  "sha256": "ccd3ad0bf8f8eccd589d39dabf01c9a50e5b396a824efc0821d4b69768a1505d",
+  "source_sha256": "fdfc716d7c5ad54bec7b41a4a2a24514a30342209c1f1403f18915d7fbd54392",
+  "change": "DT_NEEDED libhoudini.so -> libnb.so",
+  "reason": "the binfmt runner links the translator directly; through libnb it gets the translator that libnb patches in memory"
+}

@@ -1,0 +1,365 @@
+{
+ "controls": [
+  {
+   "name": "Fire",
+   "key": "KEYCODE_LEFT_BRACKET",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_fire",
+   "size": 100
+  },
+  {
+   "name": "POV",
+   "key": "MOUSE_MOVE",
+   "type": "pov",
+   "icon": "pmp_mouse_compass",
+   "size": 128
+  },
+  {
+   "name": "Free look",
+   "key": "MOUSE_MIDDLE",
+   "type": "free look",
+   "icon": "pmp_keymap_icon_freelook_default",
+   "size": 128
+  },
+  {
+   "name": "Zoom",
+   "key": "MOUSE_RIGHT",
+   "type": "zoom",
+   "icon": "pmp_keymap_icon_zoom",
+   "size": 112
+  },
+  {
+   "name": "Aim",
+   "key": "MOUSE_RIGHT",
+   "type": "aim",
+   "icon": "pmp_keymap_icon_aim",
+   "size": 100
+  },
+  {
+   "name": "Reload",
+   "key": "KEYCODE_R",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_reload",
+   "size": 100
+  },
+  {
+   "name": "Weapon",
+   "key": "KEYCODE_1",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_weapon",
+   "size": 100
+  },
+  {
+   "name": "Grenade",
+   "key": "KEYCODE_G",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_grenade",
+   "size": 100
+  },
+  {
+   "name": "Jump",
+   "key": "KEYCODE_SPACE",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_jump",
+   "size": 100
+  },
+  {
+   "name": "Crouch",
+   "key": "KEYCODE_CTRL_LEFT",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_crouch",
+   "size": 100
+  },
+  {
+   "name": "Sprint",
+   "key": "KEYCODE_SHIFT_LEFT",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_sprint",
+   "size": 100
+  },
+  {
+   "name": "Interact",
+   "key": "KEYCODE_E",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_interact",
+   "size": 100
+  },
+  {
+   "name": "Attack",
+   "key": "KEYCODE_F",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_attack",
+   "size": 100
+  },
+  {
+   "name": "Skill",
+   "key": "KEYCODE_Q",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_skill",
+   "size": 100
+  },
+  {
+   "name": "Ultimate",
+   "key": "KEYCODE_4",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_ultimate",
+   "size": 100
+  },
+  {
+   "name": "Heal",
+   "key": "KEYCODE_H",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_heal",
+   "size": 100
+  },
+  {
+   "name": "Backpack",
+   "key": "KEYCODE_B",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_bag",
+   "size": 100
+  },
+  {
+   "name": "Pass",
+   "key": "KEYCODE_T",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_pass",
+   "size": 100
+  },
+  {
+   "name": "Nitro",
+   "key": "KEYCODE_N",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_nitro",
+   "size": 100
+  },
+  {
+   "name": "Secondary weapon",
+   "key": "KEYCODE_2",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_secondary_weapon",
+   "size": 100
+  },
+  {
+   "name": "Prone",
+   "key": "KEYCODE_Z",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_prone",
+   "size": 100
+  },
+  {
+   "name": "Peek",
+   "key": "KEYCODE_P",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_peek",
+   "size": 100
+  },
+  {
+   "name": "Mark",
+   "key": "KEYCODE_M",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_mark",
+   "size": 100
+  },
+  {
+   "name": "Recall",
+   "key": "KEYCODE_C",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_recall",
+   "size": 100
+  },
+  {
+   "name": "Shop",
+   "key": "KEYCODE_S",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_shop",
+   "size": 100
+  },
+  {
+   "name": "Lock target",
+   "key": "KEYCODE_Y",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_target_lock",
+   "size": 100
+  },
+  {
+   "name": "Switch target",
+   "key": "KEYCODE_U",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_target_switch",
+   "size": 100
+  },
+  {
+   "name": "Map",
+   "key": "KEYCODE_O",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_map",
+   "size": 100
+  },
+  {
+   "name": "Summon",
+   "key": "KEYCODE_J",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_summon",
+   "size": 100
+  },
+  {
+   "name": "Shoot",
+   "key": "MOUSE_LEFT",
+   "type": "shoot",
+   "icon": "pmp_keymap_icon_shoot",
+   "size": 144
+  },
+  {
+   "name": "Tackle",
+   "key": "KEYCODE_V",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_tackle",
+   "size": 100
+  },
+  {
+   "name": "Switch player",
+   "key": "KEYCODE_I",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_switch_player",
+   "size": 100
+  },
+  {
+   "name": "Skill move",
+   "key": "KEYCODE_3",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_trick",
+   "size": 100
+  },
+  {
+   "name": "Brake",
+   "key": "KEYCODE_COMMA",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_brake",
+   "size": 100
+  },
+  {
+   "name": "Turn left",
+   "key": "KEYCODE_L",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_turn_left",
+   "size": 100
+  },
+  {
+   "name": "Turn right",
+   "key": "KEYCODE_K",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_turn_right",
+   "size": 100
+  },
+  {
+   "name": "Drift",
+   "key": "KEYCODE_5",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_drift",
+   "size": 100
+  },
+  {
+   "name": "Pick up",
+   "key": "KEYCODE_X",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_pickup",
+   "size": 100
+  },
+  {
+   "name": "Item",
+   "key": "KEYCODE_6",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_item",
+   "size": 100
+  },
+  {
+   "name": "Pause",
+   "key": "KEYCODE_ESCAPE",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_pause",
+   "size": 100
+  },
+  {
+   "name": "Confirm",
+   "key": "KEYCODE_ENTER",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_confirm",
+   "size": 100
+  },
+  {
+   "name": "Cancel",
+   "key": "KEYCODE_DEL",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_cancel",
+   "size": 100
+  },
+  {
+   "name": "Rotate",
+   "key": "KEYCODE_7",
+   "type": "hold",
+   "icon": "pmp_keymap_icon_rotate",
+   "size": 100
+  },
+  {
+   "name": "Swipe up",
+   "key": "KEYCODE_DPAD_UP",
+   "type": "swipe",
+   "icon": "pmp_keymap_icon_swipe_up",
+   "size": 100,
+   "dx": 0.0,
+   "dy": -0.12
+  },
+  {
+   "name": "Swipe down",
+   "key": "KEYCODE_DPAD_DOWN",
+   "type": "swipe",
+   "icon": "pmp_keymap_icon_swipe_down",
+   "size": 100,
+   "dx": 0.0,
+   "dy": 0.12
+  },
+  {
+   "name": "Swipe left",
+   "key": "KEYCODE_DPAD_LEFT",
+   "type": "swipe",
+   "icon": "pmp_keymap_icon_swipe_left",
+   "size": 100,
+   "dx": -0.12,
+   "dy": 0.0
+  },
+  {
+   "name": "Swipe right",
+   "key": "KEYCODE_DPAD_RIGHT",
+   "type": "swipe",
+   "icon": "pmp_keymap_icon_swipe_right",
+   "size": 100,
+   "dx": 0.12,
+   "dy": 0.0
+  },
+  {
+   "name": "Combo",
+   "key": "KEYCODE_8",
+   "type": "tap",
+   "icon": "pmp_keymap_icon_combo",
+   "size": 100
+  },
+  {
+   "name": "Drag",
+   "key": "KEYCODE_9",
+   "type": "swipe",
+   "icon": "pmp_keymap_icon_drag",
+   "size": 100,
+   "dx": 0.12,
+   "dy": 0.08
+  },
+  {
+   "name": "Analog stick",
+   "key": "AXIS_X+",
+   "type": "analog stick",
+   "icon": "ic_joystick",
+   "size": 128,
+   "axisY": "AXIS_Y+"
+  }
+ ]
+}

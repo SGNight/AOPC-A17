@@ -1,0 +1,19 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Removes the stock status bar (battery/time icons + tap-to-open shade).
+// AOPCUI draws its own taskbar tray (clock, battery) and action center, so the
+// platform bar is redundant chrome competing for the top edge.
+//
+// Mechanism: SystemBarUtils#getStatusBarHeight reads status_bar_height_default
+// (NOT status_bar_height_portrait -- overriding only that changes nothing on
+// screen). At 0dp the bar window has no touch area, so the shade is
+// unreachable; StatusBar itself keeps running, so keyguard/volume/CommandQueue
+// paths are untouched -- unlike removing the bar, which would be heart surgery.
+// Static overlay: applied at boot, no user action. See aopc-ui.mk.
+runtime_resource_overlay {
+    name: "AopcStatusBarOverlay",
+    resource_dirs: ["res"],
+    sdk_version: "current",
+}

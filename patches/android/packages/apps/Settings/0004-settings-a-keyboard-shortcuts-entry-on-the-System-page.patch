@@ -1,0 +1,123 @@
+From 93451865a5029cf5eac07e10a18e8b504d799e2d Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 3 Nov 2026 23:06:00 +0530
+Subject: [PATCH] settings: a keyboard shortcuts entry on the System page
+
+The panel the Meta key opens is the one place that says what the machine's
+own keys do, and AOSP reaches it from the physical keyboard page -- three
+levels down, under a page that only exists when a hard keyboard is attached.
+On a desktop it deserves an entry of its own, next to the Keyboard entry in
+the Interaction category.
+
+Change-Id: Ife34540632529e48ff13d5f4f9092699f1b7bb70
+---
+ res/xml/system_dashboard_fragment.xml         |  8 +++
+ res/xml/system_dashboard_fragment_desktop.xml |  7 +++
+ ...KeyboardShortcutsPreferenceController.java | 61 +++++++++++++++++++
+ 3 files changed, 76 insertions(+)
+ create mode 100644 src/com/android/settings/inputmethod/KeyboardShortcutsPreferenceController.java
+
+diff --git a/res/xml/system_dashboard_fragment.xml b/res/xml/system_dashboard_fragment.xml
+index 0bea6d42d23..b1ff302e6d0 100644
+--- a/res/xml/system_dashboard_fragment.xml
++++ b/res/xml/system_dashboard_fragment.xml
+@@ -74,6 +74,14 @@
+             android:fragment="com.android.settings.inputmethod.KeyboardSettings"
+             settings:controller="com.android.settings.inputmethod.KeyboardPreferenceController"/>
+ 
++        <!-- The panel the Meta key opens: what the machine's own keys do. AOSP reaches it
++             from the physical keyboard page, three levels down. -->
++        <Preference
++            android:key="keyboard_shortcuts"
++            android:title="@string/keyboard_shortcuts_helper"
++            android:icon="@drawable/ic_settings_keyboards"
++            settings:controller="com.android.settings.inputmethod.KeyboardShortcutsPreferenceController"/>
++
+         <Preference
+             android:key="trackpad_settings"
+             android:title="@string/trackpad_mouse_settings"
+diff --git a/res/xml/system_dashboard_fragment_desktop.xml b/res/xml/system_dashboard_fragment_desktop.xml
+index f92158ee8b6..8f33450fdb1 100644
+--- a/res/xml/system_dashboard_fragment_desktop.xml
++++ b/res/xml/system_dashboard_fragment_desktop.xml
+@@ -67,6 +67,13 @@
+         android:title="@string/interaction_category_title"
+         android:order="-380">
+ 
++        <!-- The panel the Meta key opens: what the machine's own keys do. -->
++        <Preference
++            android:key="keyboard_shortcuts"
++            android:title="@string/keyboard_shortcuts_helper"
++            android:icon="@drawable/ic_settings_keyboards"
++            settings:controller="com.android.settings.inputmethod.KeyboardShortcutsPreferenceController"/>
++
+         <Preference
+             android:key="game_controller_settings"
+             android:title="@string/game_controller_settings_title"
+diff --git a/src/com/android/settings/inputmethod/KeyboardShortcutsPreferenceController.java b/src/com/android/settings/inputmethod/KeyboardShortcutsPreferenceController.java
+new file mode 100644
+index 00000000000..63f93085135
+--- /dev/null
++++ b/src/com/android/settings/inputmethod/KeyboardShortcutsPreferenceController.java
+@@ -0,0 +1,61 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.inputmethod;
++
++import android.app.Activity;
++import android.content.Context;
++
++import androidx.annotation.NonNull;
++import androidx.preference.Preference;
++
++import com.android.settings.core.BasePreferenceController;
++
++/**
++ * The "View keyboard shortcuts" entry, on the System page.
++ *
++ * The panel itself is the one the Meta key opens, and AOSP already reaches it from the physical
++ * keyboard page -- three levels down, under a page that only exists when a hard keyboard is
++ * attached. On a desktop the panel is one of the few places that shows what the machine's own
++ * keys do, so it gets an entry of its own.
++ */
++public class KeyboardShortcutsPreferenceController extends BasePreferenceController {
++
++    public KeyboardShortcutsPreferenceController(@NonNull Context context, @NonNull String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return AVAILABLE;
++    }
++
++    @Override
++    public boolean handlePreferenceTreeClick(Preference preference) {
++        if (!getPreferenceKey().equals(preference.getKey())) {
++            return false;
++        }
++        // The panel is opened by a broadcast to SystemUI; Activity#requestShowKeyboardShortcuts
++        // is the framework's own way of asking for it, and it resolves the SystemUI component
++        // from the resources rather than from a hard-coded package name.
++        final Context context = preference.getContext();
++        if (context instanceof Activity) {
++            ((Activity) context).requestShowKeyboardShortcuts();
++            return true;
++        }
++        return false;
++    }
++}

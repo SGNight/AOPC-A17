@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The gamepad: a filled body with the D-pad and the two buttons cut out of it.
+
+  No android:tint here, and that is deliberate: the tile's badge paints this glyph in the
+  green of a running mapper, and a tint baked into the drawable would fight that. Compose
+  tints the painter at draw time, so the colour is the caller's.
+
+  The body is the gamepad's own shape: two grips at the bottom and a wide top. The
+  holes are the cross on the left and the buttons on the right, drawn with the even-odd
+  rule so they read as holes in the body.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M7,7 L17,7 A5,5 0 0 1 22,12 L22,15 A3.5,3.5 0 0 1 16,17.4 L14.8,16 L9.2,16 L8,17.4 A3.5,3.5 0 0 1 2,15 L2,12 A5,5 0 0 1 7,7 Z M5.7,9.5 L7.3,9.5 L7.3,11.3 L9.2,11.3 L9.2,12.9 L7.3,12.9 L7.3,14.7 L5.7,14.7 L5.7,12.9 L3.8,12.9 L3.8,11.3 L5.7,11.3 Z M14.4,10.5 A1.1,1.1 0 1 0 16.6,10.5 A1.1,1.1 0 1 0 14.4,10.5 Z M17.4,13 A1.1,1.1 0 1 0 19.6,13 A1.1,1.1 0 1 0 17.4,13 Z" />
+</vector>

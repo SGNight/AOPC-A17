@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A tonal pill inside a widget: one row, one hour, one city. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/aopc_widget_surface_pill" />
+    <corners android:radius="@dimen/aopc_widget_pill_corner" />
+</shape>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  One reminder: a tick box with the item's text on it, in its own pill.
+
+  The row is a 48dp touch target and holds one line. A reminder is truncated rather than
+  wrapped because the card has room for four rows: a wrapped row would push the fourth
+  one out of the card, and a clipped row reads as a broken widget. TalkBack still reads
+  the whole item: ellipsize is a drawing instruction, not a content one.
+-->
+<CheckBox xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/aopc_widget_reminder_check"
+    style="@style/AopcWidgetPill"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="@dimen/aopc_widget_pill_gap"
+    android:buttonTint="@color/aopc_widget_primary"
+    android:ellipsize="end"
+    android:gravity="center_vertical"
+    android:maxLines="1"
+    android:minHeight="@dimen/aopc_widget_row_height"
+    android:textColor="@color/aopc_widget_on_surface"
+    android:textSize="@dimen/aopc_widget_body_text"
+    android:textStyle="bold" />

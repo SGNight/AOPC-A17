@@ -1,0 +1,569 @@
+From 7e1a4c1771362f587dcf0b0feeab3c5aae888b87 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Fri, 30 Oct 2026 01:25:41 +0530
+Subject: [PATCH] aopc_x86: the lock screen says how to unlock it, above the
+ padlock
+
+The unlock hint was three changes: the text that names the two gestures, the move that puts it above the padlock, and the move that puts both in the middle. They are one piece of screen, so they are one patch here.
+
+The lock screen said "Swipe up to open", which is not one of the two
+gestures that unlock this device, and it said it in the keyguard's bottom
+indication area -- a view that is the size of the area and that paints a
+translucent bar across the bottom of the screen while it is there. On a
+1920x1080 panel that bar is 48px tall and 1888px wide, with hard edges,
+and it sits 22px above the bottom of the screen: it reads as a taskbar
+that was left behind, which is what the user reported.
+
+Measured on the device at 160dpi and at 320dpi, the bar is exactly the
+bounds of the keyguard's bottom indication area in both cases: [16,1010]
+[1904,1058] at 160dpi and [32,996][1888,1044] at 320dpi, and the area is
+the only view in that rectangle (uiautomator dump of the lock screen).
+The bar is a flat translucent white over the wallpaper, 12% or so, and it
+is there whenever the keyguard is up -- locking from the desktop and
+locking from an app both show it. It is not the taskbar: the AOPCTaskbar
+window is a 3px strip at the bottom with no surface while the keyguard is
+up.
+
+The indication view is now shown only while it has something to say, so
+an empty area collapses to nothing and there is no bar. The stock
+"Swipe up to open" is dropped -- it is the only message that ever
+appears in that area, and it names a gesture that does not work here --
+and the hint that does name the working ones is drawn at the bottom of
+the screen instead, under the lock icon: "Press Enter key or swipe from
+the bottom to unlock". It is left out on a secure keyguard, which asks
+for a credential first.
+
+The hint goes under the lock icon rather than under the clock because
+the padlock is the only affordance on this screen: it is what the eye
+goes to, and the clock is the thing the hint is not about. The lower
+region is the strip between the bottom of the lock icon's own bounds
+and the bottom of the screen, and it is the only place on the lock
+screen that is below the icon.
+
+The same two gestures are the ones the keyguard takes after patch 0020:
+Enter, or a swipe that starts in a band at the bottom of the screen and
+travels up to the middle of it.
+
+The stock "Unlock for all features and data" goes as well. It is the
+message the keyguard carries while the user's storage is locked, and on
+this device the storage is never locked: the user has no credential, so
+the Enter key or the swipe dismisses the keyguard and unlocks the
+storage in the same gesture. The message would have stayed on the screen
+even so, because it is shown while the strong-auth flag that stands for
+"the device was encrypted and the user has to prove who they are" is
+set as well, and nothing clears that flag here, because there is no
+credential that could clear it. The lock screen therefore said two
+things at once: the hint, and the stock message at the bottom that
+contradicts it.
+
+The message is now shown only when there is a credential to enter and
+the keyguard cannot be dismissed without one -- no trust grant, no
+biometric, no force-dismissible keyguard. That is the platform's own
+predicate, the one the keyguard uses to decide whether it can be
+dismissed without a credential. A keyguard that asks for a credential
+keeps the stock message, because there the storage really is locked until
+the credential is entered.
+
+The hint that names the two gestures that unlock this device --
+"Press Enter key or swipe from the bottom to unlock" -- was drawn in
+the keyguard's lower region, in the strip of screen below the lock
+icon's own bounds. That strip is where the charging message is
+drawn: KeyguardIndicationController puts "89% - Charging" (or
+"Charged") in the bottom row of the indication area, and the two
+lines were drawn on top of each other, at the same place, in the same
+strip. Measured on the device at 1920x1080 and 160dpi, the hint and
+the charging message were both at the bottom of the screen, and
+neither could be read.
+
+The hint moves above the padlock instead. That is where the eye
+already is -- the padlock is the only affordance on this lock
+screen -- and the space between the clock and the padlock is empty:
+the clock's bottom is at y=712 and the padlock's glyph starts at
+y=944, so there are 232 pixels of nothing in between.
+
+The hint is a row of its own above the padlock, in the lock icon
+element, so that it cannot land on the padlock whatever its height
+is. The element is as wide as the screen, so that the hint can be
+centered on the padlock, and the scene's layout centers the element
+on the icon and keeps the icon at the bottom of it, so that neither
+the hint nor the element moves the padlock away from the bottom edge
+of the screen. The scene's layout used to place that element by the
+icon's left edge.
+
+The padlock and the hint are drawn by the same element, so the two
+fade together when the lock screen goes away, and the hint is left
+out on a secure keyguard exactly as it was: a keyguard that asks
+for a credential does not take Enter or a swipe.
+
+The Kosmos fixture for the lock icon element passes the authentication
+interactor now, which it needs for the hint. The fixture for the
+lower region never passed it, and the lower region does not take one
+any more: the hint that needed it has moved.
+
+The two comments in KeyguardIndicationController that pointed at
+ClockRegionElementProvider for the hint pointed at a class that has
+never drawn it; they now point at the class that does.
+
+The lock icon element is as wide as the screen, so the unlock hint above it
+can be centred on it. It was centred on the icon's own bounds instead, and
+those bounds come from the window metrics of the display SystemUI holds --
+which do not describe the surface the keyguard is laid out on. The padlock
+landed at x=1562 on a 1920-wide screen, in the right-hand column of the
+split-shade layout, with the hint centred on it, so the pair drifted right
+and off the middle of the screen.
+
+The scene knows how wide it is, and the middle of it is what the eye reads
+as the middle of the screen: the padlock and its hint belong there, with
+the charging line at the bottom.
+
+A device with an under-display fingerprint sensor keeps the sensor's
+position: there the icon IS the sensor, and it cannot move.
+
+Change-Id: I223510eaf68296c359ed6fb85ba1c109135a74fe
+---
+ .../elements/LockIconElementProvider.kt       | 162 +++++++++++++++---
+ .../elements/LockscreenRootElementProvider.kt |  27 ++-
+ packages/SystemUI/res/values/strings.xml      |   5 +
+ .../KeyguardIndicationController.java         |  70 ++++++--
+ .../phone/KeyguardIndicationTextView.java     |   7 +
+ .../LockIconElementProviderKosmos.kt          |   2 +
+ 6 files changed, 231 insertions(+), 42 deletions(-)
+
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt
+index 79405e8fbe6de..a36bb04de1581 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt
+@@ -18,6 +18,10 @@ package com.android.systemui.keyguard.ui.composable.elements
+ 
+ import android.content.Context
+ import android.view.WindowManager
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.size
++import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.derivedStateOf
+@@ -25,22 +29,29 @@ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.snapshotFlow
++import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.layout.AlignmentLine
+ import androidx.compose.ui.layout.layout
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.LocalWindowInfo
+ import androidx.compose.ui.res.dimensionResource
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.unit.Constraints
+ import androidx.compose.ui.unit.IntOffset
+ import androidx.compose.ui.unit.IntRect
+ import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
+ import androidx.compose.ui.util.fastRoundToInt
+ import androidx.compose.ui.viewinterop.AndroidView
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.android.compose.animation.scene.ContentScope
+ import com.android.compose.animation.scene.ElementContentScope
+ import com.android.keyguard.logging.DeviceEntryIconLogger
++import com.android.compose.theme.colorAttr
++import com.android.systemui.authentication.domain.interactor.AuthenticationInteractor
+ import com.android.systemui.customization.clocks.R as clocksR
+ import com.android.systemui.dagger.SysUISingleton
+ import com.android.systemui.dagger.qualifiers.Application
+@@ -93,6 +104,7 @@ constructor(
+     private val msdlPlayer: Lazy<MSDLPlayer>,
+     @param:LongPressTouchLog private val logBuffer: LogBuffer,
+     private val deviceEntryIconLogger: DeviceEntryIconLogger,
++    private val authenticationInteractor: AuthenticationInteractor,
+ ) : LockscreenElementProvider {
+     override val elements: List<LockscreenElement> by lazy { listOf(LockIconElement()) }
+ 
+@@ -103,13 +115,83 @@ constructor(
+ 
+         @Composable
+         override fun LockscreenScope<ElementContentScope>.LockscreenElement() {
+-            with(contentScope) { LockIcon() }
++            val lockIconBounds = rememberLockIconBounds()
++            val density = LocalDensity.current
++            Column(
++                horizontalAlignment = Alignment.CenterHorizontally,
++                modifier =
++                    Modifier.fillMaxWidth()
++                        .layout { measurable, constraints ->
++                            // The element is as wide as the screen: the unlock hint is
++                            // centered on the padlock, and the padlock is centered on the
++                            // screen. It is as tall as the hint and the padlock together,
++                            // so that the hint does not move the padlock away from the
++                            // bottom edge of the screen.
++                            val placeable =
++                                measurable.measure(
++                                    Constraints(
++                                        minWidth = 0,
++                                        maxWidth = constraints.maxWidth,
++                                        minHeight = 0,
++                                        maxHeight = constraints.maxHeight,
++                                    )
++                                )
++                            layout(
++                                width = placeable.width,
++                                height = placeable.height,
++                                alignmentLines = lockIconAlignmentLines(lockIconBounds),
++                            ) {
++                                placeable.place(0, 0)
++                            }
++                        }
++            ) {
++                // The unlock hint, in a row of its own above the padlock.
++                UnlockHint()
++                LockIconView(
++                    overrideColor = null,
++                    modifier =
++                        Modifier.size(
++                            width = with(density) { lockIconBounds.width.toDp() },
++                            height = with(density) { lockIconBounds.height.toDp() },
++                        ),
++                )
++            }
+         }
+     }
+ 
+     @Composable
+     fun ContentScope.LockIcon(modifier: Modifier = Modifier, overrideColor: Color? = null) {
+         val lockIconBounds = rememberLockIconBounds()
++        LockIconView(
++            overrideColor = overrideColor,
++            modifier =
++                modifier.layout { measurable, _ ->
++                    val placeable =
++                        measurable.measure(
++                            Constraints.fixed(
++                                width = lockIconBounds.width,
++                                height = lockIconBounds.height,
++                            )
++                        )
++                    layout(
++                        width = placeable.width,
++                        height = placeable.height,
++                        alignmentLines = lockIconAlignmentLines(lockIconBounds),
++                    ) {
++                        placeable.place(0, 0)
++                    }
++                },
++        )
++    }
++
++    /**
++     * The padlock itself.
++     *
++     * The communal UI draws the icon on its own; on the lock screen it is drawn under the
++     * unlock hint.
++     */
++    @Composable
++    private fun LockIconView(modifier: Modifier = Modifier, overrideColor: Color? = null) {
+         val (disposable, setDisposable) = remember { mutableStateOf<DisposableHandle?>(null) }
+ 
+         LaunchedEffect(Unit) {
+@@ -154,33 +236,57 @@ constructor(
+                         )
+                     }
+             },
+-            modifier =
+-                modifier.layout { measurable, _ ->
+-                    val placeable =
+-                        measurable.measure(
+-                            Constraints.fixed(
+-                                width = lockIconBounds.width,
+-                                height = lockIconBounds.height,
+-                            )
+-                        )
+-                    layout(
+-                        width = placeable.width,
+-                        height = placeable.height,
+-                        alignmentLines =
+-                            mapOf(
+-                                LockIconAlignmentLines.Left to lockIconBounds.left,
+-                                LockIconAlignmentLines.Top to lockIconBounds.top,
+-                                LockIconAlignmentLines.Right to lockIconBounds.right,
+-                                LockIconAlignmentLines.Bottom to lockIconBounds.bottom,
+-                            ),
+-                    ) {
+-                        placeable.place(0, 0)
+-                    }
+-                },
++            modifier = modifier,
+             onRelease = { disposable?.dispose() },
+         )
+     }
+ 
++    /**
++     * How to unlock this device, drawn above the lock icon.
++     *
++     * The stock hint lives in the keyguard's bottom indication area and says "Swipe up to
++     * open", which is not one of the two gestures that unlock this device: the lock screen
++     * takes Enter, or a swipe that starts in a band at the bottom of the screen and travels
++     * up to the middle of it. The hint is drawn here instead of in the indication area,
++     * because that area is the bottom strip of the screen, and that is where the charging
++     * message is drawn: the two of them were drawn on top of each other.
++     *
++     * The padlock is the only affordance on the screen, so the hint goes above it rather than
++     * under the clock: that is where the eye already is, and the space between the clock and
++     * the padlock is empty.
++     *
++     * A secure keyguard asks for a credential first, so the hint would be wrong there and is
++     * left out.
++     */
++    @Composable
++    private fun UnlockHint(modifier: Modifier = Modifier) {
++        val authenticationMethod by
++            authenticationInteractor.authenticationMethod.collectAsStateWithLifecycle()
++        if (authenticationMethod.isSecure) return
++        Text(
++            text = stringResource(R.string.aopc_keyguard_unlock_hint),
++            // The wallpaper decides the colour of everything else on the keyguard.
++            color = colorAttr(R.attr.wallpaperTextColor),
++            fontSize = HINT_TEXT_SIZE_SP.sp,
++            textAlign = TextAlign.Center,
++            modifier = modifier,
++        )
++    }
++
++    /**
++     * Returns the alignment lines that place the lock icon on the screen.
++     *
++     * The lines carry the position of the icon in window coordinates, and the scene's layout
++     * uses them to place the element and to keep the other elements off the icon.
++     */
++    private fun lockIconAlignmentLines(bounds: IntRect): Map<AlignmentLine, Int> =
++        mapOf(
++            LockIconAlignmentLines.Left to bounds.left,
++            LockIconAlignmentLines.Top to bounds.top,
++            LockIconAlignmentLines.Right to bounds.right,
++            LockIconAlignmentLines.Bottom to bounds.bottom,
++        )
++
+     /**
+      * Returns the remembered bounds of the lock icon, in window view coordinates.
+      *
+@@ -257,3 +363,11 @@ constructor(
+         private const val TAG = "LockSection"
+     }
+ }
++
++/**
++ * Size of the unlock hint above the lock icon.
++ *
++ * Smaller than the date above the clock: this line sits between the clock and the padlock,
++ * and the padlock is read from across the room.
++ */
++private const val HINT_TEXT_SIZE_SP = 16
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockscreenRootElementProvider.kt b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockscreenRootElementProvider.kt
+index 206a0b527dba7..b98492a9ba013 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockscreenRootElementProvider.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockscreenRootElementProvider.kt
+@@ -293,7 +293,32 @@ private fun LockscreenScope<ContentScope>.LockscreenSceneLayout(
+         layout(constraints.maxWidth, constraints.maxHeight) {
+             statusBarPlaceable.place(0, 0)
+             upperRegionPlaceable.placeRelative(0, statusBarPlaceable.measuredHeight)
+-            lockIconPlaceable.place(lockIconBounds.left, lockIconBounds.top)
++            // The lock icon element is as wide as the screen, so that the unlock hint above the
++            // icon can be centered on it, and it is taller than the icon, because the hint is a
++            // row of its own above it. The element is centered on the screen, and the icon is at
++            // the bottom of it.
++            //
++            // aopc_x86: centered on the SCREEN, not on the icon's own bounds. The bounds come
++            // from the window metrics of the display SystemUI holds, and they do not describe
++            // the surface the keyguard is laid out on: the padlock landed at x=1562 on a
++            // 1920-wide screen -- in the right-hand column of the split-shade layout -- with
++            // the unlock hint centered on it, so the pair drifted right and off the middle of
++            // the screen. The scene knows how wide it is, and the middle of it is what the eye
++            // reads as the middle of the screen: the padlock and its hint belong there, with
++            // the charging line at the bottom.
++            //
++            // A device with an under-display fingerprint sensor keeps the sensor's position:
++            // there the icon IS the sensor, and it cannot move.
++            lockIconPlaceable.place(
++                if (isUdfpsSupported) {
++                    lockIconBounds.left -
++                        (lockIconPlaceable.measuredWidth - lockIconBounds.width) / 2
++                } else {
++                    (constraints.maxWidth - lockIconPlaceable.measuredWidth) / 2
++                },
++                lockIconBounds.top -
++                    (lockIconPlaceable.measuredHeight - lockIconBounds.height),
++            )
+ 
+             if (isUdfpsSupported) {
+                 // Place below UDFPS icon.
+diff --git a/packages/SystemUI/res/values/strings.xml b/packages/SystemUI/res/values/strings.xml
+index f8eb8b19988ba..92b1491422073 100644
+--- a/packages/SystemUI/res/values/strings.xml
++++ b/packages/SystemUI/res/values/strings.xml
+@@ -1698,6 +1698,11 @@
+     <!-- Message shown when lock screen is unlocked (ie: by trust agent or face auth). Provides extra instructions for how the user can enter their device [CHAR LIMIT=60] -->
+     <string name="keyguard_unlock_press">Press the unlock icon to open</string>
+ 
++    <!-- aopc_x86: how this device is unlocked. The stock "Swipe up to open" is wrong here:
++         the lock screen takes Enter, or a swipe that starts in a band at the bottom of the
++         screen and travels up to the middle of it. -->
++    <string name="aopc_keyguard_unlock_hint">Press Enter key or swipe from the bottom to unlock</string>
++
+     <!-- Message shown when non-bypass face authentication succeeds and UDFPS is supported. Provides extra instructions for how the user can enter their device [CHAR LIMIT=60] -->
+     <string name="keyguard_face_successful_unlock_press_alt_2">Face recognized. Press to open.</string>
+     <!-- Message shown when non-bypass face authentication succeeds and UDFPS is supported. Provides extra instructions for how the user can enter their device [CHAR LIMIT=60] -->
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/KeyguardIndicationController.java b/packages/SystemUI/src/com/android/systemui/statusbar/KeyguardIndicationController.java
+index acb9db256e35a..328409959bb0e 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/KeyguardIndicationController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/KeyguardIndicationController.java
+@@ -203,7 +203,11 @@ public class KeyguardIndicationController {
+     private final UserLogoutInteractor mUserLogoutInteractor;
+     private String mPersistentUnlockMessage;
+     private String mAlignmentIndication;
+-    private boolean mForceIsDismissible;
++    // aopc_x86: the dismissible hint is not shown on this device (see
++    // updateForceIsDismissibleChanged). The state behind it is not tracked here either:
++    // the platform keeps it in KeyguardUpdateMonitor, and that is where the lock screen
++    // reads it from when it decides whether the keyguard can be dismissed without a
++    // credential (see updateLockScreenUserLockedMsg).
+     private CharSequence mTrustGrantedIndication;
+     private CharSequence mTransientIndication;
+     private CharSequence mTrustAgentErrorMessage;
+@@ -563,19 +567,14 @@ public class KeyguardIndicationController {
+     }
+ 
+     private void updateForceIsDismissibleChanged() {
+-        if (mForceIsDismissible) {
+-            mRotateTextViewController.updateIndication(
+-                    INDICATION_TYPE_IS_DISMISSIBLE,
+-                    new KeyguardIndication.Builder()
+-                            .setMessage(mContext.getResources().getString(
+-                                    com.android.systemui.res.R.string.dismissible_keyguard_swipe)
+-                            )
+-                            .setTextColor(getInitialTextColorState())
+-                            .build(),
+-                    /* updateImmediately */ true);
+-        } else {
+-            mRotateTextViewController.hideIndication(INDICATION_TYPE_IS_DISMISSIBLE);
+-        }
++        // aopc_x86: the stock hint says "Swipe up to open", which is not one of the two
++        // gestures that unlock this device: the lock screen takes Enter, or a swipe that
++        // starts in a band at the bottom of the screen and travels up to the middle of it.
++        // The hint that says so is drawn above the lock icon instead (see
++        // LockIconElementProvider), and this one is dropped: it is the only message that
++        // ever appears in the bottom indication area, and that area paints a bar across the
++        // bottom of the lock screen while it is there.
++        mRotateTextViewController.hideIndication(INDICATION_TYPE_IS_DISMISSIBLE);
+     }
+ 
+     private void updateLockScreenDisclosureMsg() {
+@@ -683,7 +682,41 @@ public class KeyguardIndicationController {
+         boolean encryptedOrLockdown = mKeyguardUpdateMonitor.isEncryptedOrLockdown(userId);
+         mKeyguardLogger.logUpdateLockScreenUserLockedMsg(userId, userStorageUnlocked,
+                 encryptedOrLockdown);
+-        if (!userStorageUnlocked || encryptedOrLockdown) {
++        // aopc_x86: the stock message here is "Unlock for all features and data", and it is
++        // the stock message that comes on the first boot: the user's storage is locked until
++        // the user unlocks for the first time after a boot, so the lock screen carries it
++        // from the moment the keyguard comes up until the first unlock.
++        //
++        // It is the wrong message on this device. There is no credential to enter, so the
++        // swipe that dismisses the keyguard unlocks the storage with it, and the hint that
++        // says so is already on the lock screen, above the lock icon (see
++        // LockIconElementProvider.UnlockHint). A keyguard that does ask for a credential
++        // still gets the stock message, because there the storage really is locked until the
++        // credential is entered.
++        //
++        // The predicate is the platform's own, the one the keyguard itself uses to decide
++        // whether the lock screen can be dismissed without a credential
++        // (KeyguardUpdateMonitor.shouldTriggerActiveUnlockForAssistant):
++        // getUserCanSkipBouncer() or no credential at all.
++        //
++        // getUserCanSkipBouncer() on its own is not enough here, and the reason is worth
++        // writing down: it is a disjunction over trust, biometrics and the force-dismissible
++        // flag, and on this device all three are false -- there is no trust agent, no
++        // biometric, and the strong-auth flag that the last of them depends on is
++        // STRONG_AUTH_REQUIRED_AFTER_BOOT, which stands for "the device was encrypted and
++        // the user has to prove who they are". Nothing ever clears that flag, because there
++        // is no credential that could clear it. So isEncryptedOrLockdown() is true for as
++        // long as the keyguard is up, the stock message would sit at the bottom of the
++        // screen forever, and the first-boot message would never go away.
++        //
++        // The second half of the predicate is what decides it: the user has no credential
++        // at all (the secure setting that holds the credential type is unset), so the
++        // keyguard is dismissed by the Enter key or the swipe, and the storage is unlocked
++        // with it. That is what the hint under the clock says, and the stock message
++        // contradicts it.
++        boolean canDismissWithoutCredential = mKeyguardUpdateMonitor.getUserCanSkipBouncer(userId)
++                || !mLockPatternUtils.isSecure(userId);
++        if ((!userStorageUnlocked || encryptedOrLockdown) && !canDismissWithoutCredential) {
+             mRotateTextViewController.updateIndication(
+                     INDICATION_TYPE_USER_LOCKED,
+                     new KeyguardIndication.Builder()
+@@ -1221,7 +1254,11 @@ public class KeyguardIndicationController {
+         // LOCK SCREEN
+         mTopIndicationView.setVisibility(GONE);
+         mTopIndicationView.setText(null);
+-        mLockScreenIndicationView.setVisibility(View.VISIBLE);
++        // aopc_x86: the lock screen indication view is not forced visible here. It shows
++        // itself when it has a message and hides itself when it does not (see
++        // KeyguardIndicationTextView.setNextIndication), and an empty but visible view is a
++        // 48dp box at the bottom of the lock screen whose area paints a bar across the
++        // bottom of the screen.
+         updateLockScreenIndications(animate, getCurrentUser());
+     }
+ 
+@@ -1639,7 +1676,6 @@ public class KeyguardIndicationController {
+ 
+         @Override
+         public void onForceIsDismissibleChanged(boolean forceIsDismissible) {
+-            mForceIsDismissible = forceIsDismissible;
+             updateDeviceEntryIndication(false);
+         }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardIndicationTextView.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardIndicationTextView.java
+index 6702f5881cb9f..77883cc400764 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardIndicationTextView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardIndicationTextView.java
+@@ -85,6 +85,11 @@ public class KeyguardIndicationTextView extends DoubleShadowTextView {
+         }
+         mMessage = "";
+         setText("");
++        // aopc_x86: an empty indication must not leave an empty, painted box at the bottom of
++        // the lock screen. This view is the size of the bottom indication area, and the area
++        // paints a bar across the bottom of the screen while it is there. Hiding the view
++        // collapses the area to nothing.
++        setVisibility(View.GONE);
+     }
+ 
+     /**
+@@ -256,6 +261,8 @@ public class KeyguardIndicationTextView extends DoubleShadowTextView {
+             setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_NONE);
+         }
+         setText(mMessage);
++        // aopc_x86: the view is shown only while it has something to say. See clearMessages().
++        setVisibility(TextUtils.isEmpty(mMessage) ? View.GONE : View.VISIBLE);
+         if (forceAssertiveAccessibilityLiveRegion) {
+             setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
+         }
+diff --git a/packages/SystemUI/tests/utils/src/com/android/systemui/keyguard/ui/lockscreen/elementproviders/LockIconElementProviderKosmos.kt b/packages/SystemUI/tests/utils/src/com/android/systemui/keyguard/ui/lockscreen/elementproviders/LockIconElementProviderKosmos.kt
+index 591c7f534577c..5e32a98368c90 100644
+--- a/packages/SystemUI/tests/utils/src/com/android/systemui/keyguard/ui/lockscreen/elementproviders/LockIconElementProviderKosmos.kt
++++ b/packages/SystemUI/tests/utils/src/com/android/systemui/keyguard/ui/lockscreen/elementproviders/LockIconElementProviderKosmos.kt
+@@ -18,6 +18,7 @@ package com.android.systemui.keyguard.ui.lockscreen.elementproviders
+ 
+ import android.content.testableContext
+ import com.android.keyguard.logging.deviceEntryIconLogger
++import com.android.systemui.authentication.domain.interactor.authenticationInteractor
+ import com.android.systemui.classifier.falsingManager
+ import com.android.systemui.flags.featureFlagsClassic
+ import com.android.systemui.haptics.msdl.msdlPlayer
+@@ -49,5 +50,6 @@ val Kosmos.lockIconElementProvider by
+             msdlPlayer = { msdlPlayer },
+             logBuffer = logcatLogBuffer("LockscreenBuffer"),
+             deviceEntryIconLogger = deviceEntryIconLogger,
++            authenticationInteractor = authenticationInteractor,
+         )
+     }

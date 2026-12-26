@@ -1,0 +1,98 @@
+From 3156c675014898da8227f924366a1bab68ecb507 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 20:07:17 +0530
+Subject: [PATCH] aopc: the shell's panels survive an immersive app
+
+The taskbar replaces the navigation bar on this port, so its window IS the
+navigation-bar insets provider. A window that provides insets is hidden
+together with them: an app that asks for the navigation bars to be hidden
+(immersive) hides the source, and the source's window with it.
+
+That is right for a phone's navigation bar and wrong for a desktop's
+taskbar. Measured on the port (2026-12-10): a fullscreen game hid the
+navigation bars, the navigation-bar insets source went invisible, and the
+taskbar window went with it -- the shell had it expanded and WMS still
+reported it invisible, so the Win key opened the app drawer onto a screen
+with no taskbar at all.
+
+The shell's windows are the ones titled "AOPC*" and typed
+TYPE_NAVIGATION_BAR_PANEL. Only the source's VISIBILITY is decoupled: the
+app still gets the whole display while it is immersive, and the shell's
+window is simply allowed to stay on screen.
+
+Change-Id: Ic852998064f329e60a645abd4e94e5ee1addf224
+
+The title is read through LayoutParams.getTitle(). The field itself is
+private in this tree -- it is mTitle, with a getter and a setter -- and
+Java cannot name a field that Kotlin would reach through a synthetic
+property, so the field is not reachable from here. The shell writes the
+title with Window.setTitle(), which lands in the same field, and
+getTitle() answers "" when the window carries no title.
+
+Change-Id: I3deb0a8f6919914eaa7494a61884c87e78223afb
+---
+ .../com/android/server/wm/WindowState.java    | 44 ++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/wm/WindowState.java b/services/core/java/com/android/server/wm/WindowState.java
+index b7a5a60432e57..8e2876f8d51f1 100644
+--- a/services/core/java/com/android/server/wm/WindowState.java
++++ b/services/core/java/com/android/server/wm/WindowState.java
+@@ -290,6 +290,12 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+         InsetsControlTarget, InputTarget {
+     static final String TAG = TAG_WITH_CLASS_NAME ? "WindowState" : TAG_WM;
+ 
++    // AOPC: the title prefix the desktop shell gives its own windows (the taskbar, the
++    // panels, the window caption). A window with this title is the shell's chrome and
++    // not an app's system bar, so an app that hides the navigation bars does not hide
++    // it. See isAopcShellPanel().
++    private static final String AOPC_SHELL_WINDOW_PREFIX = "AOPC";
++
+     // The minimal size of a window within the usable area of the freeform root task.
+     // TODO(multi-window): fix the min sizes when we have minimum width/height support,
+     //                     use hard-coded min sizes for now.
+@@ -1904,7 +1910,43 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+                 // If we don't have a provider, this window isn't used as a window generating
+                 // insets, so nobody can hide it over the inset APIs.
+                 && (mControllableInsetProvider == null
+-                        || mControllableInsetProvider.isClientVisible());
++                        || mControllableInsetProvider.isClientVisible()
++                        // AOPC: the desktop shell's own chrome is not an app's system bar.
++                        || isAopcShellPanel());
++    }
++
++    /**
++     * AOPC: whether this window belongs to the desktop shell.
++     *
++     * The shell's windows are the taskbar and the panels that hang off it. The taskbar
++     * replaces the navigation bar on this port, so it IS the navigation-bar insets
++     * provider -- and a window that provides insets is hidden together with them: an app
++     * that asks for the navigation bars to be hidden (immersive) hides the source, and
++     * the source's window with it.
++     *
++     * That is right for a phone's navigation bar and wrong for a desktop's taskbar. On a
++     * desktop the taskbar is the SHELL's: it belongs to no app, an app that goes
++     * fullscreen does not take the taskbar with it, and the shell can bring the taskbar
++     * back on its own terms (the Win key opens the drawer, and the drawer holds the
++     * taskbar up while it is open).
++     *
++     * Measured on the port (2026-12-10): a fullscreen game hides the navigation bars, the
++     * navigation-bar insets source goes invisible, and the taskbar window goes with it --
++     * the shell had it expanded and WMS still reported it invisible, so the Win key
++     * opened the drawer onto a screen with no taskbar.
++     *
++     * Only the source's visibility is decoupled here, not the insets themselves: the
++     * app still gets the whole display while it is immersive, and the shell's window is
++     * simply allowed to stay on screen.
++     */
++    private boolean isAopcShellPanel() {
++        // The title is read through the getter. The field itself is private in this tree
++        // -- it is mTitle, with a getter and a setter -- and Java cannot name a field
++        // that Kotlin would reach through a synthetic property, so the field is not
++        // reachable from here. getTitle() answers "" when the window carries no title,
++        // and "" does not start with the prefix.
++        return mAttrs.type == WindowManager.LayoutParams.TYPE_NAVIGATION_BAR_PANEL
++                && mAttrs.getTitle().toString().startsWith(AOPC_SHELL_WINDOW_PREFIX);
+     }
+ 
+     @Override

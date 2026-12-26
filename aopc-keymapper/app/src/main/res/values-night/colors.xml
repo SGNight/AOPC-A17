@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Material 3's roles, in the night half.
+
+      The same names as values/colors.xml and the platform's dark roles behind them, so
+      the app's colours are the device's colours in either half: the day file answers
+      system_primary_light and this one answers system_primary_dark. The platform
+      rewrites both with the wallpaper's palette, so the app follows the wallpaper in
+      either half.
+
+      The overlay's windows float over a game, and the game does not care about the
+      wallpaper: what is over the game is drawn with this half's roles, and the Compose
+      half and the canvas half read the same ones.
+    -->
+    <color name="md3_primary">@android:color/system_primary_dark</color>
+    <color name="md3_on_primary">@android:color/system_on_primary_dark</color>
+    <color name="md3_primary_container">@android:color/system_primary_container_dark</color>
+    <color name="md3_on_primary_container">@android:color/system_on_primary_container_dark</color>
+    <color name="md3_secondary">@android:color/system_secondary_dark</color>
+    <color name="md3_on_secondary">@android:color/system_on_secondary_dark</color>
+    <color name="md3_secondary_container">@android:color/system_secondary_container_dark</color>
+    <color name="md3_on_secondary_container">@android:color/system_on_secondary_container_dark</color>
+    <color name="md3_tertiary">@android:color/system_tertiary_dark</color>
+    <color name="md3_on_tertiary">@android:color/system_on_tertiary_dark</color>
+    <color name="md3_surface">@android:color/system_surface_dark</color>
+    <color name="md3_on_surface">@android:color/system_on_surface_dark</color>
+    <color name="md3_surface_variant">@android:color/system_surface_variant_dark</color>
+    <color name="md3_on_surface_variant">@android:color/system_on_surface_variant_dark</color>
+    <color name="md3_surface_container">@android:color/system_surface_container_dark</color>
+    <color name="md3_surface_container_low">@android:color/system_surface_container_low_dark</color>
+    <color name="md3_surface_container_high">@android:color/system_surface_container_high_dark</color>
+    <color name="md3_surface_container_highest">@android:color/system_surface_container_highest_dark</color>
+    <color name="md3_outline">@android:color/system_outline_dark</color>
+    <color name="md3_outline_variant">@android:color/system_outline_variant_dark</color>
+    <color name="md3_error">@android:color/system_error_dark</color>
+    <color name="md3_on_error">@android:color/system_on_error_dark</color>
+    <color name="md3_error_container">@android:color/system_error_container_dark</color>
+    <color name="md3_on_error_container">@android:color/system_on_error_container_dark</color>
+    <color name="md3_scrim">@android:color/system_scrim_dark</color>
+
+    <!-- Ripple: MD3's state layer is on-surface at 8%. In the night half the on-surface
+         is a light colour, so the layer is white at 8%. -->
+    <color name="md3_ripple">#14FFFFFF</color>
+</resources>

@@ -1,0 +1,89 @@
+From 44f952f5d98a64cebbee7a27dccfd141d52692ee Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Sat, 10 Oct 2026 21:56:13 +0530
+Subject: [PATCH] launcher3: the desktop's form factor and the search bar's switch
+
+The desktop's form factor is set for the PC target, and the search bar is
+hidden when the port's own switch says so.
+
+--- launcher3: set desktop_form_factor to true for PC target
+
+Set desktop_form_factor to true and reduce_workspace_blur_usage to true
+in Launcher3 config resources to enable desktop UI behavior and optimize
+rendering performance on desktop GPUs.
+
+--- launcher3: hide the QSB when aopc.launcher_qsb is 0
+
+The AOPC dock replaces the Launcher3 search bar with its own, and having both
+is visual duplication. The runtime resource overlay that tried to remove it
+does not work: the overlay installs to /system/product while Launcher3 lives in
+/system/system_ext, and a static overlay cannot cross that boundary -- by-name
+silently resolved to nothing.
+
+Gate it at the source instead. A property is the right knob anyway: the dock
+can be turned back off without a rebuild, and the overlay keeps doing the
+workspace cleanup (hotseat removal, top-row icons) that has no source-side
+equivalent.
+
+Change-Id: I15d043d1da996b8af5eb95bf0fceb5d3659403ec
+---
+ res/values/config.xml                             |  4 ++--
+ src/com/android/launcher3/qsb/QsbWidgetFactory.kt | 19 +++++++++++++++++--
+ 2 files changed, 19 insertions(+), 4 deletions(-)
+diff --git a/res/values/config.xml b/res/values/config.xml
+index 587f8b95ed7..eee6d31c124 100644
+--- a/res/values/config.xml
++++ b/res/values/config.xml
+@@ -201,7 +201,7 @@
+     </string-array>
+ 
+     <!-- Used to differentiate between desktop and non-desktop devices. -->
+-    <bool name="desktop_form_factor">false</bool>
++    <bool name="desktop_form_factor">true</bool>
+ 
+     <string-array name="grid_control_known_signers" translatable="false" />
+ 
+@@ -210,7 +210,7 @@
+ 
+     <!-- Disables the full workspace blur and zoom effects behind surfaces like the "All apps" panel
+          or the widget picker. -->
+-    <bool name="reduce_workspace_blur_usage">false</bool>
++    <bool name="reduce_workspace_blur_usage">true</bool>
+ 
+     <!-- Home organizer -->
+     <dimen name="home_organizer_background_blur_radius">60dp</dimen>
+diff --git a/src/com/android/launcher3/qsb/QsbWidgetFactory.kt b/src/com/android/launcher3/qsb/QsbWidgetFactory.kt
+index ace67ccefc9..80e599c11a9 100644
+--- a/src/com/android/launcher3/qsb/QsbWidgetFactory.kt
++++ b/src/com/android/launcher3/qsb/QsbWidgetFactory.kt
+@@ -16,6 +16,7 @@
+ 
+ package com.android.launcher3.qsb
+ 
++import android.os.SystemProperties
+ import android.view.View
+ import android.view.ViewGroup
+ import javax.inject.Inject
+@@ -25,6 +26,20 @@ open class QsbWidgetFactory
+ @Inject
+ constructor(private val widgetViewFactory: OseWidgetView.Factory) {
+ 
+-    open fun createView(container: ViewGroup): View =
+-        widgetViewFactory.createView(container.context, autoUpdateTag = true)
++    open fun createView(container: ViewGroup): View {
++        // AOPC: the desktop draws its own dock (AOPCUI, linked into SystemUI) along the bottom
++        // of the screen, so Launcher3's hotseat search bar is a second search surface stacked
++        // directly on top of it. Hide it when persist.aopc.launcher_qsb=0.
++        //
++        // Hotseat creates this view unconditionally and lays the hotseat out around it
++        // (Hotseat.java: mQsb = ...createView(this)), so an empty GONE view is returned rather
++        // than nothing: the layout maths keeps working and only the pixels go away.
++        if (SystemProperties.getInt("persist.aopc.launcher_qsb", 1) == 0) {
++            return View(container.context).apply {
++                visibility = View.GONE
++                layoutParams = ViewGroup.LayoutParams(0, 0)
++            }
++        }
++        return widgetViewFactory.createView(container.context, autoUpdateTag = true)
++    }
+ }

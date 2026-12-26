@@ -1,0 +1,286 @@
+// Mesa, cross-built out of tree by ./build.sh mesa.
+//
+// These have to be cc_prebuilt_library_shared rather than PRODUCT_COPY_FILES:
+// the build refuses ELF binaries copied that way and says so plainly --
+//
+//     error: found ELF prebuilt in PRODUCT_COPY_FILES,
+//            use cc_prebuilt_binary / cc_prebuilt_library_shared instead
+//
+// The sources live under mesa/, which is gitignored: the recipe
+// (tools/build-mesa.sh) is version-controlled, the ~20 MB of .so is not. Run
+// ./build.sh mesa before building the product, or Soong fails on missing srcs.
+//
+// AOSP cannot produce these itself. external/mesa3d/Android.bp builds only
+// gfxstream/virtio guest modules -- grep it for any gallium driver name and it
+// returns nothing -- while the full upstream source sits in
+// external/mesa3d/src/gallium/drivers. See docs/05-mesa-graphics.md section 4.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_defaults {
+    name: "mesa_prebuilt_defaults",
+    vendor: true,
+    // Both ABIs. Android forks a 32-bit zygote (app_process32) unless the
+    // product is 64-bit-only, and each process loads its own EGL driver. With
+    // 64-bit Mesa alone SurfaceFlinger renders fine on virgl while every app
+    // process aborts with "couldn't find an OpenGL ES implementation".
+    compile_multilib: "both",
+    strip: { none: true },
+
+    // These were linked by the NDK against Mesa's own android_stub shims for
+    // liblog/libcutils/libnativewindow/libsync, not against AOSP's real
+    // libraries, so Soong's ELF checker sees dependencies it cannot account
+    // for. The real libraries provide those symbols at runtime; the stubs are
+    // deliberately not shipped, which is exactly why the check cannot pass.
+    check_elf_files: false,
+}
+
+// Android's EGL loader resolves libEGL_${ro.hardware.egl}.so under lib64/egl,
+// so the _mesa suffix must be in the SONAME as well as the filename -- Mesa's
+// -Degl-lib-suffix / -Dgles-lib-suffix options do that. Without it the SONAME
+// stays libEGL.so and collides with Android's own loader.
+cc_prebuilt_library_shared {
+    name: "libEGL_mesa",
+    defaults: ["mesa_prebuilt_defaults"],
+    relative_install_path: "egl",
+    arch: {
+        x86_64: { srcs: ["mesa/lib64/egl/libEGL_mesa.so"] },
+        x86:    { srcs: ["mesa/lib/egl/libEGL_mesa.so"] },
+    },
+}
+
+cc_prebuilt_library_shared {
+    name: "libGLESv2_mesa",
+    defaults: ["mesa_prebuilt_defaults"],
+    relative_install_path: "egl",
+    arch: {
+        x86_64: { srcs: ["mesa/lib64/egl/libGLESv2_mesa.so"] },
+        x86:    { srcs: ["mesa/lib/egl/libGLESv2_mesa.so"] },
+    },
+}
+
+// The gallium driver itself, containing virgl. This is a direct NEEDED of
+// libEGL_mesa.so rather than something dlopened out of a dri/ directory, so it
+// belongs on the plain vendor library path.
+cc_prebuilt_library_shared {
+    name: "libgallium_dri",
+    defaults: ["mesa_prebuilt_defaults"],
+    arch: {
+        x86_64: { srcs: ["mesa/lib64/libgallium_dri.so"] },
+        x86:    { srcs: ["mesa/lib/libgallium_dri.so"] },
+    },
+}
+
+// NVK -- Mesa's Vulkan driver for NVIDIA -- installed as an Android Vulkan HAL.
+//
+// zink is a GL-on-Vulkan gallium driver, and on nouveau it is not a curiosity:
+// loader.c:152-166 sets prefer_zink for any chipset >= 0x160 ("Enable Zink by
+// default on Turing and later GPUs"). The GA107 in the HP laptop reports 0x177,
+// so nouveau GL is the path Mesa itself steers away from there -- and it faults
+// under ordinary drawing, taking SystemUI with it.
+//
+// Android's Vulkan loader ignores ICD json files. driver.cpp:140-143 dlopens
+// vulkan.${ro.hardware.vulkan}.so and then vulkan.${ro.board.platform}.so out
+// of lib*/hw, so the module has to be NAMED vulkan.nouveau for this to load at
+// all; relative_install_path puts it in hw/.
+//
+// It must not load on Intel or AMD: it would open fine, enumerate zero devices,
+// and the loader would never fall through to another HAL. ro.hardware.vulkan is
+// therefore set per-GPU at early-init -- see aopc_select_egl.sh, which emits
+// nouveau for a nouveau render GPU and nothing at all for everything else.
+// RADV, Mesa's AMD Vulkan driver, packaged the same way as NVK and ANV.
+//
+// The mesa build produces it (the meson configure asks for
+// -Dvulkan-drivers="nouveau intel amd") and it needs no LLVM: Mesa 26
+// compiles AMD shaders with its own ACO compiler, so the driver has no
+// dependency on a guest LLVM and the vendor partition gains no second copy
+// of one.
+//
+// x86_64 ONLY, like the driver itself: RADV is a 64-bit Vulkan driver
+// (Mesa's own default Vulkan list for a 32-bit x86 target has no amd), so
+// there is no vulkan.amd.so for the 32-bit ABI to ship, and the module has
+// no x86 variant on purpose -- adding one would be a build error for a
+// file that does not exist.
+cc_prebuilt_library_shared {
+    name: "vulkan.amd",
+    defaults: ["mesa_prebuilt_defaults"],
+    relative_install_path: "hw",
+    arch: {
+        x86_64: { srcs: ["mesa/lib64/hw/vulkan.amd.so"] },
+    },
+}
+
+cc_prebuilt_library_shared {
+    name: "vulkan.nouveau",
+    defaults: ["mesa_prebuilt_defaults"],
+    relative_install_path: "hw",
+    arch: {
+        x86_64: { srcs: ["mesa/lib64/hw/vulkan.nouveau.so"] },
+        x86:    { srcs: ["mesa/lib/hw/vulkan.nouveau.so"] },
+    },
+}
+
+
+// ANV, Mesa's Intel Vulkan driver, packaged the same way as NVK.
+//
+// The mesa build already produces it (the meson configure asks for
+// -Dvulkan-drivers="nouveau intel"), so only the Soong module was missing and
+// ANV was built and then left out of the image. The name has to be
+// vulkan.intel because Android's Vulkan loader ignores ICD json and picks the
+// HAL purely by name out of lib*/hw.
+//
+// Selected by the render GPU: aopc_select_egl.sh derives the HAL from the
+// card (intel on an i915 or xe GPU) and publishes it, and the "Default
+// Vulkan" GRUB entry is the one that carries it. The GLES path stays on the
+// card's own driver -- the renderer is never forced.
+cc_prebuilt_library_shared {
+    name: "vulkan.intel",
+    defaults: ["mesa_prebuilt_defaults"],
+    relative_install_path: "hw",
+    arch: {
+        x86_64: { srcs: ["mesa/lib64/hw/vulkan.intel.so"] },
+        x86:    { srcs: ["mesa/lib/hw/vulkan.intel.so"] },
+    },
+}
+
+// The name the DEVICE claims, next to the driver that is here.
+//
+// The Vulkan loader picks its driver by NAME and by nothing else: it
+// dlopens "vulkan.<name>.so" out of /vendor/lib64/hw and calls hw_get_module
+// on it (vulkan/libvulkan/driver.cpp:168-191). The names it tries are the
+// port's own HAL name first (frameworks/native patch 0009), then
+// ro.hardware.vulkan -- the
+// DEVICE's answer, which on this image is "adreno" -- and then
+// ro.board.platform.
+//
+// Inside an app the port's own property is hidden: "a property that only
+// exists on the port is a fingerprint in the same way a wrong value is"
+// (docs/codm/README.md), and the module's table
+// answers "not found" for it. So the loader inside a game asks for
+// vulkan.adreno.so, and the image has no such file: the app gets no Vulkan
+// device at all and falls back to GLES.
+//
+// The image therefore carries the name the device claims beside the driver
+// that is actually on the machine. The game keeps its identity (it still
+// reads ro.hardware.vulkan=adreno), and only the loader's LOOKUP changes.
+//
+// It is a copy and not a symlink on purpose: the loader never falls through
+// to a second HAL, so a name that resolves to a driver with no device would
+// be worse than no name at all. On a machine with no Intel GPU this copy
+// opens, enumerates zero devices and the app falls back to GLES -- which is
+// exactly where it is today, so nothing regresses.
+cc_prebuilt_library_shared {
+    name: "vulkan.adreno",
+    defaults: ["mesa_prebuilt_defaults"],
+    relative_install_path: "hw",
+    arch: {
+        x86_64: { srcs: ["mesa/lib64/hw/vulkan.intel.so"] },
+        x86:    { srcs: ["mesa/lib/hw/vulkan.intel.so"] },
+    },
+}
+
+
+// wpa_supplicant's config template, installed to
+// /vendor/etc/wifi/wpa_supplicant.conf.
+//
+// The supplicant will not create a STA interface without a config file and
+// logs only "Conf file does not exist: /data/vendor/wifi/wpa/wpa_supplicant.conf",
+// which reads like something should have seeded /data. Nothing does: the
+// supplicant seeds it itself, from this vendor path, via
+// ensureConfigFileExists() in wpa_supplicant/aidl/supplicant.cpp.
+//
+// src is the same genrule every vendor tree uses, so the contents are the
+// stock AOSP template (update_config=1, pmf=1, sae_pwe=2, ...) with comments
+// and blank lines stripped -- nothing device-specific, which is the point:
+// there is nothing about this PC that needs a custom supplicant config.
+//
+// The module cannot be named "wpa_supplicant.conf": bcmdhd, synadhd and both
+// qcwcn trees each already declare a module with exactly that name. Hence a
+// distinct name plus an explicit filename.
+prebuilt_etc {
+    name: "aopc_wpa_supplicant_conf",
+    src: ":wpa_supplicant_conf_gen",
+    filename: "wpa_supplicant.conf",
+    sub_dir: "wifi",
+    vendor: true,
+    licenses: ["external_wpa_supplicant_8_license"],
+}
+
+// Unmutes the ALSA mixer at boot. See aopc_audio_setup.c for why this exists at
+// all (the card comes up muted and nothing on this device unmutes it) and why
+// it is a vendor binary rather than a shell script calling tinymix (/dev/snd is
+// audio_device, which appdomain -- and therefore the shell domain the other
+// bring-up helpers run in -- is neverallowed).
+cc_binary {
+    name: "aopc_audio_setup",
+    srcs: ["aopc_audio_setup.c"],
+    shared_libs: ["libtinyalsa"],
+    vendor: true,
+    cflags: ["-Wall", "-Werror"],
+}
+
+// Reports what each /dev/video* node is and whether its sensor is producing
+// colour. See aopc_v4l2_info.c -- the HAL's own format logging is ALOGV, which is
+// compiled out of release builds, so log.tag=V cannot reach it.
+cc_binary {
+    name: "aopc_v4l2_info",
+    srcs: ["aopc_v4l2_info.c"],
+    vendor: true,
+    cflags: ["-Wall", "-Werror"],
+}
+
+// The port's control socket. The Games Manager asks it to write the runtime Mesa
+// drirc and to change the device's ro.* properties, because the port's policy
+// gives appdomain read on /data/aopc and no app can write there.
+//
+// It runs in INIT's domain (seclabel u:r:init:s0 in init.aopc.rc), and that is
+// not a style choice -- two neverallows decide it:
+//   * The app is platform_app, a core domain, and a core domain may not connect
+//     to a vendor-domain socket (system/sepolicy/private/domain.te:1015).
+//     A vendor_shell daemon would be unreachable from the app, and the sepolicy
+//     build would fail on the neverallow itself.
+//   * Only init may write /dev/__properties__ (the neverallow on
+//     properties_serial), so init's domain is also the only one from which the
+//     property helper can run.
+//
+// init is allowed to execute vendor files (r_dir_file(init, vendor_file_type)),
+// so the binary can live with the port's other device-tree binaries in /vendor.
+cc_binary {
+    name: "aopc_control",
+    srcs: ["aopc_control.c"],
+    // liblog, and not stdio: the daemon logs under the tag "aopc_control" so its
+    // refusals can be read back with `adb logcat -d -s aopc_control`, and the
+    // linker needs the library for __android_log_print.
+    //
+    // shared_libs, and not libs: this tree's Soong has no `libs` on a cc_binary
+    // (the linker properties are the Static/Shared structs), and the property
+    // that does not exist is a hard error at build-graph time -- the whole
+    // build stops with "unrecognized property" before a single file is compiled.
+    shared_libs: ["liblog"],
+    vendor: true,
+    cflags: ["-Wall", "-Werror"],
+}
+
+// The bridge: the phone on the port's USB, as an adb device on a socket.
+//
+// The port is the USB host for the phone the player plugs into it, and the
+// capture has to read that phone's properties -- but the port has no adb
+// client of its own, so nothing here can ask the phone anything.  The ADB
+// protocol is the same byte stream over USB and over a socket, so this relays
+// the bytes between the phone's bulk endpoints and an abstract unix socket on
+// the port, and the PC's adb server talks to the phone through it.
+//
+// The socket is a unix one and not a TCP one because the gate is SO_PEERCRED:
+// the kernel fills that in for a unix socket only, and a TCP peer answers the
+// empty one (uid -1) for everybody.  The bridge's own comment says the rest.
+//
+// It is a bring-up helper like the port's other one (aopc_v4l2_info): it does
+// nothing until it is started, and it is started from a root shell.
+cc_binary {
+    name: "aopc_usb_bridge",
+    srcs: ["aopc_usb_bridge.c"],
+    vendor: true,
+    cflags: ["-Wall", "-Werror"],
+}

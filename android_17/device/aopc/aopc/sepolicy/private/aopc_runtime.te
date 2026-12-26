@@ -1,0 +1,165 @@
+# Runtime-tunable files the port keeps under /data/aopc/:
+#
+#   /data/aopc/cpuinfo.arm64.txt   the faked guest /proc/cpuinfo Houdini presents
+#   /data/aopc/dric/aopc.conf      the per-game Mesa drirc config
+#
+# Both are read by untrusted apps, and neither is reachable today: they are
+# created at runtime, so they inherit /data's label (system_data_root_file),
+# which no app may read. Visible only because SELinux is permissive here:
+#
+#     avc: denied { read } for name="cpuinfo.arm64.txt" ...
+#            tcontext=u:object_r:system_data_root_file:s0
+#     avc: denied { read open } for path="/data/aopc/dric" ... comm="RenderThread"
+#
+# The type has to be its own. system_data_file does not work: shell has no
+# allow rule for it, so the seed script could not create or rewrite the files
+# (it manages only because SELinux is permissive today). And the apps'
+# neverallow on system_data_file covers WRITING it, not reading:
+#
+#     neverallow appdomain system_data_file:dir_file_class_set
+#         { create write setattr relabelfrom relabelto append unlink link rename };
+#
+# data_file_type and core_data_file_type are required of every type used on a
+# /data/ path (system/sepolicy/tests/policy.py AssertPathTypesHaveAttr), so
+# they are here. init relabels the tree (restorecon_recursive /data/aopc),
+# because init is the only domain that may set file contexts.
+type aopc_runtime_file, file_type, data_file_type, core_data_file_type;
+
+# The seed script runs as shell and creates and rewrites both files. The rename is
+# what makes the write atomic -- the map and the drirc are written to a temporary
+# file and renamed over the old one -- and create_file_perms does not carry it.
+allow shell aopc_runtime_file:dir { create_dir_perms getattr setattr };
+allow shell aopc_runtime_file:file { create_file_perms getattr setattr rename };
+
+# The readers. SurfaceFlinger and system_server are named explicitly because
+# they are not in appdomain.
+allow { appdomain surfaceflinger system_server } aopc_runtime_file:dir
+    { search getattr open read };
+allow { appdomain surfaceflinger system_server } aopc_runtime_file:file
+    { read getattr open };
+
+# --- The person's own drirc directory ---------------------------------------
+# /storage/emulated/0/aopc is where the person's own copy of the Mesa drirc lives, so
+# that it can be edited with any file manager and read by the Games Manager.
+#
+# It is the emulated storage, which is a FUSE mount, and everything in it is labelled
+# fuse. The daemon writes it, because the app cannot: the mount is closed to an app
+# without a storage permission, and the Games Manager has none. init may only search a
+# fuse directory by default (system/sepolicy/private/init.te:810), so the write needs
+# a rule of its own.
+#
+# The port runs SELinux permissive, so this is not what makes the feature work today.
+# It is here so that the policy says what the daemon does.
+allow init fuse:dir { create_dir_perms search getattr setattr };
+allow init fuse:file { create_file_perms getattr setattr rename unlink };
+
+# --- The control daemon ----------------------------------------------------
+# aopc_control owns /data/aopc/control.sock and answers the Games Manager's
+# requests: the runtime Mesa drirc, and the device's ro.* properties.
+#
+# It runs in INIT's domain (init.aopc.rc), and that is forced by two neverallows
+# rather than chosen:
+#   * The app is a core domain, and a core domain may not connect to a
+#     vendor-domain socket (system/sepolicy/private/domain.te:1015). A
+#     vendor_shell daemon would be unreachable from the app and the sepolicy build
+#     would fail on the neverallow itself.
+#   * Only init may write /dev/__properties__ (the neverallow on
+#     properties_serial), so init's domain is also the only one from which the
+#     property helper can run.
+#
+# init already has everything it needs on its OWN unix stream socket
+# (allow domain self:unix_stream_socket { create_stream_socket_perms connectto },
+# system/sepolicy/private/domain.te:30), so only the file side needs rules here.
+allow init aopc_runtime_file:sock_file { create getattr };
+allow init aopc_runtime_file:dir { create_dir_perms getattr setattr };
+allow init aopc_runtime_file:file { create_file_perms getattr setattr rename };
+
+# The daemon's own ctl. property.
+#
+# The Games Manager restarts the daemon through init's ctl.restart property, and init
+# checks the caller's SELinux context before it acts on it
+# (system/core/init/property_service.cpp:468, CheckControlPropertyPerms). The check is
+# on the property's label, so the label is what has to name the one service the app may
+# restart.
+#
+# It is a type of its own for the same reason AOSP has one per service: ctl_adbd_prop
+# and ctl_gsid_prop are the same idea (system/sepolicy/public/property.te). A type that
+# every ctl. property shared would let the app restart anything on the device.
+system_internal_prop(ctl_aopc_control_prop)
+
+# The app connects to it. The socket's own mode is 0666 on purpose: the app is uid
+# 10035 with gids=[3003] and is NOT in group system, so a 0660 root:system socket
+# would be unreachable from it. The authorisation is the daemon's SO_PEERCRED check
+# against the uid map, not the socket's mode.
+#
+# The rules that let the app in are in aopc_keymapper.te, with the app's own
+# domain: they cannot name appdomain, because a privileged app may not connect
+# to init's unix stream socket at all.
+
+# --- The port's identity ---------------------------------------------------
+# /data/aopc/identity/identity.env is the property table and identity.apps is
+# the list of packages that carry it.  They are the port's own policy.
+#
+# The type is its own for the same reason aopc_runtime_file is: the zygote
+# reads them before it forks a listed package, the seed writes them, and the
+# SELinux label has to say so.
+#
+# The rule that applies it is in file_contexts:
+#
+#     /data/aopc/identity(/.*)?    u:object_r:aopc_identity_file:s0
+#
+# and it has to be more specific than the /data/aopc rule above it, because
+# libselinux takes the LAST matching specification.
+#
+# NO APP MAY READ THEM, and the rule that keeps them out is the file's MODE,
+# not the policy.  On this port every app runs in u:r:zygote:s0 -- SystemUI,
+# launcher3, the Games Manager and the game alike -- because the port's own
+# seapp_contexts never matches (there is no mac_permissions.xml, and the
+# runtime prefers the platform's own file).  So a rule that lets the zygote
+# read the file lets the GAME read it too: they share the domain.  The
+# boundary that works is DAC -- 0600 root:root in a 0700 directory, and the
+# game runs as its own uid.
+#
+# The neverallows do not cover this: the appdomain one names system_data_file
+# specifically (private/app.te:685) and this type is not that one.
+type aopc_identity_file, file_type, data_file_type, core_data_file_type;
+
+# The zygote reads the list and the table, before it forks a listed package.
+# It has to search /data/aopc to reach the directory.
+allow zygote aopc_runtime_file:dir { search getattr open read };
+allow zygote aopc_identity_file:dir { search getattr open read };
+allow zygote aopc_identity_file:file { read getattr open };
+
+# The zygote WRITES the run record: one line per armed process start, in the
+# child's start-up, while it is still root (the uid is dropped further down).
+# So it has to create the file in the directory and to append to it.
+#
+# The game shares the domain, so this rule lets the GAME write there too --
+# and the mode is what stops it: the directory is 0700 root:root and the file
+# is 0600 root:root, and the game runs as its own uid.  The DAC is the
+# boundary, the same one the read rules above rely on.
+allow zygote aopc_identity_file:dir { search getattr open read add_name };
+allow zygote aopc_identity_file:file { read getattr open create write append };
+
+# The seed creates them.  It runs as root with the shell domain
+# (init.aopc.rc: seclabel u:r:shell:s0), and the rename is what makes the
+# write atomic.
+allow shell aopc_identity_file:dir { create_dir_perms getattr setattr search };
+allow shell aopc_identity_file:file { create_file_perms getattr setattr rename };
+
+# init relabels the tree when it sees the seed's property.
+allow init aopc_identity_file:dir { create_dir_perms getattr setattr search };
+allow init aopc_identity_file:file { create_file_perms getattr setattr rename };
+
+# --- The kernel's path policy ----------------------------------------------
+# /proc/aopc/policy is the kernel's table of the paths that are not there for
+# a named process (patches/linux/0010).  The daemon publishes it, so the
+# table is in force after every boot and follows the app list.
+#
+# The knob is the generic "proc" type -- procfs has no per-file type of its
+# own for it -- and the neverallow on the core domains
+# (system/sepolicy/private/coredomain.te:145) leaves init OUT, so this is
+# the one domain that may write it.  The port runs SELinux permissive, so
+# this rule is not what makes the feature work today; it is here so that the
+# policy says what the daemon does.
+allow init proc:file { open write getattr };

@@ -1,0 +1,108 @@
+From 5b6943b98459aff775d05f415d6f7daa1ed4e44f Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 3 Nov 2026 14:59:06 +0530
+Subject: [PATCH] frameworks: default second display to the right
+ (POSITION_RIGHT)
+
+Change-Id: Id9a145a7c40e029c635832ca0c20b41b96ad981e
+---
+ .../hardware/display/DisplayTopology.java     | 17 ++++++---
+ .../hardware/display/DisplayTopologyTest.kt   | 36 +++++++++++++++++--
+ 2 files changed, 47 insertions(+), 6 deletions(-)
+
+diff --git a/core/java/android/hardware/display/DisplayTopology.java b/core/java/android/hardware/display/DisplayTopology.java
+index 758ac20c5eff4..fcc29e6b288fc 100644
+--- a/core/java/android/hardware/display/DisplayTopology.java
++++ b/core/java/android/hardware/display/DisplayTopology.java
+@@ -125,7 +125,12 @@ public final class DisplayTopology implements Parcelable {
+      */
+     private int mPrimaryDisplayId = Display.INVALID_DISPLAY;
+ 
+-    private @Position int mDefaultPositionOfSecondDisplay = POSITION_TOP;
++    // aopc_x86: the second display goes to the right of the first one on this port, not
++    // above it: this is a desktop, and a second monitor sits next to the first one. The
++    // display server still chooses the position (config_defaultExternalDisplayPosition,
++    // POSITION_RIGHT on large screens), and this is the position the port asks for when
++    // nothing has chosen one.
++    private @Position int mDefaultPositionOfSecondDisplay = POSITION_RIGHT;
+ 
+     @Hide
+     public DisplayTopology() {}
+@@ -190,7 +195,9 @@ public final class DisplayTopology implements Parcelable {
+ 
+     /**
+      * Add a display to the topology.
+-     * If this is the second display in the topology, it will be placed above the first display.
++     * If this is the second display in the topology, it will be placed to the right of the first
++     * display -- the default position on this port; the display server can choose another one
++     * (see {@link #setDefaultPosition}).
+      * Subsequent displays will be places to the left or right of the second display.
+      * @param displayId The logical display ID
+      * @param logicalWidth The new width
+@@ -215,8 +222,10 @@ public final class DisplayTopology implements Parcelable {
+                 float width = pxToDp(logicalWidth, logicalDensity);
+                 offset = mRoot.getWidth() / 2 - width / 2;
+             } else {
+-                float height = pxToDp(logicalHeight, logicalDensity);
+-                offset = mRoot.getHeight() / 2 - height / 2;
++                // aopc_x86: a display beside the first one hangs off its top edge, the
++                // same way the displays after it hang off each other (see the branch
++                // below), so the offset is 0 and not the centred one.
++                offset = 0;
+             }
+             TreeNode display = new TreeNode(
+                     displayId, logicalWidth, logicalHeight, logicalDensity,
+diff --git a/core/tests/coretests/src/android/hardware/display/DisplayTopologyTest.kt b/core/tests/coretests/src/android/hardware/display/DisplayTopologyTest.kt
+index a491f4e8755c2..020c40e991e68 100644
+--- a/core/tests/coretests/src/android/hardware/display/DisplayTopologyTest.kt
++++ b/core/tests/coretests/src/android/hardware/display/DisplayTopologyTest.kt
+@@ -93,6 +93,38 @@ class DisplayTopologyTest {
+             .isEqualTo(mapOf(displayId1 to display1, displayId2 to display2))
+     }
+ 
++    /**
++     * aopc_x86: the port's default: the second display goes to the right of the first one,
++     * aligned with its top edge.
++     *
++     * The setUp() above asks for the stock default -- the display above the first one, with
++     * the middles aligned -- which is what upstream does and what the rest of this file
++     * checks. The port's own default is the one this test covers: a topology that nobody has
++     * configured a position for puts the second display to the right of the first one.
++     */
++    @Test
++    fun addTwoDisplays_defaultPositionIsToTheRight() {
++        val displayId1 = 1
++        val width1 = 800
++        val height1 = 600
++
++        val displayId2 = 2
++        val width2 = 1000
++        val height2 = 1500
++
++        val density = 160
++
++        // A topology that nothing has configured a default position for.
++        val defaultTopology = DisplayTopology()
++        defaultTopology.addDisplay(displayId1, width1, height1, density)
++        defaultTopology.addDisplay(displayId2, width2, height2, density)
++
++        val display1 = defaultTopology.root!!
++        val display2 = display1.children[0]
++        verifyDisplay(display2, displayId2, width2, height2, density, POSITION_RIGHT,
++            offset = 0f, noOfChildren = 0)
++    }
++
+     @Test
+     fun addManyDisplays() {
+         val displayId1 = 1
+@@ -201,8 +233,8 @@ class DisplayTopologyTest {
+         verifyDisplay(display1, id = 1, width1, height, density, noOfChildren = 1)
+ 
+         val display2 = display1.children[0]
+-        verifyDisplay(display2, id = 2, width2, height, density, POSITION_TOP,
+-            offset = width1 / 2f - width2 / 2f, noOfChildren = 1)
++        verifyDisplay(display2, id = 2, width2, height, density, POSITION_RIGHT,
++            offset = 0f, noOfChildren = 1)
+ 
+         var display = display2
+         for (i in 3..noOfDisplays) {

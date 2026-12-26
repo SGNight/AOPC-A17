@@ -1,0 +1,838 @@
+From f3b85408c4d87908d7cbb86a976b39917103118d Mon Sep 17 00:00:00 2001
+From: aopc <aopc@local>
+Date: Thu, 10 Dec 2026 14:17:21 +0530
+Subject: [PATCH] aopc: the stick is one stick, and it slides
+
+The stick is one stick and its touch lands inside it; and it slides, so the
+diagonal is as strong as a straight push.
+
+--- aopc: the stick is one stick, and its touch lands inside it
+
+The four keys of a stick are one control, and the engine was asking them
+four separate questions. The touch's distance came from whichever key was
+pressed, and the stick's centre was the middle of the four.
+
+A layout whose keys disagreed -- and an older build of the editor could
+write one that way, by moving one key of a stick and not the others --
+produced a touch that reached a different distance for each of the four
+directions. A touch that lands outside the game's own widget is a
+direction the game never sees, and a direction the game never sees is a
+stick that stays where it was.
+
+The stick has one centre and one throw now, and they are the ones of its
+first key: the app draws the stick as one disc at the place of the first
+of its keys, and it puts the four keys in one place when the layout is
+read. The middle of four keys that agree is the same place, and the
+first one is the place the player can see.
+
+The touch lands at four fifths of the throw, so it is inside the disc the
+player can see and not on its rim: a game's own joystick is a widget
+around the knob, and a touch exactly on the rim is a touch some widgets
+miss. It is kept inside the screen with a margin as well, because the
+edge is the one place a widget is not, and the engine clamps a position's
+fraction to 0..1 -- which put a touch exactly on the edge.
+
+The test measures the touch in pixels and the engine works in fractions,
+so the pixel comes back through a division and a multiplication and sits
+a hair off the one the engine aimed at. The distance is the right one to
+within a thousandth of a pixel, and the comparison says that rather than
+asking for a float's exactness that a fraction round trip cannot give.
+
+Change-Id: Iee180c44d8fd81f7009bfab212a1fa789c72489d
+
+--- aopc: the stick slides, and the diagonal is as strong as a straight push
+
+The stick's touch was a cross with a dead zone in the middle, and the touch
+**appeared** on the arm it was pushed to. Two things were wrong with that, and
+both of them are about how the movement feels.
+
+The diagonal was the corner of the cross, and the corner is nearer the centre
+than the tip of an arm: 0.679 of the stick's radius against 0.8 for a single
+direction. So the character moved slower diagonally than it moved straight
+ahead -- and a game that reads the touch's own offset from its joystick's centre
+reads that as a slower walk. A direction is a direction, and it is as strong as
+any other, so the touch lands on a **circle** now: one direction on the axis, two
+on the circle at forty-five degrees, and the same distance in every case.
+
+And the touch jumped. One DOWN at the tip, and a MOVE when the direction
+changed: the finger crossed the whole stick in a single frame, which a game
+that watches the touch's movement reads as a flick, and a game that reads the
+touch's place reads as full speed the instant the key goes down. Rolling from
+W to D moved the touch from one tip of the cross to another in one frame.
+
+The touch travels now. It goes down at the **centre** of the stick -- where the
+player's thumb is, and where the game's own joystick is -- and slides out to the
+arm, eased, in ten-millisecond steps. The easing is Panda's own (t^3 (6t^2 -
+15t + 10), a smootherstep: no jolt at either end), the time is Panda's own (60
+milliseconds, scaled by how far the touch has to travel, between 10 and 120), and
+so is the step.
+
+A newer direction takes the touch over: a slide belongs to a run, and a step of
+an older run does nothing when it arrives, so a player who rolls from one
+direction to the next while the touch is still travelling gets the newer slide
+and not a fight between the two.
+
+The dead zone goes with the cross. The touch rests on the circle, and it
+crosses the middle on the way there, which is what a stick does.
+
+Change-Id: I39d2a15cc05d2ea0c9cb73de62a1bf5fca495968
+---
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 197 ++++++++++----
+ services/inputflinger/dispatcher/GameKeyMapper.h   |  87 +++++-
+ services/inputflinger/tests/GameKeyMapper_test.cpp | 301 ++++++++++++++++++---
+ 3 files changed, 491 insertions(+), 94 deletions(-)
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index 0b6cc130ba2..d48174487b5 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -387,9 +387,27 @@ struct GameKeyMapper::Config {
+     std::map<int32_t, std::deque<Binding>> byCode;
+     /** The gamepad axis bindings, in declaration order. The edge state is indexed the same way. */
+     std::vector<const Binding*> axes;
+-    /** The anchor of a stick: the middle of its keys, so a stick is centred where it was drawn. */
++    /**
++     * The anchor of a stick: where its keys are drawn, so a stick is centred where it was
++     * drawn.
++     *
++     * <p>It is the place of the stick's **first** key and not the middle of its keys. The
++     * app draws the stick as one disc, at the place of the first of its keys, and the four
++     * keys are put in one place when the layout is read -- so the middle of them is the same
++     * place, and the first one is the place the player can see.
++     */
+     float stickCentreX[2] = {0.f, 0.f};
+     float stickCentreY[2] = {0.f, 0.f};
++    /**
++     * The throw of a stick: the radius of the circle it is drawn as.
++     *
++     * <p>It is the radius of the stick's **first** key, and it is one number for the whole
++     * stick. The radius used to be read off whichever key was pressed, so a layout whose
++     * four keys disagreed about their size produced a touch that reached a different
++     * distance for each direction -- and a touch that lands outside the game's own widget
++     * is a direction the game never sees.
++     */
++    float stickRadius[2] = {0.f, 0.f};
+     int32_t stickCount[2] = {0, 0};
+     /** The pointer each stick owns. All of its direction keys share it. */
+     int32_t stickPointerId[2] = {0, 0};
+@@ -995,8 +1013,22 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         }
+         if (binding.type == BindingType::Joystick) {
+             ++config->stickCount[binding.stick];
+-            config->stickCentreX[binding.stick] += binding.x;
+-            config->stickCentreY[binding.stick] += binding.y;
++            if (config->stickCount[binding.stick] == 1) {
++                // The stick is one control, and it has one place and one throw. They are the
++                // ones of its first key: the app draws the stick as one disc at the place of
++                // the first of its keys, and it puts the four keys in one place when the
++                // layout is read -- so the first key's place is the place the player sees.
++                //
++                // The middle of the four keys used to be the anchor, and the radius used to
++                // be read off whichever key was pressed. Both were a way of asking four
++                // records one question and getting four answers: a layout whose keys
++                // disagreed produced a touch that reached a different distance for each
++                // direction, and a touch that lands outside the game's own widget is a
++                // direction the game never sees.
++                config->stickCentreX[binding.stick] = binding.x;
++                config->stickCentreY[binding.stick] = binding.y;
++                config->stickRadius[binding.stick] = binding.r;
++            }
+         }
+         const bool isAxis = binding.code <= KEY_AXIS_BASE;
+         // A code can have more than one binding: the same key in several places fires all of
+@@ -1054,12 +1086,6 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+     }
+     // The middle of a stick is where its keys are drawn around, so pressing one of them puts the
+     // finger on the key itself rather than a radius further out.
+-    for (int32_t stick = 0; stick < 2; stick++) {
+-        if (config->stickCount[stick] > 0) {
+-            config->stickCentreX[stick] /= static_cast<float>(config->stickCount[stick]);
+-            config->stickCentreY[stick] /= static_cast<float>(config->stickCount[stick]);
+-        }
+-    }
+     mConfigs[pkg] = config;
+     return true;
+ }
+@@ -1741,47 +1767,37 @@ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& bi
+     if (len < 0.01f) {
+         // No direction key is down: the stick lets go of the screen. A finger that stayed
+         // down would keep the character running with nothing held.
++        //
++        // The slide in flight goes with it: a step that arrives after the touch is up
++        // would put a finger back down on a stick nobody is holding.
++        mStickSlideRun.erase(binding.pointerId);
+         pointerUpLocked(binding.pointerId);
+         return;
+     }
+-    // The stick is centred where its keys are drawn, and its radius is the radius of the
+-    // circle the stick is drawn as: the touch lands inside the control the player can see,
++    // The stick is centred where its keys are drawn, and its throw is the radius of the
++    // circle it is drawn as: the touch lands inside the control the player can see,
+     // and not in whatever is next to it.
++    //
++    // Both are the stick's own and not the pressed key's: a stick is one control, and a
++    // touch that reaches a different distance for each of its four arms is not a stick.
+     const float centreX = config.stickCentreX[stick];
+     const float centreY = config.stickCentreY[stick];
+-    const float radius = binding.r;
+-    // The touch area of a stick is a cross: four arms along the axes and a dead zone in
+-    // the middle. The touch is the point on the cross's outline in the direction of the
+-    // keys that are down.
++    const float radius = config.stickRadius[stick];
++    // The touch lands inside the disc the stick is drawn as and not on its rim: a game's
++    // own joystick is a widget around the knob, and a touch exactly on the rim is a touch
++    // some widgets miss. It is the same fraction in every direction.
++    const float reach = radius * STICK_TOUCH_SCALE;
++    // The touch lands on a circle around the stick's centre, and it lands the same distance
++    // away in every direction.
+     //
+-    // A single direction lands on the tip of its arm -- on the edge of the stick, where
+-    // the key is drawn. A combination of two directions lands on the corner of the cross,
+-    // inside the stick: the diagonal is a real direction, and the cross has a place for
+-    // it.
+-    float ox;
+-    float oy;
+-    if (std::fabs(dx) >= std::fabs(dy)) {
+-        ox = (dx < 0.f ? -1.f : 1.f) * radius;
+-        oy = 0.f;
+-    } else {
+-        ox = 0.f;
+-        oy = (dy < 0.f ? -1.f : 1.f) * radius;
+-    }
+-    if (std::fabs(dx) > 0.01f && std::fabs(dy) > 0.01f) {
+-        // Two directions at once: the corner of the cross, which is inside the stick and
+-        // outside the dead zone.
+-        ox = (dx < 0.f ? -1.f : 1.f) * radius * STICK_ARM;
+-        oy = (dy < 0.f ? -1.f : 1.f) * radius * STICK_ARM;
+-    }
+-    // The dead zone: the middle of the stick is not a direction, so the touch is never
+-    // inside it.
+-    const float distance = std::hypot(ox, oy);
+-    const float floor = radius * STICK_DEAD_ZONE;
+-    if (distance < floor) {
+-        const float scale = floor / (distance > 0.f ? distance : 1.f);
+-        ox *= scale;
+-        oy *= scale;
+-    }
++    // The touch area of a stick used to be a cross: four arms along the axes and a corner
++    // where two of them meet. The diagonal was the corner of that cross, which is a third
++    // nearer the centre than a straight push reaches -- so the character walked diagonally
++    // slower than it walked straight ahead, which is the one thing a stick must not do.
++    // Panda puts the diagonal on the circle with the rest of the directions, and so does
++    // the port now: a direction is a direction, and it is as strong as any other.
++    const float ox = (dx / len) * reach;
++    const float oy = (dy / len) * reach;
+     // The radius is a fraction of the screen's **short side**, and the offsets have to be
+     // turned into pixels over the short side and back into the fractions the pointer
+     // takes.
+@@ -1793,11 +1809,93 @@ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& bi
+     // computed the radius over the short side -- a key is a circle on the screen and not
+     // an ellipse -- so the engine agrees with it now.
+     const float shortSide = static_cast<float>(std::min(mScreenW, mScreenH));
+-    const float offsetX = ox * shortSide;
+-    const float offsetY = oy * shortSide;
+-    const float x = mScreenW > 0 ? centreX + offsetX / static_cast<float>(mScreenW) : centreX;
+-    const float y = mScreenH > 0 ? centreY + offsetY / static_cast<float>(mScreenH) : centreY;
+-    pointerDownLocked(binding.pointerId, x, y);
++    float px = centreX * static_cast<float>(mScreenW) + ox * shortSide;
++    float py = centreY * static_cast<float>(mScreenH) + oy * shortSide;
++    // The touch is kept inside the screen, with a margin. The engine clamps the fraction
++    // of a position to 0..1 when it injects, and that puts a touch exactly on the edge --
++    // and the edge is the one place a game's widget is not. So the point is clamped here,
++    // in pixels, and both axes are clamped the same way.
++    if (mScreenW > 2 * STICK_EDGE_MARGIN_PX) {
++        px = std::clamp(px, STICK_EDGE_MARGIN_PX,
++                         static_cast<float>(mScreenW) - STICK_EDGE_MARGIN_PX);
++    }
++    if (mScreenH > 2 * STICK_EDGE_MARGIN_PX) {
++        py = std::clamp(py, STICK_EDGE_MARGIN_PX,
++                         static_cast<float>(mScreenH) - STICK_EDGE_MARGIN_PX);
++    }
++    const float x = mScreenW > 0 ? px / static_cast<float>(mScreenW) : centreX;
++    const float y = mScreenH > 0 ? py / static_cast<float>(mScreenH) : centreY;
++    // The touch travels there. It does not appear there.
++    slideStickLocked(binding.pointerId, centreX, centreY, x, y, radius * shortSide);
++}
++
++float GameKeyMapper::smootherstep(float t) {
++    // Panda's own easing for the slide: t^3 (6t^2 - 15t + 10). It starts and ends
++    // without a jolt, so the touch leaves the middle of the stick and arrives at the arm
++    // without a corner at either end.
++    return t * t * t * (t * (t * 6.f - 15.f) + 10.f);
++}
++
++void GameKeyMapper::slideStickLocked(int32_t pointerId, float centreX, float centreY, float toX,
++                                     float toY, float radiusPx) {
++    // Where the touch is now. A touch that is already down is where the last slide left
++    // it, so the new slide starts there and the touch travels from one arm to the next
++    // instead of jumping across the stick.
++    float fromX = centreX;
++    float fromY = centreY;
++    const auto it = mPointers.find(pointerId);
++    if (it != mPointers.end()) {
++        fromX = it->second.x;
++        fromY = it->second.y;
++    } else {
++        // The touch goes down at the stick's centre, which is where the player's thumb is
++        // and where the game's own joystick is, and travels out to the arm from there.
++        //
++        // A touch that went down on the arm would be a touch the game sees at full
++        // deflection the instant the key is down, and a touch that appears there is a
++        // flick to a game that watches the touch move.
++        if (!pointerDownLocked(pointerId, centreX, centreY)) {
++            return; // the dispatcher refused the press: there is nothing to slide
++        }
++    }
++    // How long the travel takes. Panda's rule: the time scales with how far the touch has
++    // to go, so a short hop is quick and the first push out of the centre is the whole of
++    // the time. The bounds are Panda's own: ten milliseconds at the least and a hundred
++    // and twenty at the most.
++    const float travelPx =
++            std::hypot((toX - fromX) * static_cast<float>(mScreenW),
++                       (toY - fromY) * static_cast<float>(mScreenH));
++    int32_t durationMs = STICK_SLIDE_MS;
++    if (radiusPx > 0.f) {
++        durationMs = static_cast<int32_t>(std::lround(STICK_SLIDE_MS * travelPx / radiusPx));
++    }
++    durationMs = std::clamp(durationMs, 10, 120);
++    const int32_t steps =
++            std::max(1, (durationMs + STICK_SLIDE_STEP_MS - 1) / STICK_SLIDE_STEP_MS);
++    // The slide in flight is this one: a step of an older slide does nothing when it
++    // arrives, so a player who rolls from one direction to the next does not have the two
++    // slides fight over the touch.
++    const uint64_t run = mNextStickSlideRun++;
++    mStickSlideRun[pointerId] = run;
++    for (int32_t i = 1; i <= steps; ++i) {
++        const float t = static_cast<float>(i) / static_cast<float>(steps);
++        const float eased = smootherstep(t);
++        const float x = fromX + (toX - fromX) * eased;
++        const float y = fromY + (toY - fromY) * eased;
++        const int32_t delayMs = static_cast<int32_t>(std::lround(t * durationMs));
++        scheduleLocked(delayMs, [this, pointerId, run, x, y] {
++            std::lock_guard<std::mutex> injectLock(mInjectMutex);
++            std::lock_guard<std::mutex> lock(mMutex);
++            const auto current = mStickSlideRun.find(pointerId);
++            if (current == mStickSlideRun.end() || current->second != run) {
++                return; // a newer slide took over, or the stick let go of the touch
++            }
++            pointerSetLocked(pointerId, x, y);
++            // flushLocked() is what turns the dirty coordinates into a MOVE: without it
++            // the step is a DOWN and then an UP at the same place, i.e. a tap.
++            flushLocked();
++        });
++    }
+ }
+ 
+ bool GameKeyMapper::tapLocked(const Binding& binding) {
+@@ -2317,6 +2415,9 @@ void GameKeyMapper::resetStateLocked() {
+     mTimelineRuns.clear();
+     mJoyHeld[0].clear();
+     mJoyHeld[1].clear();
++    // The slides in flight go with them: a step that arrives after the reset would put a
++    // finger down on a stick that is not there any more.
++    mStickSlideRun.clear();
+     std::fill(mAxisState.begin(), mAxisState.end(), 0.f);
+     mAimKeyCodes.clear();
+     mOffX = 0.f;
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index bd9f57fb45c..0b3f899a81c 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -509,23 +509,78 @@ private:
+     void updateJoystickLocked(const Config& config, const Binding& binding);
+ 
+     /**
+-     * The dead zone at the centre of a stick, as a fraction of its radius.
++     * Slides the stick's touch to the place it is pushed to.
+      *
+-     * <p>The middle of a stick is not a direction: a touch there is in the middle of
+-     * whatever the game has under the stick, and a movement that starts in the middle
+-     * moves nothing. The touch is never inside the dead zone.
++     * <p>The touch does not appear at the arm: it travels there. A touch that appears is a
++     * jump, and a jump is read as a flick -- a game that watches the touch's own movement
++     * sees the finger cross the whole stick in one frame -- and as a snap, because a game
++     * that reads the touch's place sees the character at full speed the instant the key is
++     * down. The slide is what makes a stick a stick and not a button.
++     *
++     * <p>The touch starts at the stick's centre, where the player's thumb is and where the
++     * game's own joystick is, and ends on the arm it is pushed to. It ends there and stays
++     * there until the key is let go of.
++     *
++     * @param pointerId the pointer the stick owns
++     * @param centreX the stick's centre, as a fraction of the screen
++     * @param centreY the stick's centre, as a fraction of the screen
++     * @param toX where the touch is going, as a fraction of the screen
++     * @param toY where the touch is going, as a fraction of the screen
++     * @param radiusPx the stick's radius, in pixels
++     */
++    void slideStickLocked(int32_t pointerId, float centreX, float centreY, float toX, float toY,
++                          float radiusPx);
++
++    /**
++     * The easing the slide uses: Panda's own, t^3 (6t^2 - 15t + 10).
++     *
++     * <p>It starts and ends without a jolt -- the first and the second derivative are zero
++     * at both ends -- so the touch leaves the middle of the stick and arrives at the arm
++     * without a corner at either end. A slide that starts at full speed reads as a flick
++     * again, which is the thing the slide is there to avoid.
++     */
++    static float smootherstep(float t);
++
++    /**
++     * How long the stick's touch takes to travel out to the arm it is pushed to.
++     *
++     * <p>Panda's own compass slides in sixty milliseconds, and the time scales with how far
++     * the touch has to travel: a short hop is quick and the first push out of the centre is
++     * the whole of it.
++     */
++    static constexpr int32_t STICK_SLIDE_MS = 60;
++
++    /**
++     * How far apart the steps of a slide are, in milliseconds.
++     *
++     * <p>Ten milliseconds is Panda's own step, and it is short enough that the touch reads
++     * as travelling and long enough that the game is not sent a hundred events a second.
+      */
+-    static constexpr float STICK_DEAD_ZONE = 0.25f;
++    static constexpr int32_t STICK_SLIDE_STEP_MS = 10;
+ 
+     /**
+-     * The half width of a stick's arm, as a fraction of its radius.
++     * How far from the stick's centre the touch lands, as a fraction of the stick's radius.
+      *
+-     * <p>The touch area of a stick is a cross: four arms along the axes, with the dead
+-     * zone in the middle. The arms are wide, so a combination of two directions -- the
+-     * WASD diagonal -- lands on the outline of the cross, at its corner, and not in the
+-     * corner of the circle beyond it.
++     * <p>The touch lands inside the disc the stick is drawn as and not on its rim. A game's
++     * own joystick is a widget around the knob, and a touch exactly on the rim of a disc is
++     * a touch some widgets miss -- and a direction that is missed is a direction that never
++     * reaches the game, and a stick that never reaches the game is a stick that stays where
++     * it was.
++     *
++     * <p>It is one number for the whole stick, and the same in every direction: a stick
++     * whose four arms reach four different distances is not a stick.
+      */
+-    static constexpr float STICK_ARM = 0.6f;
++    static constexpr float STICK_TOUCH_SCALE = 0.8f;
++
++    /**
++     * How far inside the screen's edge the touch is kept, in pixels.
++     *
++     * <p>The engine clamps the fraction of a position to 0..1 when it injects, and that
++     * puts a touch exactly on the edge -- and the edge is the one place a game's widget is
++     * not. The point itself is clamped here, with a margin, so the touch is always
++     * somewhere a widget can be.
++     */
++    static constexpr float STICK_EDGE_MARGIN_PX = 8.f;
+ 
+     // Pointer bookkeeping.
+     bool pointerDownLocked(int32_t id, float x, float y);
+@@ -698,6 +753,16 @@ private:
+      * is gone from it.
+      */
+     std::map<int32_t, std::pair<float, float>> mJoyHeld[2];
++    /**
++     * The slide in flight for each pointer: the run it belongs to.
++     *
++     * <p>A slide that is superseded does nothing. The player rolls from one direction to the
++     * next while the touch is still travelling, and the old steps would fight the new ones:
++     * the touch would go on to the arm the player has already left.
++     */
++    std::map<int32_t, uint64_t> mStickSlideRun;
++    /** The next slide's run number. */
++    uint64_t mNextStickSlideRun = 1;
+     /** Gamepad axis edge state, one entry per axis binding. */
+     std::vector<float> mAxisState;
+     /** The mouse anchor, offset while it is used as an aim control. */
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index 90d4236eb87..13413d64549 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -360,6 +360,28 @@ protected:
+             std::this_thread::sleep_for(std::chrono::milliseconds(10));
+         }
+     }
++
++    /**
++     * Waits until the mapper has injected nothing new for a moment.
++     *
++     * <p>The stick's touch travels to the arm it is pushed to, so the events that answer a
++     * key press arrive over the next few tens of milliseconds. A test that reads the first
++     * of them reads the touch in the middle of the stick, and a test that reads the last of
++     * them before the slide is over reads a touch that is still on its way.
++     */
++    void waitForQuiet() {
++        size_t seen = mInjected.size();
++        int quiet = 0;
++        for (int i = 0; i < 200 && quiet < 3; ++i) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(10));
++            if (mInjected.size() == seen) {
++                ++quiet;
++            } else {
++                quiet = 0;
++                seen = mInjected.size();
++            }
++        }
++    }
+ };
+ 
+ TEST_F(GameKeyMapperTest, LayoutIsRead) {
+@@ -2274,28 +2296,99 @@ constexpr float kStickCentreY = 810.f;
+  * touch would leave the stick sideways.
+  */
+ constexpr float kStickRadius = 108.f;
++/**
++ * How far from the stick's centre the touch rests, in pixels.
++ *
++ * <p>The touch lands inside the disc the stick is drawn as and not on its rim: a game's own
++ * joystick is a widget around the knob, and a touch exactly on the rim is a touch some
++ * widgets miss. It is the same in every direction, the diagonal included.
++ */
++constexpr float kStickReach = kStickRadius * 0.8f;
++/**
++ * How far a measured pixel may sit from the one the test expects.
++ *
++ * <p>The engine works in fractions and the pointer carries fractions, so a pixel it computed
++ * comes back through a division and a multiplication and lands a hair off where it was put:
++ * the touch the test reads is a few units in the last place of a float away from the touch the
++ * engine aimed at. A thousandth of a pixel is not something a game can see -- the thing the
++ * test is about is the touch landing on the stick and not on its rim -- but an exact
++ * comparison would fail on it.
++ */
++constexpr float kStickTolerance = 1.f / 1024.f;
++
++/**
++ * A stick whose four keys disagree about their place and their size.
++ *
++ * <p>The right one carries a different x and a different radius from the other three. It is
++ * what an older build of the editor wrote down when it moved one key of a stick and not the
++ * others.
++ */
++const char* kDisagreeingStickSpec =
++        "AOPCKEYMAP4 4\n"
++        "51 4 0.25 0.75 0.1 0 -1 1 60 0 1 0 0 0 1\n"
++        "47 4 0.25 0.75 0.1 0 1 1 60 0 1 0 0 0 1\n"
++        "29 4 0.25 0.75 0.1 -1 0 1 60 0 1 0 0 0 1\n"
++        "32 4 0.31 0.75 0.2 1 0 1 60 0 1 0 0 0 1\n";
+ 
+ TEST_F(GameKeyMapperTest, TheStickPushesInTheDirectionOfTheKey) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
+     mMapper.setActivePackage(kGame);
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(1u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
+-    // The touch is on the tip of the stick's up arm: on the edge of the stick, where the
+-    // key is drawn.
+-    EXPECT_FLOAT_EQ(kStickCentreX, mInjected[0].getX(0));
+-    EXPECT_FLOAT_EQ(kStickCentreY - kStickRadius, mInjected[0].getY(0));
++    waitForQuiet();
++    ASSERT_FALSE(mInjected.empty());
++    // The touch goes down at the stick's centre, where the player's thumb is and where the
++    // game's own joystick is.
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected.front().getActionMasked());
++    EXPECT_FLOAT_EQ(kStickCentreX, mInjected.front().getX(0));
++    EXPECT_FLOAT_EQ(kStickCentreY, mInjected.front().getY(0));
++    // And it travels out to the up arm: the last event is the touch on the arm, inside the
++    // stick and not on its rim.
++    const MotionEvent& last = mInjected.back();
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, last.getActionMasked());
++    EXPECT_FLOAT_EQ(kStickCentreX, last.getX(0));
++    EXPECT_NEAR(kStickCentreY - kStickReach, last.getY(0), kStickTolerance);
++}
++
++TEST_F(GameKeyMapperTest, TheSticksTouchSlidesOutOfItsCentre) {
++    // The touch does not appear at the arm: it travels there. A touch that appears is a
++    // jump, and a game that watches the touch's own movement reads a jump as a flick -- the
++    // finger crossing the whole stick in one frame.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_GT(mInjected.size(), 1u);
++    // Every step of the slide is between the centre and the arm, and the steps move on: the
++    // touch goes out and does not come back.
++    float previous = 0.f;
++    for (size_t i = 1; i < mInjected.size(); ++i) {
++        EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[i].getActionMasked());
++        const float travelled = kStickCentreY - mInjected[i].getY(0);
++        EXPECT_GT(travelled, previous);
++        EXPECT_LE(travelled, kStickReach + kStickTolerance);
++        previous = travelled;
++    }
++    // And it ends on the arm.
++    EXPECT_NEAR(kStickReach, previous, kStickTolerance);
+ }
+ 
+-TEST_F(GameKeyMapperTest, TheStickPushesTheWayTheKeySays) {
++TEST_F(GameKeyMapperTest, TheSticksSlideIsEased) {
++    // The slide starts slowly and ends slowly: it is eased, so the touch leaves the middle
++    // of the stick and arrives at the arm without a jolt at either end. A slide that starts
++    // at full speed reads as a flick again, which is the thing the slide is there to avoid.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
+     mMapper.setActivePackage(kGame);
+ 
+-    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(1u, mInjected.size());
+-    EXPECT_FLOAT_EQ(kStickCentreX + kStickRadius, mInjected[0].getX(0));
+-    EXPECT_FLOAT_EQ(kStickCentreY, mInjected[0].getY(0));
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_GT(mInjected.size(), 2u);
++    // The first step is a fraction of the way out. A straight line would have put it a
++    // fifth of the way there by now.
++    const float firstStep = kStickCentreY - mInjected[1].getY(0);
++    EXPECT_GT(firstStep, 0.f);
++    EXPECT_LT(firstStep, kStickReach * 0.15f);
+ }
+ 
+ TEST_F(GameKeyMapperTest, TheSticksTouchIsTheSameDistanceEveryWay) {
+@@ -2311,22 +2404,75 @@ TEST_F(GameKeyMapperTest, TheSticksTouchIsTheSameDistanceEveryWay) {
+     for (int32_t key : keys) {
+         mInjected.clear();
+         ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_DOWN)));
+-        ASSERT_EQ(1u, mInjected.size());
+-        const float dx = mInjected[0].getX(0) - kStickCentreX;
+-        const float dy = mInjected[0].getY(0) - kStickCentreY;
+-        EXPECT_FLOAT_EQ(kStickRadius, std::hypot(dx, dy));
++        waitForQuiet();
++        ASSERT_FALSE(mInjected.empty());
++        const MotionEvent& last = mInjected.back();
++        const float dx = last.getX(0) - kStickCentreX;
++        const float dy = last.getY(0) - kStickCentreY;
++        EXPECT_NEAR(kStickReach, std::hypot(dx, dy), kStickTolerance);
+         ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_UP)));
++        waitForQuiet();
+     }
+ }
+ 
++TEST_F(GameKeyMapperTest, TheDiagonalIsAsStrongAsAStraightPush) {
++    // The touch area of a stick used to be a cross, and the diagonal was the corner of that
++    // cross -- a third nearer the centre than a straight push reaches. So the character
++    // walked diagonally slower than it walked straight ahead, which is the one thing a
++    // stick must not do. Panda puts the diagonal on the circle with the rest.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_FALSE(mInjected.empty());
++
++    const MotionEvent& last = mInjected.back();
++    const float dx = last.getX(0) - kStickCentreX;
++    const float dy = last.getY(0) - kStickCentreY;
++    // Off both axes: the diagonal is a direction of its own.
++    EXPECT_GT(dx, 0.f);
++    EXPECT_LT(dy, 0.f);
++    // And as far out as a straight push: the same distance, so the same speed.
++    EXPECT_NEAR(kStickReach, std::hypot(dx, dy), kStickTolerance);
++}
++
++TEST_F(GameKeyMapperTest, ANewerDirectionTakesTheTouchOver) {
++    // The player rolls from one direction to the next while the touch is still travelling,
++    // and the older slide must not go on fighting the newer one: the touch would end on the
++    // arm the player has already left.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    // Let the slide get under way, and then change the direction while it is still moving.
++    std::this_thread::sleep_for(std::chrono::milliseconds(20));
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_FALSE(mInjected.empty());
++
++    // The touch ends on the diagonal, and not on the up arm it was travelling to.
++    const MotionEvent& last = mInjected.back();
++    EXPECT_GT(last.getX(0), kStickCentreX);
++    EXPECT_NEAR(kStickCentreY - kStickReach / std::sqrt(2.f), last.getY(0), kStickTolerance);
++}
++
+ TEST_F(GameKeyMapperTest, TheStickLetsGoWhenTheKeyIsReleased) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
+     mMapper.setActivePackage(kGame);
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
+-    ASSERT_EQ(2u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++    waitForQuiet();
++    ASSERT_FALSE(mInjected.empty());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected.back().getActionMasked());
++    // And nothing comes back afterwards: a step of the slide that arrives after the touch
++    // is up would put a finger down on a stick nobody is holding.
++    const size_t after = mInjected.size();
++    std::this_thread::sleep_for(std::chrono::milliseconds(100));
++    EXPECT_EQ(after, mInjected.size());
+ }
+ 
+ TEST_F(GameKeyMapperTest, TheStickDoesNotRunOnAfterTheKeyIsReleased) {
+@@ -2338,6 +2484,7 @@ TEST_F(GameKeyMapperTest, TheStickDoesNotRunOnAfterTheKeyIsReleased) {
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    waitForQuiet();
+ 
+     // The control is idle: the stick owns no finger.
+     const Blob blob = readBlob(mMapper.stateBlob());
+@@ -2352,19 +2499,21 @@ TEST_F(GameKeyMapperTest, TheStickCombinesTwoDirections) {
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_GT(mInjected.size(), 1u);
+     // The second direction moves the touch that is already down.
+-    ASSERT_EQ(2u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    // The touch is on the corner of the cross: inside the stick, and off both axes.
+-    EXPECT_GT(mInjected[1].getX(0), kStickCentreX);
+-    EXPECT_LT(mInjected[1].getY(0), kStickCentreY);
+-    EXPECT_GT(mInjected[1].getX(0) - kStickCentreX, 0.f);
+-    EXPECT_GT(kStickCentreY - mInjected[1].getY(0), 0.f);
++    const MotionEvent& last = mInjected.back();
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, last.getActionMasked());
++    // The touch is on the diagonal: inside the stick, and off both axes.
++    EXPECT_GT(last.getX(0), kStickCentreX);
++    EXPECT_LT(last.getY(0), kStickCentreY);
++    EXPECT_GT(last.getX(0) - kStickCentreX, 0.f);
++    EXPECT_GT(kStickCentreY - last.getY(0), 0.f);
+ }
+ 
+ TEST_F(GameKeyMapperTest, TheStickTouchesNeitherItsDeadZoneNorWhatIsAroundIt) {
+-    // The touch area of a stick is a cross: four arms along the axes and a dead zone in
+-    // the middle. The touch is never in the dead zone, and never outside the stick.
++    // The touch rests on the circle around the stick's centre: outside the dead zone in the
++    // middle, and inside the disc the player can see.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
+     mMapper.setActivePackage(kGame);
+ 
+@@ -2372,17 +2521,22 @@ TEST_F(GameKeyMapperTest, TheStickTouchesNeitherItsDeadZoneNorWhatIsAroundIt) {
+     for (int32_t key : keys) {
+         mInjected.clear();
+         ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_DOWN)));
+-        ASSERT_EQ(1u, mInjected.size());
+-        const float dx = mInjected[0].getX(0) - kStickCentreX;
+-        const float dy = mInjected[0].getY(0) - kStickCentreY;
++        waitForQuiet();
++        ASSERT_FALSE(mInjected.empty());
++        const MotionEvent& last = mInjected.back();
++        const float dx = last.getX(0) - kStickCentreX;
++        const float dy = last.getY(0) - kStickCentreY;
+         const float distance = std::hypot(dx, dy);
+         // Outside the dead zone: the middle of a stick is not a direction.
+         EXPECT_GE(distance, kStickRadius * 0.25f);
+         // Inside the stick: the touch does not reach past the control the player can see.
+-        EXPECT_LE(distance, kStickRadius);
++        // The reach is the touch's own distance, so it is the reach and not the radius that
++        // is the bound -- with the tolerance, because of the fraction round trip.
++        EXPECT_LE(distance, kStickReach + kStickTolerance);
+         // On an axis: the touch is on an arm and not between two of them.
+         EXPECT_TRUE(std::fabs(dx) < 0.001f || std::fabs(dy) < 0.001f);
+         ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_UP)));
++        waitForQuiet();
+     }
+ }
+ 
+@@ -2394,9 +2548,11 @@ TEST_F(GameKeyMapperTest, AStickWithOneDirectionStillPushes) {
+     mMapper.setActivePackage(kGame);
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(1u, mInjected.size());
+-    EXPECT_FLOAT_EQ(kStickCentreX, mInjected[0].getX(0));
+-    EXPECT_FLOAT_EQ(kStickCentreY - kStickRadius, mInjected[0].getY(0));
++    waitForQuiet();
++    ASSERT_FALSE(mInjected.empty());
++    const MotionEvent& last = mInjected.back();
++    EXPECT_FLOAT_EQ(kStickCentreX, last.getX(0));
++    EXPECT_NEAR(kStickCentreY - kStickReach, last.getY(0), kStickTolerance);
+ }
+ 
+ TEST_F(GameKeyMapperTest, TwoOppositeDirectionsCancel) {
+@@ -2405,7 +2561,82 @@ TEST_F(GameKeyMapperTest, TwoOppositeDirectionsCancel) {
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_S, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_FALSE(mInjected.empty());
+     // Up and down cancel: the stick has no direction, so it lets go.
+-    ASSERT_EQ(2u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected.back().getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, AStickWhoseKeysDisagreeIsStillOneStick) {
++    // The four keys of a stick are one control: one place and one throw.
++    //
++    // The throw used to be read off whichever key was pressed, and the place was the middle
++    // of the four keys. Both were a way of asking four records one question and getting four
++    // answers, so a layout whose keys disagreed produced a touch that reached a different
++    // distance for each direction -- and a touch that lands outside the game's own widget
++    // is a direction the game never sees.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kDisagreeingStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    const int32_t keys[] = {AKEYCODE_W, AKEYCODE_S, AKEYCODE_A, AKEYCODE_D};
++    for (int32_t key : keys) {
++        mInjected.clear();
++        ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_DOWN)));
++        waitForQuiet();
++        ASSERT_FALSE(mInjected.empty());
++        const MotionEvent& last = mInjected.back();
++        const float dx = last.getX(0) - kStickCentreX;
++        const float dy = last.getY(0) - kStickCentreY;
++        // The same distance from the same centre, whichever key was pressed: the odd one
++        // out is at the same place as the other three.
++        EXPECT_NEAR(kStickReach, std::hypot(dx, dy), kStickTolerance);
++        ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_UP)));
++        waitForQuiet();
++    }
++}
++
++TEST_F(GameKeyMapperTest, TheSticksTouchStaysInsideTheScreen) {
++    // The touch is kept inside the screen, with a margin.
++    //
++    // The engine clamps the fraction of a position to 0..1 when it injects, and that puts a
++    // touch exactly on the edge -- and the edge is the one place a game's widget is not. A
++    // stick that sits at the edge of the screen is a stick whose touch has to be brought
++    // back inside it.
++    const char* kEdgeStickSpec =
++            "AOPCKEYMAP4 1\n"
++            "32 4 0.98 0.75 0.1 1 0 1 60 0 1 0 0 0 1\n";
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kEdgeStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_FALSE(mInjected.empty());
++    // Inside the screen and not on its edge.
++    EXPECT_LT(mInjected.back().getX(0), 1920.f);
++    EXPECT_GT(mInjected.back().getX(0), 1900.f);
++}
++
++TEST_F(GameKeyMapperTest, TheSticksLiftIsTheSameGestureAsItsPress) {
++    // A stick that lets go of the screen with a finger the game does not know about is a
++    // stick the game believes is still held -- and a character that keeps running with
++    // nothing held down.
++    //
++    // The lift has to belong to the same gesture as the press: the same down time, and it
++    // happens where the touch was when it was let go of.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    waitForQuiet();
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_UP)));
++    waitForQuiet();
++    ASSERT_GT(mInjected.size(), 2u);
++    const MotionEvent& down = mInjected.front();
++    const MotionEvent& up = mInjected.back();
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, up.getActionMasked());
++    EXPECT_EQ(down.getDownTime(), up.getDownTime());
++    // The touch is lifted where it was: on the arm it was pushed to.
++    const MotionEvent& last = mInjected[mInjected.size() - 2];
++    EXPECT_FLOAT_EQ(last.getX(0), up.getX(0));
++    EXPECT_FLOAT_EQ(last.getY(0), up.getY(0));
+ }

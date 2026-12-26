@@ -1,0 +1,372 @@
+From 7494955fee6de92526adad114d73c29e94120b0f Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 10:35:46 +0530
+Subject: [PATCH] launcher3: the home screen waits for the device, and the shell puts an app on it
+
+The home screen is held back until the device has been entered, because the
+lock screen has to come first and the launcher draws its window about five
+seconds into the boot. And the shell can put an app on the desktop on
+request.
+
+--- launcher3: hold the home screen back until the device is entered
+
+Change-Id: I5a4551d245c82841bcfd263415a2be695944e514
+
+--- launcher3: let the shell put an app on the desktop
+
+The AOPC desktop shell (SystemUI, where AOPCUI lives) owns the taskbar and
+the app drawer, but the desktop itself is this launcher's workspace: the
+wallpaper the user sees behind the shell, with the app icons on it. The
+shell cannot write into the workspace -- it is the launcher's own model --
+and the framework's own "pin to home screen" is ShortcutManager
+.requestPinShortcut, whose caller has to be the app that OWNS the shortcut.
+SystemUI is not the app being pinned, and the legacy
+LauncherApps.requestPinShortcut is gone from this tree. So the shell asks,
+and the launcher does the work.
+
+The request is a broadcast on com.aopc.systemui.action.ADD_TO_DESKTOP. The
+receiver is registered for INTERNAL_SYSTEM_WINDOW, so only an app that holds
+that permission can send it: SystemUI holds it, an ordinary app cannot. The
+action alone would not be a guard.
+
+The item is added through LauncherAccessibilityDelegate.addToWorkspace --
+the launcher's own "add to home screen" path, the one the all-apps popup
+uses -- so the item is written and bound by the code that already puts an
+icon on the home screen. That path finds the free cell itself, so the icon
+lands on the first free cell of the current page. The shell therefore sends
+no drop point at all: a parameter nobody reads is a lie about what the
+protocol does.
+
+The request is refused while the workspace is still loading. The path reads
+the pages, and a request that arrives during the first bind would take the
+launcher down with it; the shell is told, and the user can ask again.
+
+AOSP's behaviour is unchanged when nothing asks: the receiver only runs for
+a broadcast with this action, and the shell sends one only when the user
+asks for an app to be put on the desktop.
+
+Change-Id: I5fdddcab2286893b1edba53d04bb4e007bf42352
+---
+ src/com/android/launcher3/AopcDesktopPin.java | 114 +++++++++++++++++++++
+ src/com/android/launcher3/Launcher.java       | 141 ++++++++++++++++++++++++++
+ 2 files changed, 255 insertions(+)
+diff --git a/src/com/android/launcher3/AopcDesktopPin.java b/src/com/android/launcher3/AopcDesktopPin.java
+new file mode 100644
+index 00000000000..9dcb8cd2883
+--- /dev/null
++++ b/src/com/android/launcher3/AopcDesktopPin.java
+@@ -0,0 +1,114 @@
++package com.android.launcher3;
++
++import android.content.Context;
++import android.content.pm.LauncherActivityInfo;
++import android.content.pm.LauncherApps;
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.drawable.Drawable;
++import android.os.Process;
++import android.util.Log;
++
++import com.android.launcher3.accessibility.LauncherAccessibilityDelegate;
++import com.android.launcher3.icons.BitmapInfo;
++import com.android.launcher3.model.data.AppInfo;
++
++import java.util.List;
++
++/**
++ * aopc_x86: put an app on the desktop at the shell's request.
++ *
++ * <p>The desktop IS the launcher's workspace: the wallpaper the user sees behind the
++ * AOPC shell, with the app icons on it. The shell (SystemUI, where AOPCUI lives) cannot
++ * write into the workspace -- it is the launcher's own model -- and the framework's own
++ * "pin to home screen" is ShortcutManager.requestPinShortcut, whose caller has to be the
++ * app that OWNS the shortcut. SystemUI is not the app being pinned, and the legacy
++ * LauncherApps.requestPinShortcut is gone from this tree, so the shell asks over a
++ * broadcast and the work happens here.
++ *
++ * <p>The launcher is the only party that may write into its own workspace, and the
++ * launcher already has a tested path for exactly this: the "add to home screen" action
++ * in the all-apps popup, which ends in LauncherAccessibilityDelegate.addToWorkspace.
++ * That is what this uses, so the item is written and bound by the same code that puts
++ * an icon on the home screen when the user asks for it there.
++ */
++public final class AopcDesktopPin {
++
++    private static final String TAG = "AopcDesktopPin";
++
++    /** The action the shell sends. */
++    public static final String ACTION = "com.aopc.systemui.action.ADD_TO_DESKTOP";
++
++    /** The package to put on the desktop. */
++    public static final String EXTRA_PACKAGE = "package";
++
++    private AopcDesktopPin() {
++    }
++
++    /**
++     * Puts the app on the desktop.
++     *
++     * @return true when the request was accepted and handed to the launcher. The item
++     *   is bound asynchronously, so this is not a promise that the icon landed; the
++     *   launcher's own log says whether it did.
++     */
++    public static boolean addToWorkspace(Launcher launcher, String packageName) {
++        if (launcher == null || packageName == null) {
++            return false;
++        }
++        // The workspace has to be bound before an item can be put on it: the path
++        // below reads the pages, and a request that arrives during the first bind
++        // would take the launcher down with it. The shell is told, and the user
++        // can ask again.
++        if (launcher.isWorkspaceLoading()) {
++            Log.w(TAG, "the workspace is still loading; the desktop pin was refused");
++            return false;
++        }
++        LauncherApps launcherApps =
++                (LauncherApps) launcher.getSystemService(Context.LAUNCHER_APPS_SERVICE);
++        if (launcherApps == null) {
++            Log.w(TAG, "no LauncherApps service");
++            return false;
++        }
++        List<LauncherActivityInfo> activities =
++                launcherApps.getActivityList(packageName, Process.myUserHandle());
++        if (activities.isEmpty()) {
++            Log.w(TAG, "no launchable activity for " + packageName);
++            return false;
++        }
++        LauncherActivityInfo lai = activities.get(0);
++        AppInfo info = new AppInfo(launcher, lai, Process.myUserHandle());
++        info.title = lai.getLabel();
++        // The item lands on the desktop, not in the all-apps list the model puts apps in.
++        info.container = LauncherSettings.Favorites.CONTAINER_DESKTOP;
++        info.bitmap = BitmapInfo.fromBitmap(
++                toBitmap(lai.getIcon((int) launcher.getResources().getDisplayMetrics().density)));
++
++        LauncherAccessibilityDelegate delegate =
++                (LauncherAccessibilityDelegate) launcher.getAccessibilityDelegate();
++        if (delegate == null) {
++            Log.w(TAG, "no accessibility delegate to add the item with");
++            return false;
++        }
++        delegate.addToWorkspace(info, /* accessibility= */ false,
++                success -> Log.i(TAG, "the desktop pin of " + packageName + " "
++                        + (success ? "landed" : "did not land")));
++        return true;
++    }
++
++    /**
++     * The icon as the bitmap the workspace item carries.
++     *
++     * The model fills that field from the icon cache when it loads the app list; this
++     * path builds the item by hand, so the icon is drawn here.
++     */
++    private static Bitmap toBitmap(Drawable drawable) {
++        int width = Math.max(drawable.getIntrinsicWidth(), 1);
++        int height = Math.max(drawable.getIntrinsicHeight(), 1);
++        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(bitmap);
++        drawable.setBounds(0, 0, width, height);
++        drawable.draw(canvas);
++        return bitmap;
++    }
++}
+diff --git a/src/com/android/launcher3/Launcher.java b/src/com/android/launcher3/Launcher.java
+index 6c3c6a73722..a557f4ee082 100644
+--- a/src/com/android/launcher3/Launcher.java
++++ b/src/com/android/launcher3/Launcher.java
+@@ -107,9 +107,11 @@ import android.annotation.TargetApi;
+ import android.appwidget.AppWidgetHostView;
+ import android.appwidget.AppWidgetManager;
+ import android.content.ActivityNotFoundException;
++import android.content.BroadcastReceiver;
+ import android.content.ComponentCallbacks2;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.IntentFilter;
+ import android.content.IntentSender;
+ import android.content.SharedPreferences;
+ import android.content.res.Configuration;
+@@ -120,6 +122,7 @@ import android.graphics.drawable.Drawable;
+ import android.os.Build;
+ import android.os.Bundle;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.os.Trace;
+ import android.os.UserHandle;
+ import android.text.TextUtils;
+@@ -296,6 +299,60 @@ public class Launcher extends StatefulActivity<LauncherState>
+ 
+     private StateManager<LauncherState, Launcher> mStateManager;
+ 
++    /**
++     * aopc_x86: the shell asks the launcher to put an app on the desktop.
++     *
++     * <p>The desktop is the launcher's own workspace, so the shell cannot write into it
++     * and asks instead. The receiver is registered for INTERNAL_SYSTEM_WINDOW, so only an
++     * app that holds that permission can send the request -- SystemUI, where the AOPC
++     * shell lives, holds it, and a normal app cannot. The action alone is not a guard:
++     * any app can send an action.
++     *
++     * <p>Registered for as long as the launcher is alive, which is what the workspace
++     * needs: the item is written into the launcher's own model.
++     */
++    private final BroadcastReceiver mAopcDesktopPinReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            String packageName = intent.getStringExtra(AopcDesktopPin.EXTRA_PACKAGE);
++            boolean accepted = AopcDesktopPin.addToWorkspace(Launcher.this, packageName);
++            // The result says whether the request was accepted, not whether the icon
++            // landed: the item is bound asynchronously, and the launcher's own log
++            // says what happened to it.
++            setResultCode(accepted ? RESULT_OK : RESULT_CANCELED);
++        }
++    };
++
++    /**
++     * aopc_x86: the property that says the lock screen has been up at least once this boot.
++     *
++     * <p>The system server sets it when the keyguard comes up, and also when there is no
++     * keyguard to come up; see {@code KeyguardServiceDelegate.KEYGUARD_SHOWN_PROP}. A "sys."
++     * property does not survive a reboot, so it is absent at every boot: what it carries is
++     * boot-scoped by construction.
++     */
++    private static final String KEYGUARD_SHOWN_PROP = "sys.aopc.keyguard_shown";
++
++    /**
++     * Whether the home screen is being held back because the device has not been entered yet.
++     *
++     * @see #applyLockScreenGate()
++     */
++    private boolean mHomeHeldBack = false;
++
++    /**
++     * The user has been let in. This is the one signal that says the device has been entered,
++     * and it only arrives once the lock screen has been up and dismissed.
++     */
++    private final BroadcastReceiver mUserPresentReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
++                showHome();
++            }
++        }
++    };
++
+     private static final int ON_ACTIVITY_RESULT_ANIMATION_DELAY = 500;
+ 
+     // How long to wait before the new-shortcut animation automatically pans the workspace
+@@ -432,6 +489,12 @@ public class Launcher extends StatefulActivity<LauncherState>
+         idp.addOnChangeListener(this);
+         mSharedPrefs = LauncherPrefs.getPrefs(this);
+         mAccessibilityDelegate = createAccessibilityDelegate();
++        // aopc_x86: the shell's "put this app on the desktop" request. Exported, because
++        // the shell is another app, and guarded by the permission: only an app that holds
++        // INTERNAL_SYSTEM_WINDOW can send it.
++        registerReceiver(mAopcDesktopPinReceiver, new IntentFilter(AopcDesktopPin.ACTION),
++                android.Manifest.permission.INTERNAL_SYSTEM_WINDOW, null,
++                Context.RECEIVER_EXPORTED);
+ 
+         initDragController();
+         mAllAppsController = new AllAppsTransitionController(this);
+@@ -493,6 +556,10 @@ public class Launcher extends StatefulActivity<LauncherState>
+         setContentView(getRootView());
+         getRootView().dispatchInsets();
+ 
++        // aopc_x86: the home screen is the desktop, and the lock screen has to come
++        // before it. See applyLockScreenGate().
++        applyLockScreenGate();
++
+         final SettingsCache settingsCache = SettingsCache.INSTANCE.get(this);
+         mNaturalScrollingChangedSafeCloseable = settingsCache.getListenableRef(
+                 TOUCHPAD_NATURAL_SCROLLING).forEach(
+@@ -1152,9 +1219,74 @@ public class Launcher extends StatefulActivity<LauncherState>
+         super.onResume();
+         mLauncherUiState.setIsResumedActivity(true);
+         DragView.removeAllViews(this);
++        // aopc_x86: the lock screen may have come up and been dismissed while this
++        // launcher was in the background.
++        applyLockScreenGate();
+         TraceHelper.INSTANCE.endSection();
+     }
+ 
++    /**
++     * aopc_x86: hold the home screen back until the device has been entered.
++     *
++     * <p>On a phone the launcher is running behind the lock screen from the first moment, so
++     * the user meets the lock screen first and the home screen only after unlocking it. On
++     * this device the two arrive in the wrong order. The lock screen is late -- it cannot be
++     * shown before SystemUI's keyguard services run, and SystemUI's cold start is over ten
++     * seconds -- while the launcher draws its window about five seconds into the boot. The
++     * user saw the desktop first and the lock screen after it, which is the opposite of a
++     * phone, and the boot message that covers the wait ("Tablet is starting...") was drawn
++     * over the desktop rather than over the lock screen.
++     *
++     * <p>So the home screen is not drawn until the lock screen has been up at least once. The
++     * window itself stays: it is transparent over the wallpaper, and the launcher keeps
++     * running, so unlocking the device reveals a home screen that is already there instead of
++     * one that has to be built first. While the lock screen is up the launcher is below it
++     * anyway, and the window manager hides it.
++     *
++     * <p>"The keyguard is showing" cannot answer the question on its own, because it is false
++     * both before the keyguard has ever been shown and after the user has dismissed it. The
++     * property is the difference, and the system server sets it when the keyguard comes up.
++     */
++    private void applyLockScreenGate() {
++        if (isKeyguardShown()) {
++            // The lock screen has been up already, so the device has been entered and the
++            // home screen may be shown. If the lock screen is still up, it is drawn over
++            // this window and nothing of it is visible.
++            showHome();
++            return;
++        }
++        if (mHomeHeldBack) {
++            return;
++        }
++        // The lock screen has not been up yet. Hold the home screen back and wait for the
++        // user to be let in.
++        mHomeHeldBack = true;
++        getRootView().setVisibility(View.INVISIBLE);
++        // ACTION_USER_PRESENT is a protected broadcast: only the system can send it, and a
++        // receiver for it has to be exported to get it at all.
++        registerReceiver(mUserPresentReceiver, new IntentFilter(Intent.ACTION_USER_PRESENT),
++                Context.RECEIVER_EXPORTED);
++    }
++
++    /** Whether the lock screen has been up at least once this boot. */
++    private static boolean isKeyguardShown() {
++        return "1".equals(SystemProperties.get(KEYGUARD_SHOWN_PROP));
++    }
++
++    /** Show the home screen: the device has been entered. */
++    private void showHome() {
++        if (!mHomeHeldBack) {
++            return;
++        }
++        mHomeHeldBack = false;
++        getRootView().setVisibility(View.VISIBLE);
++        try {
++            unregisterReceiver(mUserPresentReceiver);
++        } catch (IllegalArgumentException e) {
++            // It was never registered: there is nothing to undo.
++        }
++    }
++
+     @Override
+     protected void onPause() {
+         // Ensure that items added to Launcher are queued until Launcher returns
+@@ -1659,6 +1791,15 @@ public class Launcher extends StatefulActivity<LauncherState>
+         LauncherAppState.getIDP(this).removeOnChangeListener(this);
+         mOverlayManager.onActivityDestroyed();
+         PillColorProvider.getInstance(mWorkspace.getContext()).unregisterObserver();
++        // aopc_x86: the receiver that lets the home screen in is registered with this
++        // activity, so it goes away with it.
++        if (mHomeHeldBack) {
++            try {
++                unregisterReceiver(mUserPresentReceiver);
++            } catch (IllegalArgumentException e) {
++                // It was never registered: there is nothing to undo.
++            }
++        }
+     }
+ 
+     public LauncherAccessibilityDelegate getAccessibilityDelegate() {

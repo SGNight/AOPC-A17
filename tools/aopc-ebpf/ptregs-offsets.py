@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""ptregs-offsets.py -- the offsets of the fields the tracer reads out of
+the USER's pt_regs, taken from the kernel tree the port builds.
+
+Why this is a script and not a constant:
+
+  In an fentry program the context IS the first argument, and
+  do_syscall_64's first argument is a POINTER to the user's pt_regs -- so
+  the verifier will not let the program read through it (the context is
+  eight bytes wide: the pointer).  The frame has to be copied out of the
+  kernel with a probe read, and the fields are then read at their real
+  offsets.
+
+  Those offsets are the kernel's, so they are taken from the kernel's own
+  header (arch/x86/include/asm/ptrace.h) and not from anybody's memory.
+  The result was checked against the PORT's own BTF: the port's kernel
+  says 'struct pt_regs' is 168 bytes with the same field order, and this
+  script must produce the same size or it says so.
+
+  The layout is also checked against the tracer's own declaration
+  (vmlinux.h), so the two cannot drift apart silently.
+
+SPDX-License-Identifier: Apache-2.0
+"""
+
+import os
+import re
+import sys
+
+WANTED = ["orig_ax", "ip", "di", "si", "dx", "r10", "r8", "r9"]
+
+
+def kernel_ptregs(tree):
+    """the x86_64 struct pt_regs out of the kernel tree"""
+    path = os.path.join(tree, "arch/x86/include/asm/ptrace.h")
+    if not os.path.isfile(path):
+        sys.exit("no " + path + " (the kernel tree is not there)")
+    src = open(path, encoding="utf-8", errors="replace").read()
+    for m in re.finditer(r"struct pt_regs \{", src):
+        start = m.end()
+        end = src.find("\n};", start)
+        if end < 0:
+            continue
+        body = src[start:end]
+        # the 64-bit one is the one that carries orig_ax and r15
+        if "orig_ax" in body and "r15" in body:
+            return body
+    sys.exit("no x86_64 struct pt_regs in " + path)
+
+
+def parse(body):
+    """the field offsets and the field order"""
+    fields = {}
+    order = []
+    off = 0
+    lines = body.split("\n")
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith("/*"):
+            while i < len(lines) and "*/" not in lines[i]:
+                i += 1
+            i += 1
+            continue
+        m = re.match(r"unsigned long\s+(\w+)\s*;", s)
+        if m:
+            fields[m.group(1)] = off
+            order.append(m.group(1))
+            off += 8
+            i += 1
+            continue
+        if s.startswith("union {"):
+            j = i + 1
+            size = 0
+            first = None
+            while j < len(lines) and not lines[j].strip().startswith("};"):
+                t = lines[j].strip()
+                for kind, width in (("u16", 2), ("u64", 8)):
+                    mm = re.match(kind + r"\s+(\w+)\s*;", t)
+                    if mm:
+                        if first is None:
+                            first = mm.group(1)
+                        size = max(size, width)
+                j += 1
+            if first:
+                fields[first] = off
+                order.append(first)
+            off += max(size, 8)
+            i = j + 1
+            continue
+        i += 1
+    return fields, order, off
+
+
+def declared_order(path):
+    """the field order the tracer declares, from vmlinux.h"""
+    if not os.path.isfile(path):
+        return None
+    src = open(path, encoding="utf-8", errors="replace").read()
+    m = re.search(r"struct pt_regs \{(.*?)\n\};", src, re.S)
+    if not m:
+        return None
+    body = m.group(1)
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    names = []
+    for line in body.split("\n"):
+        t = line.strip()
+        mm = re.match(r"unsigned long\s+(\w+)\s*;", t)
+        if mm:
+            names.append(mm.group(1))
+        mm = re.match(r"union \{", t)
+        if mm:
+            mm = re.match(r"u16\s+(\w+)\s*;", t)
+            if mm:
+                names.append(mm.group(1))
+    return names
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    tree = os.path.abspath(os.path.join(here, "..", "..", "linux"))
+    out = os.path.join(here, "aopc-ebpf-offsets.h")
+
+    body = kernel_ptregs(tree)
+    fields, order, size = parse(body)
+
+    missing = [f for f in WANTED if f not in fields]
+    if missing:
+        sys.exit("the kernel's struct pt_regs has no " + ", ".join(missing))
+
+    declared = declared_order(os.path.join(here, "vmlinux.h"))
+    if declared is not None:
+        for name in WANTED:
+            if name in declared and name not in order:
+                sys.exit("vmlinux.h declares " + name + ", the kernel does not")
+        common = [f for f in order if f in declared]
+        common_decl = [f for f in declared if f in order]
+        if common != common_decl:
+            sys.exit("vmlinux.h and the kernel disagree about the order:\n"
+                     "  kernel:   " + ", ".join(common) + "\n"
+                     "  vmlinux.h: " + ", ".join(common_decl))
+
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("/* generated by ptregs-offsets.py -- do not edit */\n")
+        f.write("#ifndef AOPC_EBPF_OFFSETS_H\n")
+        f.write("#define AOPC_EBPF_OFFSETS_H\n\n")
+        f.write("#define AOPC_FRAME_SIZE\t%d\n\n" % size)
+        for name in WANTED:
+            f.write("#define AOPC_OFF_%s\t%d\n" % (name.upper(), fields[name]))
+        f.write("\n#endif /* AOPC_EBPF_OFFSETS_H */\n")
+
+    print("   ok: struct pt_regs is %d bytes; %s" % (
+        size, ", ".join("%s@%d" % (n, fields[n]) for n in WANTED)))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1251 @@
+From 5f201be4f6387bfb02123240b33bb29effcb1144 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Fri, 30 Oct 2026 22:35:46 +0530
+Subject: [PATCH] aopc_x86: the stock top bar and the stock shade come back on a switch
+
+The stock top bar and the stock shade are not gone: they come back on a
+switch, and the shade is a panel of the screen rather than a pull-down.
+The heads-up appearance controller is optional on this port, because the
+port has its own Action Center and two notification paths would be two
+answers to one question.
+
+--- aopc_x86: the stock top bar comes back on a switch
+
+The port suppresses the stock TYPE_STATUS_BAR window and routes every
+shade-expand to AOPCUI's Action Center. That is right for a desktop, but
+the suppressed window is also what delivers the pull-down gesture from the
+top edge, so a touch user who prefers the stock notifications had no way
+to get them.
+
+The user can now ask for the stock bar back from the drawer's settings
+panel. The choice is persisted in Settings.Global and read by the policy
+in AOPCUIShared, which replaces the build-time property:
+
+  - StatusBarWindowControllerImpl.attach() creates the window when the
+    policy is on, and returns early when it is off. The height follows
+    the switch: the port's collapsed height when off, the stock
+    status_bar_height (24dp) when on, so the window is the height the
+    stock bar is drawn at.
+  - The window controller can now be attached and detached repeatedly, so
+    attach() guards against a double attach and stop() removes the
+    content-insets callback and clears mIsAttached.
+  - Both expand gates read the policy live instead of capturing it in a
+    field, so the answer can change while the system runs.
+
+The gesture path never reads Settings -- it reads the published flag --
+so a pull-down stays off the binder.
+
+The height of the window was not the whole of it, and that is what this
+commit fixes. The device zeroes the framework's status bar height (see
+aopc_statusbar_overlay), so that the bar is invisible while it is off,
+and the view inside the window is laid out with that height: a
+zero-height strip. With the switch on, the window came back at the
+stock height but the view inside it was still zero tall, so the bar was
+a blank strip -- no clock, no battery -- and, because the content is
+what the window's touchable region is made of, there was no touch
+target at the top edge either, which is why the stock shade would not
+open when the pull-down was tried.
+
+PhoneStatusBarView now takes its height from the policy as well: the
+stock status_bar_height when the switch is on, the port's collapsed
+height when it is off. The switch is a runtime switch, and the height is
+read when the view is inflated, so the view listens for the policy and
+lays itself out again when the answer changes. It is registered on
+attach rather than on inflate, because the switch takes the window away
+and brings it back and the view is inflated only once.
+
+Measured on the device at 160dpi: the window is 24px tall (fillx24) and
+the content inside it was 0px, so the bar drew nothing. The status bar
+content and the window are the same height now.
+
+Change-Id: I91809994054e2dffb6465344147d16d50bcfbcf8
+
+--- aopc_x86: the stock shade is a panel of the screen
+
+The stock shade became a desktop panel in three steps: the window itself, the band it keeps under the status bar, and its header and touch modality. They are one panel, so they are one patch here.
+
+The stock notification shade is a phone-shaped, full-screen surface. Expanding
+it from the top edge of the desktop took over the whole 1920x1080 screen: the
+quick settings grid on the left, the notifications on the right, and a large
+empty band across the middle, with nothing of the desktop behind it visible.
+It read as a phone UI takeover rather than as a panel.
+
+The shade window is now a fraction of the display in each axis -- half of it,
+which is 960x540 on this desktop -- anchored to the top-right corner of the
+screen, under the status-bar icons that open it. The fraction is a resource
+(config_shadePanelFraction) applied to the display metrics and not a pixel
+size, so the panel grows with the screen it is on: a 4K desktop gets a panel
+twice as big in every direction.
+
+The keyguard is drawn in this same window, which is why the earlier attempt at
+half a shade window was reverted (3dda96b65099): the lock screen was confined
+to the top-right quadrant and read as a broken clock widget floating over the
+desktop. The window is the whole display while the lock screen is on it and a
+panel otherwise, so the lock screen still fills the screen and the desktop
+still gets a panel for its notifications.
+
+The size follows the one signal that means "the lock screen is on this window"
+on this port: the scene container owns the lock screen here and reports it
+through the shade's keyguardShowing state, which stays true for the whole of
+the unlock transition (Lockscreen to Gone). The phone-path flags do not: the
+keyguard mediator and StatusBarKeyguardViewManager belong to the phone
+keyguard, which the scene container does not drive, so keyguardFadingAway and
+keyguardGoingAway can stay set long after the lock screen is gone -- and with
+them the window would never become a panel at all. Dozing is the power state,
+which the scene container does not own either, so it is kept.
+
+The size is applied where the window's layout params are built
+(ShadeWindowLayoutParams), which is the single place the shade window is
+created, so it covers both the initial add and any later window move.
+
+Two things about the shade panel on a desktop.
+
+It was cropped at the top. The QS header is the clock and the date, and it sits at
+the very top of the shade window; the date is centred in the header, so the top of
+it is above the header's box, above the top of the window's content. The stock
+shade is a full-screen window, so that band is inside the window and the date is
+drawn -- it lands on the top edge of the screen and is not clipped. A panel
+window that starts at the status bar's bottom edge has no such band: the header
+is above the window, the window clips the date, and what is left of it is a
+sliced-off sliver.
+
+Measured 2026-10-30 on the ThinkPad (1920x1080, mdpi): the window was (0,24)
+960x540 and the date rendered in rows 24..28 only, with rows 0..23 showing the
+wallpaper. Ten of its fourteen pixel rows were cut off by the window's top edge.
+
+So the window keeps the band. It starts at the top of the display and is one
+status bar taller, which leaves the panel itself exactly where it was -- the
+header still occupies the top 24 px and the QS content still runs from 24 to the
+panel's bottom edge -- while the date now has room inside the window to be drawn.
+The inset is the source, not the resource: the resource is a fallback for a
+display with no status bar, and this port overrides it to zero while the status
+bar is very much there.
+
+And a click that missed it did nothing. The stock way out of the shade is a tap
+on the scrim, and a panel has no scrim: the window has FLAG_WATCH_OUTSIDE_TOUCH,
+so the tap arrives as ACTION_OUTSIDE, and the tap still reaches the app below.
+
+The stock rule for that event does not apply here. It hides the overlays of the
+dual shade, and only when AOSP's desktop status bar is on: this port has no
+desktop status bar, and the dual_shade flag is off, so the shade is a scene
+(Scenes.Shade) and there are no overlays to hide. Nothing collapsed the shade.
+
+Worse, the handler this port added for it was in the wrong place. ACTION_OUTSIDE
+does not enter the scene's touch dispatch at all: it is delivered to the window's
+root view and stops there, so SceneContainerViewModel.onEmptySpaceMotionEvent --
+which is only called when an event propagated through the whole hierarchy without
+being handled -- never saw it. Measured 2026-10-30: a tap on the desktop beside
+the open panel left the panel exactly where it was.
+
+And there is no listener to give it to. The platform has no outside-touch
+listener: there is no View.OnTouchOutsideListener and no
+Window.setOnTouchOutsideListener anywhere in this tree, and the usual
+substitute -- an OnTouchListener on the root view -- does not work either,
+because ViewGroup.dispatchTouchEvent never calls View.dispatchTouchEvent and so
+never consults the group's own listener. Only View does that.
+
+So the port takes the event where it actually arrives. SceneWindowRootView's
+dispatchTouchEvent sees every event -- it already forwards all of them to the
+scene's view model -- and it now hands an ACTION_OUTSIDE to a new
+onOutsideMotionEvent, which collapses the shade through the same
+ShadeInteractor the rest of the scene uses. The event is not consumed: the
+window is TRANSLUCENT and does not set FLAG_NOT_TOUCH_MODAL, so the touch itself
+still goes to the app under the panel. That is the whole point of the panel --
+the desktop stays usable underneath it.
+
+Both collapse calls check the scene that is on screen and do nothing when it is
+not the shade, so this is a no-op when the shade is closed or the lock screen is
+up. The handler is also left in onEmptySpaceMotionEvent, where it never fires
+on its own, because collapseEitherShade is a no-op when the shade is already
+collapsed.
+
+Two things about the stock notification shade panel on a desktop.
+
+It took the whole screen's touches. The panel is a window of a fraction of
+the display in the top-right corner, but the window was touch modal, and a
+touch modal window takes every touch on the display: a touch that misses the
+panel is delivered to the panel instead of to the app under it. So while the
+panel was open the desktop was dead -- nothing could be clicked and no swipe
+reached the app either.
+
+It also stopped the panel's own way out from working. The panel watches for
+outside touches (FLAG_WATCH_OUTSIDE_TOUCH) and the port collapses the shade
+when one arrives, but a touch modal window is never sent an ACTION_OUTSIDE:
+the touch outside its bounds arrives as an ordinary touch at coordinates
+outside the window, which the scene's swipe detector ignores. Measured
+2026-11-03 on the ThinkPad: a tap on the desktop beside the open panel left
+the panel exactly where it was.
+
+So the panel is not touch modal. The touch reaches the app under it -- the
+whole point of a panel, the desktop stays usable underneath -- and the panel
+still gets its ACTION_OUTSIDE, so the click-away works. While the lock screen
+is on the window it is the whole display, and the stock rule applies: touch
+modal, so the lock screen keeps the touches.
+
+And the panel's top was cropped. The QS header is the clock and the date,
+and it is measured against the status bar's height, not padded: the date is
+centred in a band of that height, and the band is the top of the panel. The
+port's own status bar height is zero -- the device overlay takes the
+framework's status_bar_height_default to 0dp, and SystemBarUtils reads that
+dimen -- so the header was measured to no height at all and the date was
+centred on the panel's top edge, half of it clipped by the window. Measured
+2026-11-03 on the ThinkPad (1920x1080, 160dpi): the date rendered in rows
+0..4 of the panel, five of its fourteen rows.
+
+With the stock top bar on, that bar is the stock bar and has the stock
+height, so the band is the stock height: the same height the stock bar's own
+window is given (see PhoneStatusBarView.updateStatusBarHeight), which is
+what status_bar_header_height_keyguard resolves to.
+
+The band is measured when the choice is read, so the height follows the
+choice: StockShadePolicy publishes it as a flow for the SystemUI side.
+
+Change-Id: Ic99ef4bc7758ed0cf9aae420217999581af08f04
+
+--- aopc_x86: the heads-up appearance controller is optional on this port
+
+The heads-up notification crash-looped SystemUI on this port. The crash was in
+NotificationStackScrollLayoutController's row binding:
+
+    NotificationStackScrollLayoutController$NotificationListContainerImpl
+        $$ExternalSyntheticLambda0.accept
+    -> ExpandableNotificationRow.setHeadsUpAnimatingAway
+    -> NotificationStackScrollLayout.generateHeadsUpAnimation
+
+and the field it dereferences, mHeadsUpAppearanceController, was null.
+
+It is null because nothing ever assigns it. The field is set only by
+setHeadsUpAppearanceController(), which is called from exactly one place: the
+HeadsUpAppearanceController constructor. That controller is @HomeStatusBarScope
+in HomeStatusBarComponent, and the component is created by
+StatusBarInitializerImpl.start() -- inside the callback that StatusBarRootFactory
+hands to the status bar's Compose content.
+
+A ComposeView only composes once it is attached to a window, and on this port
+the status bar window is never attached. The AOPC policy suppresses the stock
+TYPE_STATUS_BAR window, so StatusBarWindowControllerImpl's attach() returns
+before mWindowManager.addView(), the status bar's Compose root is never
+attached, the callback never runs, HomeStatusBarComponent is never created, and
+the controller that assigns the field is never built.
+
+The controller cannot be built independently either. Its constructor takes the
+@RootView PhoneStatusBarView, and that view only exists inside the window this
+port deliberately does not create -- see the patch that suppresses the stock
+status bar. Constructing it would mean undoing that decision.
+
+So the appearance update is skipped when the controller is absent. What is
+skipped is cosmetic: the heads-up notification's header and its roundness. The
+heads-up notification itself is unaffected, and this is the same state upstream
+reaches when the controller detaches -- HeadsUpAppearanceController.onViewDetached
+clears the tracker controller the same way.
+
+The two tests that already covered this path set a mock controller first, so
+they never reached the null field; the new one does not, and it is the test that
+would have caught this.
+
+The other two holders of the same field, in NotificationPanelViewController and
+in NotificationStackScrollLayout, are assigned but never dereferenced, so there
+is no second crash site.
+
+Change-Id: I14df0572afd84f95954d58ea0ec9af7a3aaa97ca
+---
+ ...otificationStackScrollLayoutControllerTest.java |  19 ++++
+ packages/SystemUI/res/values/shade_config.xml      |  18 ++++
+ .../android/systemui/dagger/SystemUIModule.java    |   7 ++
+ .../systemui/scene/ui/view/SceneWindowRootView.kt  |  10 ++
+ .../scene/ui/viewmodel/SceneContainerViewModel.kt  |  67 +++++++++++++
+ .../systemui/shade/BaseShadeControllerImpl.kt      |  16 ++--
+ .../NotificationShadeWindowControllerImpl.java     |  88 ++++++++++++++++-
+ .../systemui/shade/ShadeWindowLayoutParams.kt      |  94 +++++++++++++++++-
+ .../ShadeInteractorSceneContainerImpl.kt           |  17 ++--
+ .../shade/ui/viewmodel/ShadeHeaderViewModel.kt     |  26 ++++-
+ .../NotificationStackScrollLayoutController.java   |  30 +++++-
+ .../statusbar/phone/PhoneStatusBarView.java        |  28 +++++-
+ .../statusbar/window/AopcStockShadeBridge.kt       |  61 ++++++++++++
+ .../window/StatusBarWindowControllerImpl.java      | 106 +++++++++++++++++----
+ .../src/com/android/systemui/scene/SceneKosmos.kt  |   1 +
+ 15 files changed, 551 insertions(+), 37 deletions(-)
+diff --git a/packages/SystemUI/multivalentTests/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutControllerTest.java b/packages/SystemUI/multivalentTests/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutControllerTest.java
+index 870c7b5f8ee06..287e7090e7ff6 100644
+--- a/packages/SystemUI/multivalentTests/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutControllerTest.java
++++ b/packages/SystemUI/multivalentTests/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutControllerTest.java
+@@ -291,6 +291,25 @@ public class NotificationStackScrollLayoutControllerTest extends SysuiTestCase {
+         verify(mKosmos.getMockHeadsUpManager()).onAlertAnimatingAwayEnded(entry);
+         verify(mKosmos.getMockHeadsUpManager()).onAlertAnimatingAwayChanged(row);
+     }
++
++    @Test
++    public void changeHeadsUpAnimatingAwayToTrue_withoutAppearanceController_doesNotThrow()
++            throws Exception {
++        // aopc_x86: the other two tests set a mock appearance controller first, so they
++        // never reach the null field. On this port the controller is never constructed at
++        // all -- the stock status bar window is suppressed, so the status bar's Compose
++        // root is never attached, HomeStatusBarComponent is never created, and the
++        // constructor that assigns the field never runs. Binding a row and animating it
++        // away must not dereference it.
++        initController(/* viewIsAttached= */ true);
++        NotificationListContainer listContainer = mController.getNotificationListContainer();
++        ExpandableNotificationRow row = mKosmos.createRow();
++        listContainer.bindRow(row);
++
++        row.setHeadsUpAnimatingAway(true);
++
++        verify(mKosmos.getMockHeadsUpManager(), never()).onEntryAnimatingAwayEnded(any());
++    }
+     @Test
+     public void testOnDensityOrFontScaleChanged_reInflatesFooterViews() {
+         initController(/* viewIsAttached= */ true);
+diff --git a/packages/SystemUI/res/values/shade_config.xml b/packages/SystemUI/res/values/shade_config.xml
+index 77d9ffd8f7a65..4eec1e4e09567 100644
+--- a/packages/SystemUI/res/values/shade_config.xml
++++ b/packages/SystemUI/res/values/shade_config.xml
+@@ -44,6 +44,24 @@
+     -->
+     <bool name="config_qsInlinePowerMenu">false</bool>
+ 
++    <!--
++    The size of the shade window while the desktop is in use, as a fraction of the display in
++    each axis.
++
++    The stock shade is a phone-shaped, full-screen surface. Expanding it from the top edge of
++    a 1920x1080 desktop took over the whole screen and read as a phone UI takeover rather than
++    as a panel, so the shade is a panel instead, anchored to the top-right corner of the
++    screen, under the status-bar icons that open it.
++
++    This is a fraction of the display rather than a size in pixels or in dp, so the panel grows
++    with the screen it is on instead of being pinned to one resolution: a 4K desktop gets a
++    panel twice as big in every direction.
++
++    The keyguard is drawn in the same window, so the window goes back to the full display while
++    the lock screen is up. See NotificationShadeWindowControllerImpl.
++    -->
++    <item name="config_shadePanelFraction" format="float" type="dimen">0.5</item>
++
+     <!--
+     Sets the boundary for the swipe-down gesture from the top of the screen that opens the
+     Notifications and Quick Settings shades in Dual Shade mode.
+diff --git a/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java b/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
+index 692249cb2762b..f4e4a05401178 100644
+--- a/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
++++ b/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
+@@ -171,6 +171,7 @@ import com.android.systemui.statusbar.policy.dagger.StatusBarPolicyModule;
+ import com.android.systemui.statusbar.quickactions.dagger.StatusBarFeaturePodsModule;
+ import com.android.systemui.statusbar.systemstatusicons.SystemStatusIconsModule;
+ import com.android.systemui.statusbar.ui.binder.StatusBarViewBinderModule;
++import com.android.systemui.statusbar.window.AopcStockShadeBridge;
+ import com.android.systemui.statusbar.window.StatusBarWindowModule;
+ import com.android.systemui.telephony.data.repository.TelephonyRepositoryModule;
+ import com.android.systemui.temporarydisplay.dagger.TemporaryDisplayModule;
+@@ -359,6 +360,12 @@ public abstract class SystemUIModule {
+     @ClassKey(AopcQsBridge.class)
+     public abstract CoreStartable bindAopcQsBridge(AopcQsBridge impl);
+ 
++    /** Creates and removes the stock top bar window when the user switches it on. */
++    @Binds
++    @IntoMap
++    @ClassKey(AopcStockShadeBridge.class)
++    public abstract CoreStartable bindAopcStockShadeBridge(AopcStockShadeBridge impl);
++
+     @Binds
+     abstract BootCompleteCache bindBootCompleteCache(BootCompleteCacheImpl bootCompleteCache);
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt b/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
+index a978941a10eeb..7c45e7c750ac3 100644
+--- a/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
++++ b/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
+@@ -105,6 +105,16 @@ class SceneWindowRootView(context: Context, attrs: AttributeSet?) : WindowRootVi
+             return wasLastValidEventHandled
+         }
+ 
++        // AOPC_x86: ACTION_OUTSIDE never reaches the view tree's own touch handling on a
++        // ViewGroup -- only View consults an OnTouchListener (View.java:16998), and
++        // ViewGroup.dispatchTouchEvent does not call View.dispatchTouchEvent. This method
++        // is the one place in the shade window that sees every event, so the outside click
++        // is taken here. The event is deliberately NOT consumed: the panel is not touch
++        // modal (see NotificationShadeWindowControllerImpl.applyModalFlag), so the click
++        // also reaches the app under the panel.
++        if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
++            motionEventHandler?.onOutsideMotionEvent(ev)
++        }
+         motionEventHandler?.onMotionEvent(ev)
+         return super.dispatchTouchEvent(ev).also {
+             // Save the handled state to use if subsequent events are dropped.
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt b/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt
+index 9e466b4fcc900..a73bb06b0d789 100644
+--- a/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt
+@@ -53,6 +53,7 @@ import com.android.systemui.scene.shared.model.TransitionKeys
+ import com.android.systemui.scene.ui.composable.DesktopUnlockSwipe
+ import com.android.systemui.scene.ui.composable.Overlay
+ import com.android.systemui.shade.ShadeDisplayAware
++import com.android.systemui.shade.domain.interactor.ShadeInteractor
+ import com.android.systemui.shade.domain.interactor.ShadeModeInteractor
+ import com.android.systemui.statusbar.core.StatusBarForDesktop
+ import com.android.systemui.statusbar.domain.interactor.RemoteInputInteractor
+@@ -82,6 +83,7 @@ constructor(
+     private val powerInteractor: PowerInteractor,
+     private val onBootTransitionInteractor: OnBootTransitionInteractor,
+     private val shadeModeInteractor: ShadeModeInteractor,
++    private val shadeInteractor: ShadeInteractor,
+     private val notificationContainerInteractor: NotificationContainerInteractor,
+     private val remoteInputInteractor: RemoteInputInteractor,
+     private val navigationBarVisibilityInteractor: NavigationBarVisibilityInteractor,
+@@ -232,6 +234,10 @@ constructor(
+                     this@SceneContainerViewModel.onEmptySpaceMotionEvent(motionEvent)
+                 }
+ 
++                override fun onOutsideMotionEvent(motionEvent: MotionEvent) {
++                    this@SceneContainerViewModel.onOutsideMotionEvent(motionEvent)
++                }
++
+                 override fun onMotionEventComplete() {
+                     this@SceneContainerViewModel.onMotionEventComplete()
+                 }
+@@ -331,6 +337,30 @@ constructor(
+             }
+         }
+ 
++        // AOPC_x86: on this port the stock shade is a panel of the display and not the whole
++        // display, so a click that misses it lands outside the window and arrives here as
++        // ACTION_OUTSIDE. The stock way out -- a tap on the scrim -- does not exist here:
++        // a panel has no scrim around it. The window watches for outside touches instead of
++        // taking them, so the click still reaches the app below the panel.
++        //
++        // The block above does not cover this. It hides the overlays of the dual shade, and
++        // this build runs the shade as a scene (the dual_shade flag is off), so the shade is
++        // Scenes.Shade and there are no overlays to hide.
++        //
++        // This is the belt-and-braces copy: [onOutsideMotionEvent] is the path that
++        // actually fires, because an ACTION_OUTSIDE never reaches this method -- it does
++        // not propagate through the hierarchy, so it is never an "empty space" touch.
++        // Both collapse calls are no-ops when the shade is already closed, so running
++        // both is harmless.
++        if (
++            event.action == MotionEvent.ACTION_OUTSIDE &&
++                sceneInteractor.transitionState.isIdle()
++        ) {
++            // A no-op unless the shade is open: both collapse calls check the scene that is
++            // on screen and do nothing when it is not the shade.
++            shadeInteractor.collapseEitherShade(loggingReason = "shade clicked away")
++        }
++
+         // check if the touch is outside the window and if remote input is active.
+         // If true, close any active remote inputs.
+         if (
+@@ -341,6 +371,33 @@ constructor(
+         }
+     }
+ 
++    /**
++     * Notifies that a MotionEvent was delivered to the window from outside it.
++     *
++     * AOPC_x86: on this port the stock shade is a panel of the display and not the whole
++     * display, so a click that misses it lands outside the window and arrives here as
++     * ACTION_OUTSIDE. The stock way out -- a tap on the scrim -- does not exist here:
++     * a panel has no scrim around it. The window watches for outside touches instead of
++     * taking them, so the click still reaches the app below the panel.
++     *
++     * This is the path that actually fires. The platform has no outside-touch listener:
++     * there is no View.OnTouchOutsideListener and no Window.setOnTouchOutsideListener in
++     * this tree, and a ViewGroup's own OnTouchListener is never consulted anyway
++     * (ViewGroup.dispatchTouchEvent does not call View.dispatchTouchEvent). The root
++     * view's dispatchTouchEvent is the one place in the shade window that sees every
++     * event, so the outside click is taken there.
++     */
++    fun onOutsideMotionEvent(event: MotionEvent) {
++        if (
++            event.action == MotionEvent.ACTION_OUTSIDE &&
++                sceneInteractor.transitionState.isIdle()
++        ) {
++            // A no-op unless the shade is open: both collapse calls check the scene that is
++            // on screen and do nothing when it is not the shade.
++            shadeInteractor.collapseEitherShade(loggingReason = "shade clicked away")
++        }
++    }
++
+     /**
+      * Notifies that a scene container user interaction has begun.
+      *
+@@ -590,6 +647,16 @@ constructor(
+         /** Notifies that a [MotionEvent] has occurred outside the root window. */
+         fun onEmptySpaceMotionEvent(motionEvent: MotionEvent)
+ 
++        /**
++         * Notifies that a MotionEvent was delivered to the window from outside it
++         * (ACTION_OUTSIDE).
++         *
++         * This is separate from [onEmptySpaceMotionEvent] because that one is only called
++         * when the event propagated through the whole hierarchy without being handled, and
++         * an ACTION_OUTSIDE never gets that far: it is not a touch inside the window.
++         */
++        fun onOutsideMotionEvent(motionEvent: MotionEvent)
++
+         /**
+          * Notifies that the previous [MotionEvent] reported by [onMotionEvent] has finished
+          * processing.
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt b/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt
+index 177e9b3cf7b47..cfb3affcbeea7 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt
+@@ -16,8 +16,8 @@
+ 
+ package com.android.systemui.shade
+ 
+-import android.os.SystemProperties
+ import com.aopc.systemui.actioncenter.ActionCenterBridge
++import com.aopc.systemui.actioncenter.StockShadePolicy
+ import com.android.keyguard.KeyguardViewController
+ import com.android.systemui.assist.AssistManager
+ import com.android.systemui.statusbar.CommandQueue
+@@ -73,19 +73,19 @@ abstract class BaseShadeControllerImpl(
+      *
+      * This is the single choke point both animateExpand methods funnel through, so redirecting
+      * here covers every path at once, including the ones with nothing to do with the status bar
+-     * window that persist.aopc.disable_system_statusbar removes.
++     * window that the AOPC policy keeps suppressed.
+      *
+-     * Deliberately keyed off the same property as StatusBarWindowControllerImpl.attach(): one
+-     * switch turns off both the stock window and the stock shade, so they cannot end up in the
+-     * half-on state where the top bar is gone but the shade still opens over the desktop. Left in
+-     * AOSP defaulting to false so stock behaviour is untouched unless the device opts in.
++     * Read live, not captured in a field: the stock top bar is a runtime switch now -- the
++     * drawer's settings panel has a switch for it -- so the answer can change while the system
++     * runs. With the stock bar off, the gesture goes to the Action Center; with it on, the stock
++     * shade opens, because the stock top bar window is what delivers the pull-down.
+      *
+      * Notification CONTENT is unaffected either way: AOPCUI's Action Center has its own
+      * notification listener and does not read the shade's, so nothing was ever being routed
+      * through ShadeController for display.
+      */
+-    private val routeToAopcActionCenter: Boolean =
+-        SystemProperties.getBoolean("persist.aopc.disable_system_statusbar", false)
++    private val routeToAopcActionCenter: Boolean
++        get() = !StockShadePolicy.enabled
+ 
+     /** Expand the shade showing only quick settings. */
+     protected abstract fun expandToQs()
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java b/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java
+index 1b4b37e522496..be62c7a9f95ec 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java
+@@ -316,6 +316,11 @@ public class NotificationShadeWindowControllerImpl
+         // mLP is assigned here (instead of the constructor) as its null value is also used to check
+         // if the shade window has been attached.
+         mLp = mShadeWindowLayoutParams;
++        // AOPC_x86: the shade is a panel of the display, not the whole display, but the
++        // keyguard is drawn in this window and needs the whole display. Size the window
++        // before it is added, so that the first frame is already the right size.
++        ShadeWindowLayoutParams.applySize(
++                mLp, mContext, mKeyguardViewMediator.isShowingAndNotOccluded());
+         final WindowContext windowContext = asWindowContext(mWindowRootView.getContext());
+         // Attach the notification shade window as the parent window to add attached dialogs.
+         // It's essential because attached dialogs are sub-windows, which require a parent window
+@@ -324,6 +329,24 @@ public class NotificationShadeWindowControllerImpl
+             windowContext.attachWindow(mWindowRootView);
+         }
+         mWindowManager.addView(mWindowRootView, mLp);
++        // AOPC_x86: the shade is a panel of the display, so a click that misses it lands
++        // outside the window. The window already carries FLAG_WATCH_OUTSIDE_TOUCH, but
++        // ACTION_OUTSIDE never reaches the scene's touch dispatch: it is delivered to the
++        // window's root view and nowhere else, and the platform has no outside-touch
++        // listener to give it to -- there is no View.OnTouchOutsideListener and no
++        // Window.setOnTouchOutsideListener in this tree, and a ViewGroup's own
++        // OnTouchListener is never consulted anyway.
++        //
++        // So the handler lives in SceneWindowRootView.dispatchTouchEvent, which is the one
++        // place in the shade window that sees every event, and it collapses the shade
++        // through the scene's own view model. It takes nothing: the panel is not touch
++        // modal (see applyModalFlag), so the touch itself also goes to the app under the
++        // panel. That is the whole point of the panel -- the desktop stays usable
++        // underneath it.
++        //
++        // Both collapse calls check the scene that is on screen and do nothing when it is
++        // not the shade, so this is a no-op when the shade is closed or the lock screen is
++        // up.
+         // After the notification shade window is attached, set the fallback window type to attached
+         // dialog, which override the window type if the attached window is not a sub-window.
+         // Note that while the window type override won't affect the attached windows, such as
+@@ -698,10 +721,53 @@ public class NotificationShadeWindowControllerImpl
+         applyHasTopUi(state);
+         applyNotTouchable(state);
+         applyStatusBarColorSpaceAgnosticFlag(state);
++        applyShadeSize(state);
+         applyWindowLayoutParams();
+         notifyStateChangedCallbacks();
+     }
+ 
++    /**
++     * AOPC_x86: sizes the shade window.
++     *
++     * The stock shade covers the whole display, which on a desktop is a takeover of the screen
++     * rather than a panel. The shade is a panel of the display instead, and it is anchored to
++     * the top-right corner of the screen.
++     *
++     * The keyguard is drawn in this window, so the window is the whole display while the lock
++     * screen is on it, or the lock screen would be confined to the panel's box.
++     */
++    private void applyShadeSize(NotificationShadeWindowState state) {
++        final boolean lockScreenOnScreen = isLockScreenOnScreen(state);
++        Log.d(TAG, "AOPC shade size: showing=" + state.keyguardShowing
++                + " fadingAway=" + state.keyguardFadingAway
++                + " goingAway=" + state.keyguardGoingAway
++                + " dozing=" + state.dozing
++                + " mediator=" + mKeyguardViewMediator.isShowingAndNotOccluded()
++                + " keyguardState=" + mKeyguardStateController.isShowing()
++                + " -> fullScreen=" + lockScreenOnScreen);
++        ShadeWindowLayoutParams.applySize(mLpChanged, mContext, lockScreenOnScreen);
++    }
++
++    /**
++     * Whether the lock screen is on the shade window right now.
++     *
++     * The lock screen on this port is a scene: the scene container owns it and reports it
++     * through {@code keyguardShowing}, which stays true for the whole of the unlock
++     * transition (Lockscreen to Gone). That is the signal to use, and it is the only one:
++     *
++     * - {@code keyguardFadingAway} and {@code keyguardGoingAway} belong to the phone-path
++     *   keyguard ({@code StatusBarKeyguardViewManager}), which the scene container does not
++     *   drive, so they can stay set long after the lock screen is gone.
++     * - {@code KeyguardViewMediator} is the phone-path keyguard too. It reports "showing"
++     *   for the whole life of the process on this port, because the scene container never
++     *   tells it that the lock screen went away.
++     *
++     * Dozing is the power state, which the scene container does not own, so it is kept.
++     */
++    private static boolean isLockScreenOnScreen(NotificationShadeWindowState state) {
++        return state.keyguardShowing || state.dozing;
++    }
++
+     @Override
+     public void notifyStateChangedCallbacks() {
+         // Copy callbacks to separate ArrayList to avoid concurrent modification
+@@ -722,7 +788,27 @@ public class NotificationShadeWindowControllerImpl
+     }
+ 
+     private void applyModalFlag(NotificationShadeWindowState state) {
+-        if (state.headsUpPinnedStatus.isPinned()) {
++        // AOPC_x86: the shade is a panel of the display, not the whole display, and a panel
++        // must not be touch modal. A touch modal window takes every touch on the display: a
++        // touch that misses the panel is delivered to the panel instead of to the app under
++        // it, so the whole desktop went dead while the panel was open -- nothing could be
++        // clicked and no swipe reached the app either.
++        //
++        // It also stopped the click-away from working. The panel watches for outside touches
++        // (FLAG_WATCH_OUTSIDE_TOUCH) and the port collapses the shade when one arrives (see
++        // SceneWindowRootView.dispatchTouchEvent), but a touch modal window is never sent an
++        // ACTION_OUTSIDE: the touch outside its bounds is delivered to it as an ordinary touch
++        // at coordinates outside the window, which the scene's swipe detector ignores.
++        // Measured 2026-11-03 on the ThinkPad: a tap on the desktop beside the open panel
++        // left the panel exactly where it was.
++        //
++        // With the flag clear the touch reaches the app under the panel -- which is the whole
++        // point of the panel, the desktop stays usable underneath it -- and the panel still
++        // gets its ACTION_OUTSIDE, so the click-away works.
++        //
++        // While the lock screen is on the window it is the whole display, and the stock rule
++        // applies: touch modal, so the lock screen keeps the touches.
++        if (state.headsUpPinnedStatus.isPinned() || !isLockScreenOnScreen(state)) {
+             mLpChanged.flags |= LayoutParams.FLAG_NOT_TOUCH_MODAL;
+         } else {
+             mLpChanged.flags &= ~LayoutParams.FLAG_NOT_TOUCH_MODAL;
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/ShadeWindowLayoutParams.kt b/packages/SystemUI/src/com/android/systemui/shade/ShadeWindowLayoutParams.kt
+index 423612f90d254..547387f2e6949 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/ShadeWindowLayoutParams.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/ShadeWindowLayoutParams.kt
+@@ -21,9 +21,13 @@ import android.graphics.PixelFormat
+ import android.os.Binder
+ import android.view.Gravity
+ import android.view.ViewGroup
++import android.view.WindowInsets
++import android.view.WindowManager
+ import android.view.WindowManager.LayoutParams
+ import androidx.annotation.VisibleForTesting
++import com.android.systemui.res.R
+ import com.android.systemui.scene.shared.flag.SceneContainerFlag
++import kotlin.math.roundToInt
+ 
+ object ShadeWindowLayoutParams {
+     @VisibleForTesting const val TITLE = "NotificationShade"
+@@ -36,6 +40,9 @@ object ShadeWindowLayoutParams {
+      * - When the shade moves to a different window (e.g. while an external display is connected)
+      */
+     fun create(context: Context): LayoutParams {
++        // AOPC_x86: the size of this window is not fixed here. The shade is a panel of the
++        // display, not the whole display, and the keyguard is drawn in this window and needs
++        // the whole display, so the size follows the state of the screen. See [applySize].
+         return LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT,
+                 ViewGroup.LayoutParams.MATCH_PARENT,
+@@ -51,7 +58,9 @@ object ShadeWindowLayoutParams {
+             )
+             .apply {
+                 token = Binder()
+-                gravity = Gravity.TOP
++                // AOPC_x86: TOP|END rather than plain TOP, so the panel hangs in the top-right
++                // corner of the screen, under the status-bar icons that open it.
++                gravity = Gravity.TOP or Gravity.END
+                 fitInsetsTypes = 0
+                 title = TITLE
+                 accessibilityTitle = TITLE
+@@ -69,4 +78,87 @@ object ShadeWindowLayoutParams {
+                 }
+             }
+     }
++
++    /**
++     * Sizes the shade window.
++     *
++     * AOPC_x86: the stock shade is a full-screen phone surface. On a desktop that is a
++     * takeover of the screen rather than a panel, so the window is a fraction of the display
++     * in each axis. The fraction is read from the resources and applied to the display
++     * metrics, so the panel grows with the screen it is on instead of being pinned to one
++     * resolution.
++     *
++     * The keyguard is drawn in this window, so while the lock screen is on it the window has
++     * to be the whole display, or the lock screen is confined to the panel's box.
++     *
++     * @param lp the window's layout params, to be sized in place.
++     * @param context the context of the display the shade is on.
++     * @param fullScreen true while the lock screen is on the window.
++     */
++    @JvmStatic
++    fun applySize(lp: LayoutParams, context: Context, fullScreen: Boolean) {
++        if (fullScreen) {
++            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
++            lp.height = ViewGroup.LayoutParams.MATCH_PARENT
++            lp.y = 0
++            // AOPC_x86: the window is the whole display while the lock screen is on it, and the
++            // lock screen keeps the touches: the stock rule is touch modal. The flag is only
++            // cleared when the window is whole, never set here: a heads-up notification makes
++            // the shade not touch modal whatever the window's size, and that is
++            // NotificationShadeWindowControllerImpl.applyModalFlag's business.
++            return
++        }
++        val metrics = context.resources.displayMetrics
++        val fraction = context.resources.getFloat(R.dimen.config_shadePanelFraction)
++        lp.width = (metrics.widthPixels * fraction).roundToInt()
++        // AOPC_x86: the panel must not be touch modal: a touch modal window takes every touch
++        // on the display, so the desktop under the panel went dead while it was open, and the
++        // panel never got the outside touch that dismisses it. See
++        // NotificationShadeWindowControllerImpl.applyModalFlag.
++        lp.flags = lp.flags or LayoutParams.FLAG_NOT_TOUCH_MODAL
++        // AOPC_x86: the window starts at the top of the display and keeps the status bar's
++        // band inside it.
++        //
++        // The stock shade is a full-screen window, and its QS header sits at the very top of
++        // that window -- the header is the clock and the date. The header is measured, not
++        // padded: it is as tall as the status bar's band, and the date is centred in it.
++        //
++        // In a full-screen window that band is inside the window and the date is drawn: it
++        // lands on the top edge of the screen and is not clipped. A panel window that starts
++        // at the status bar's bottom edge has no such band -- the header is above the window,
++        // the window clips the date, and what is left of it is a sliced-off sliver.
++        //
++        // Measured 2026-10-30 on the ThinkPad (1920x1080, mdpi): the window was (0,24)
++        // 960x540 and the date rendered in rows 24..28 only, with rows 0..23 showing the
++        // wallpaper -- ten of its fourteen pixel rows cut off by the window's top edge.
++        //
++        // So the window keeps the band: it starts at the top of the display and is one
++        // status bar taller, which leaves the panel itself exactly where it was -- the
++        // header still occupies the top 24 px and the QS content still runs from 24 to the
++        // panel's bottom edge.
++        //
++        // The band has to be a band, though: the header is measured against the status bar's
++        // height, and the port's own status bar height is zero (the device overlay takes the
++        // framework's status_bar_height_default to 0dp), so the header was measured to no
++        // height at all and the date was centred on the window's top edge, half of it clipped.
++        // The header's own height is fixed in ShadeHeaderViewModel, which asks for the stock
++        // height while the stock top bar is on.
++        val inset = statusBarHeight(context)
++        lp.y = 0
++        lp.height = (metrics.heightPixels * fraction).roundToInt() + inset
++    }
++
++    /**
++     * The height of the stock status bar, which is how much room the window keeps above the
++     * panel for the QS header.
++     *
++     * The inset, not the resource: the resource is a fallback for a display that has no
++     * status bar, and this port overrides it to zero while the status bar is very much there.
++     */
++    private fun statusBarHeight(context: Context): Int {
++        val wm = context.getSystemService(WindowManager::class.java) ?: return 0
++        return wm.currentWindowMetrics.windowInsets
++            .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
++            .top
++    }
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt b/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
+index 61772201183c5..1d94a946c4fcf 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
+@@ -17,8 +17,8 @@
+ package com.android.systemui.shade.domain.interactor
+ 
+ import android.graphics.Rect
+-import android.os.SystemProperties
+ import com.aopc.systemui.actioncenter.ActionCenterBridge
++import com.aopc.systemui.actioncenter.StockShadePolicy
+ import com.android.compose.animation.scene.ContentKey
+ import com.android.compose.animation.scene.ObservableTransitionState
+ import com.android.compose.animation.scene.OverlayKey
+@@ -626,12 +626,17 @@ constructor(
+      * never goes through ShadeController. Both expand functions here sit underneath that gesture,
+      * so gating them catches the scroll as well as the command-queue and tile paths.
+      *
+-     * Shares persist.aopc.disable_system_statusbar with StatusBarWindowControllerImpl.attach(),
+-     * which removes the status bar window; one switch, so the two cannot disagree. AOSP default is
+-     * false, leaving stock behaviour untouched unless the device opts in via aopc-ui.mk.
++     * Shares its answer with StatusBarWindowControllerImpl.attach(), which creates the stock top
++     * bar window: one policy, so the two cannot disagree and leave the desktop in the half-on
++     * state where the top bar is gone but the shade still opens over it.
++     *
++     * Read live, not captured in a field: the stock top bar is a runtime switch now -- the
++     * drawer's settings panel has a switch for it -- so the answer can change while the system
++     * runs. With the stock bar off the request goes to the Action Center; with it on the stock
++     * shade opens.
+      */
+-    private val routeToAopcActionCenter: Boolean =
+-        SystemProperties.getBoolean("persist.aopc.disable_system_statusbar", false)
++    private val routeToAopcActionCenter: Boolean
++        get() = !StockShadePolicy.enabled
+ 
+     private val notificationsMutuallyExclusiveOverlays =
+         setOfNotNull(
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeHeaderViewModel.kt b/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeHeaderViewModel.kt
+index 2dd98cc08a0ba..c418c6dc2021a 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeHeaderViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeHeaderViewModel.kt
+@@ -23,6 +23,7 @@ import android.provider.Settings
+ import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.getValue
+ import androidx.compose.ui.unit.IntRect
++import com.aopc.systemui.actioncenter.StockShadePolicy
+ import com.android.app.displaylib.PerDisplayRepository
+ import com.android.systemui.agenticon.ui.composable.AgentIcon
+ import com.android.systemui.agenticon.ui.viewmodel.AgentIconViewModel
+@@ -101,7 +102,7 @@ constructor(
+     desktopInteractor: DesktopInteractor,
+     val agentIconComposer: AgentIcon,
+     val agentIconViewModel: AgentIconViewModel,
+-    @ShadeDisplayAware systemBarUtilsState: SystemBarUtilsState,
++    @ShadeDisplayAware private val systemBarUtilsState: SystemBarUtilsState,
+     @Assisted private val ignoreTestHarness: Boolean,
+ ) : HydratedActivatable() {
+ 
+@@ -204,7 +205,28 @@ constructor(
+             }
+ 
+     val statusBarHeightPx: Int by
+-        systemBarUtilsState.statusBarHeight.hydratedStateOf(
++        combine(
++            systemBarUtilsState.statusBarHeight,
++            systemBarUtilsState.statusBarHeaderHeightKeyguard,
++            StockShadePolicy.enabledFlow,
++        ) { portHeight, stockHeight, stockShadeOn ->
++            // aopc_x86: the port's device overlay takes the framework's status_bar_height_default
++            // to 0dp, so the port's status bar has no height at all and the dock at the bottom of
++            // the screen carries the clock and the battery instead. SystemBarUtils reads that
++            // dimen, so the height it reports is zero.
++            //
++            // The shade header is drawn in a band of that height: the clock and the date sit in
++            // it, and the band is measured, not padded, so a band of no height leaves the clock
++            // and the date centred on the band's top edge -- half of the date above the shade
++            // window, clipped by it. Measured 2026-11-03 on the ThinkPad (1920x1080, 160dpi):
++            // the date rendered in rows 0..4 of the panel, five of its fourteen rows.
++            //
++            // With the stock top bar on, that bar is the stock bar and it has the stock height,
++            // so the band is the stock height too: the same height the stock bar's own window
++            // is given (see PhoneStatusBarView.updateStatusBarHeight), which is what
++            // status_bar_header_height_keyguard resolves to.
++            if (stockShadeOn) stockHeight else portHeight
++        }.hydratedStateOf(
+             traceName = "ShadeHeader#statusBarHeight",
+             initialValue = 0,
+         )
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutController.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutController.java
+index 84c58d2de120c..f3b8064e68b31 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackScrollLayoutController.java
+@@ -2293,8 +2293,34 @@ public class NotificationStackScrollLayoutController implements Dumpable {
+         @Override
+         public void bindRow(ExpandableNotificationRow row) {
+             row.setHeadsUpAnimatingAwayListener(animatingAway -> {
+-                mHeadsUpAppearanceController.updateHeader(row);
+-                mHeadsUpAppearanceController.updateHeadsUpAndPulsingRoundness(row);
++                // aopc_x86: this may be null on this port, and it is not a race -- it is the
++                // steady state.
++                //
++                // The field is assigned only by setHeadsUpAppearanceController(), which is
++                // called only from the HeadsUpAppearanceController constructor. That
++                // controller lives in the HomeStatusBarComponent, which is created by
++                // StatusBarInitializerImpl.start() -- inside the callback that
++                // StatusBarRootFactory hands to the status bar's Compose content. A
++                // ComposeView only composes once it is attached to a window, and on this
++                // port the status bar window is never attached: the AOPC policy suppresses
++                // the stock TYPE_STATUS_BAR window, so StatusBarWindowControllerImpl's
++                // attach() returns before the window is added, the Compose root is never
++                // attached, the callback never runs, and the controller is never built.
++                //
++                // The controller cannot be built independently either: it needs the
++                // @RootView PhoneStatusBarView, and that view only exists inside the window
++                // this port deliberately does not create. So the appearance update is
++                // skipped when the controller is absent.
++                //
++                // What is skipped is cosmetic: the heads-up notification's header and its
++                // roundness. The heads-up notification itself is unaffected, and this is
++                // the same state upstream reaches when the controller detaches.
++                final HeadsUpAppearanceController appearanceController =
++                        mHeadsUpAppearanceController;
++                if (appearanceController != null) {
++                    appearanceController.updateHeader(row);
++                    appearanceController.updateHeadsUpAndPulsingRoundness(row);
++                }
+                 mHeadsUpManager.onAlertAnimatingAwayChanged(row);
+                 if (!animatingAway) {
+                     // invalidate list to make sure the row is sorted to the correct section
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
+index c655b4fe253db..cf8622c4e0c2c 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/PhoneStatusBarView.java
+@@ -46,6 +46,7 @@ import com.android.systemui.statusbar.phone.userswitcher.StatusBarUserSwitcherCo
+ import com.android.systemui.user.ui.binder.StatusBarUserChipViewBinder;
+ import com.android.systemui.user.ui.viewmodel.StatusBarUserChipViewModel;
+ import com.android.systemui.util.leak.RotationUtils;
++import com.aopc.systemui.actioncenter.StockShadePolicy;
+ 
+ import java.util.Objects;
+ import java.util.function.BooleanSupplier;
+@@ -125,9 +126,23 @@ public class PhoneStatusBarView extends FrameLayout {
+         updateResources();
+     }
+ 
++    /**
++     * aopc_x86: the height of the bar follows the port's stock-bar switch, so this view has to
++     * be told when the switch moves. See updateStatusBarHeight() for why the height is a
++     * question at all.
++     */
++    private final StockShadePolicy.Listener mStockShadeListener = enabled -> {
++        updateResources();
++    };
++
+     @Override
+     protected void onAttachedToWindow() {
+         super.onAttachedToWindow();
++        // aopc_x86: registered here and not in onFinishInflate() because the view outlives a
++        // single attach: the switch takes the window away and brings it back, and the view is
++        // inflated once. Registering on every attach keeps the listener alive for as long as
++        // the view is on screen, and the immediate call tells the view the current answer.
++        StockShadePolicy.INSTANCE.addListener(mStockShadeListener);
+         if (updateDisplayParameters()) {
+             updateLayoutForCutout();
+         }
+@@ -141,6 +156,7 @@ public class PhoneStatusBarView extends FrameLayout {
+     @Override
+     protected void onDetachedFromWindow() {
+         super.onDetachedFromWindow();
++        StockShadePolicy.INSTANCE.removeListener(mStockShadeListener);
+         mDisplayCutout = null;
+         ViewRootImpl viewRootImpl = getViewRootImpl();
+         if (viewRootImpl != null) {
+@@ -297,7 +313,17 @@ public class PhoneStatusBarView extends FrameLayout {
+         final int waterfallTopInset =
+                 mDisplayCutout == null ? 0 : mDisplayCutout.getWaterfallInsets().top;
+         ViewGroup.LayoutParams layoutParams = getLayoutParams();
+-        mStatusBarHeight = SystemBarUtils.getStatusBarHeight(mContext);
++        // aopc_x86: the stock status bar is a runtime switch, and the device overlay zeroes the
++        // framework's status bar height so the bar is invisible while the switch is off. This
++        // view is laid out with that height, so with the switch on the bar would still be a
++        // zero-height strip: a window with no clock, no battery, and no touch target for the
++        // pull-down gesture -- which is why the stock shade could not be opened either. The
++        // window itself is the full height (it is sized from status_bar_height, which the
++        // overlay does not touch), so the content is given the same height back here.
++        mStatusBarHeight = StockShadePolicy.INSTANCE.getEnabled()
++                ? mContext.getResources().getDimensionPixelSize(
++                        com.android.internal.R.dimen.status_bar_height)
++                : SystemBarUtils.getStatusBarHeight(mContext);
+         layoutParams.height = mStatusBarHeight - waterfallTopInset;
+         updateSystemIconsContainerHeight();
+         updatePaddings();
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/window/AopcStockShadeBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/window/AopcStockShadeBridge.kt
+new file mode 100644
+index 0000000000000..e7fa9dc1af7c3
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/window/AopcStockShadeBridge.kt
+@@ -0,0 +1,61 @@
++/*
++ * Copyright (C) 2026 The BoringDroid Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.systemui.statusbar.window
++
++import android.content.Context
++import com.android.systemui.CoreStartable
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Application
++import com.aopc.systemui.actioncenter.StockShadeBridge
++import com.aopc.systemui.actioncenter.StockShadePolicy
++import javax.inject.Inject
++
++/**
++ * SystemUI-side half of [StockShadeBridge]: creates and removes the stock top bar window.
++ *
++ * The port suppresses the stock `TYPE_STATUS_BAR` window, and with it the touch target that
++ * delivers the pull-down gesture from the top edge. This is the way back: the user asks for the
++ * stock notifications from the drawer's settings panel, and the bar is created and taken away
++ * again while the system runs.
++ *
++ * The window controller is the real one, so the bar that comes back is the stock bar: the stock
++ * clock, the stock battery icons and the stock shade behind them.
++ */
++@SysUISingleton
++class AopcStockShadeBridge @Inject constructor(
++    private val store: StatusBarWindowControllerStore,
++    @Application private val context: Context,
++) : StockShadeBridge, CoreStartable {
++
++    override fun start() {
++        // Read the persisted choice once, here, so the expand gates know the answer from the first
++        // gesture rather than from the first attach. The status bar window controller reads it too,
++        // in attach(); this is the belt to that braces, and it also covers a device where the
++        // window is never attached.
++        StockShadePolicy.read(context)
++        StockShadeBridge.attach(this)
++    }
++
++    override fun setEnabled(enabled: Boolean) {
++        val controller = store.defaultDisplay
++        if (enabled) {
++            controller.attach()
++        } else {
++            controller.stop()
++        }
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
+index 93d50e4ad0e53..9fc995868c61a 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
+@@ -37,7 +37,7 @@ import android.os.Binder;
+ import android.os.RemoteException;
+ import android.os.Trace;
+ import android.util.Log;
+-import android.os.SystemProperties;
++import android.util.DisplayMetrics;
+ import android.view.Display;
+ import android.view.DisplayCutout;
+ import android.view.Gravity;
+@@ -52,6 +52,7 @@ import android.view.flags.Flags;
+ 
+ import androidx.annotation.NonNull;
+ 
++import com.aopc.systemui.actioncenter.StockShadePolicy;
+ import com.android.internal.policy.SystemBarUtils;
+ import com.android.systemui.animation.ActivityTransitionAnimator;
+ import com.android.systemui.animation.DelegateActivityTransitionController;
+@@ -60,6 +61,7 @@ import com.android.systemui.log.MultiDisplayStatusBarLogger;
+ import com.android.systemui.log.core.LogLevel;
+ import com.android.systemui.res.R;
+ import com.android.systemui.statusbar.data.repository.StatusBarConfigurationController;
++import com.android.systemui.statusbar.layout.StatusBarContentInsetsChangedListener;
+ import com.android.systemui.statusbar.layout.StatusBarContentInsetsProvider;
+ import com.android.systemui.statusbar.policy.ConfigurationController;
+ import com.android.systemui.statusbar.window.StatusBarWindowModule.InternalWindowViewInflater;
+@@ -78,9 +80,6 @@ import java.util.Optional;
+ public class StatusBarWindowControllerImpl implements StatusBarWindowController {
+     private static final String TAG = "StatusBarWindowController";
+ 
+-    /** aopc_x86: set by the device; suppresses the stock status bar window entirely. */
+-    private static final String PROP_DISABLE_SYSTEM_STATUSBAR =
+-            "persist.aopc.disable_system_statusbar";
+     private static final boolean DEBUG = false;
+ 
+     private final Context mContext;
+@@ -114,6 +113,16 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+ 
+     private final JankMonitorTransitionProgressListener mJankMonitorTransitionProgressListener;
+ 
++    /**
++     * aopc_x86: the content-insets listener, kept in a field so {@link #stop()} can remove it.
++     *
++     * A method reference is a new object every time it is written, so passing one straight to
++     * {@code addCallback} leaves nothing to remove later -- and the window can be attached and
++     * detached repeatedly now that the stock top bar is a runtime switch.
++     */
++    private final StatusBarContentInsetsChangedListener mContentInsetsListener =
++            this::calculateStatusBarLocationsForAllRotations;
++
+     @AssistedInject
+     public StatusBarWindowControllerImpl(
+             @Assisted Context context,
+@@ -141,7 +150,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+         mLpChanged = new WindowManager.LayoutParams();
+ 
+         if (mBarHeight < 0) {
+-            mBarHeight = SystemBarUtils.getStatusBarHeight(mContext);
++            mBarHeight = currentStatusBarHeight();
+         }
+     mJankMonitorTransitionProgressListener =
+         new JankMonitorTransitionProgressListener(
+@@ -157,11 +166,56 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+         return mBarHeight;
+     }
+ 
++    /**
++     * The height of the status bar window in the display's current rotation.
++     *
++     * aopc_x86: the port collapses the stock status bar -- the device overlay takes
++     * {@code status_bar_height_default} to 0dp, and the desktop's dock already carries the clock
++     * and the battery, so the stock bar's height was pure overhead. When the user switches the
++     * stock top bar back on it is the stock bar, so it is drawn at the stock height: at 0dp the
++     * clock and battery row would be a clipped sliver rather than a stock top bar.
++     *
++     * A resource cannot change at runtime by itself, so the controller picks the size. The stock
++     * size is {@code status_bar_height}, the very dimen the stock bar's own layout asks for
++     * ({@code res/layout/status_bar.xml}), so the window and the content inside it are always the
++     * same height. The port's own size comes from {@link SystemBarUtils}, which carries the cutout
++     * and waterfall maths; the stock size is the same maths with the stock default.
++     */
++    private int currentStatusBarHeight() {
++        return statusBarHeightForRotation(mContext.getDisplay().getRotation());
++    }
++
++    /** The height of the status bar window in a given rotation. See {@link #currentStatusBarHeight}. */
++    private int statusBarHeightForRotation(int targetRot) {
++        if (!StockShadePolicy.INSTANCE.getEnabled()) {
++            return SystemBarUtils.getStatusBarHeightForRotation(mContext, targetRot);
++        }
++        final Display display = mContext.getDisplay();
++        final DisplayCutout cutout = display.getCutout();
++        int safeInsetTop = 0;
++        int waterfallInsetTop = 0;
++        if (cutout != null) {
++            final DisplayMetrics metrics = mContext.getResources().getDisplayMetrics();
++            final DisplayCutout rotated =
++                    cutout.getRotated(
++                            metrics.widthPixels,
++                            metrics.heightPixels,
++                            display.getRotation(),
++                            targetRot);
++            safeInsetTop = rotated.getSafeInsets().top;
++            waterfallInsetTop = rotated.getWaterfallInsets().top;
++        }
++        final int stockSize =
++                mContext.getResources()
++                        .getDimensionPixelSize(com.android.internal.R.dimen.status_bar_height);
++        return Math.max(safeInsetTop, stockSize + waterfallInsetTop);
++    }
++
+     @Override
+     public void refreshStatusBarHeight() {
+         Trace.beginSection("StatusBarWindowController#refreshStatusBarHeight");
+         try {
+-            int heightFromConfig = SystemBarUtils.getStatusBarHeight(mContext);
++            int heightFromConfig = currentStatusBarHeight();
+ 
+             if (mBarHeight != heightFromConfig) {
+                 mBarHeight = heightFromConfig;
+@@ -182,18 +236,31 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+         // expanded the stock quick-settings panel (see PhoneStatusBarViewController), which is the
+         // panel AOPCUI's own Action Center replaces.
+         //
+-        // The guard stays in AOSP with its default false so stock behaviour is untouched; the
+-        // device sets it in aopc-ui.mk. Anything that would have used the window -- shade
+-        // expansion, long-press, the empty-space drag, cutout insets -- is additionally gated in
+-        // BaseShadeControllerImpl, which is the single choke point every expand path funnels
+-        // through, so suppressing the window cannot leave an expand reachable.
+-        if (SystemProperties.getBoolean(PROP_DISABLE_SYSTEM_STATUSBAR, false)) {
+-            Log.i(TAG, "status bar suppressed by " + PROP_DISABLE_SYSTEM_STATUSBAR + "; not attaching");
++        // The user can ask for the stock bar back at runtime -- the drawer's settings panel has a
++        // switch for it -- so the guard is the runtime policy rather than a build-time property.
++        // The persisted choice is read here, so a device that was switched on keeps the stock
++        // shade across reboots, and a fresh device keeps it off. The policy itself lives in
++        // AOPCUIShared, next to the switch that writes it, so there is one value and one owner.
++        //
++        // Anything that would have used the window -- shade expansion, long-press, the
++        // empty-space drag, cutout insets -- is additionally gated in BaseShadeControllerImpl,
++        // which is the single choke point every expand path funnels through, so suppressing the
++        // window cannot leave an expand reachable.
++        StockShadePolicy.INSTANCE.read(mContext);
++        if (!StockShadePolicy.INSTANCE.getEnabled()) {
++            Log.i(TAG, "stock status bar suppressed by the AOPC policy; not attaching");
+             // Deliberately leaving mIsAttached false: the window really was never added. stop()
+             // tolerates that (removeView throws IllegalArgumentException, which it catches), but
+             // claiming attached here would make it take the teardown path and log an error.
+             return;
+         }
++        // aopc_x86: the stock top bar is a runtime switch, so attach() can be called again on a
++        // controller that already has its window. Adding the same view twice throws, because the
++        // view still has its old parent.
++        if (mIsAttached) {
++            Log.i(TAG, "stock status bar already attached; not attaching again");
++            return;
++        }
+         mStatusBarWindowView.setStatusBarConfigurationController(mStatusBarConfigurationController);
+         // Now that the status bar window encompasses the sliding panel and its
+         // translucent backdrop, the entire thing is made TRANSLUCENT and is
+@@ -220,7 +287,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+         refreshStatusBarHeight();
+         mLpChanged.copyFrom(mLp);
+ 
+-        mContentInsetsProvider.addCallback(this::calculateStatusBarLocationsForAllRotations);
++        mContentInsetsProvider.addCallback(mContentInsetsListener);
+         calculateStatusBarLocationsForAllRotations();
+         mIsAttached = true;
+         apply(mCurrentState);
+@@ -245,6 +312,13 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+             Log.e(TAG, "Failed to remove View from WindowManager. View was not attached", e);
+         }
+         mStatusBarConfigurationController.removeCallback(mConfigurationListener);
++        mContentInsetsProvider.removeCallback(mContentInsetsListener);
++        // aopc_x86: the window is gone, so the controller must not go on believing it is
++        // attached. A controller that believes it is attached calls updateViewLayout() on a
++        // view that is no longer in the window manager, which throws. The stock top bar is a
++        // runtime switch now, so the window can be attached and detached repeatedly and the
++        // flag has to follow it.
++        mIsAttached = false;
+     }
+ 
+     @Override
+@@ -302,7 +376,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+         } else {
+             flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+         }
+-        int height = SystemBarUtils.getStatusBarHeightForRotation(mContext, rotation);
++        int height = statusBarHeightForRotation(rotation);
+         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                 WindowManager.LayoutParams.MATCH_PARENT,
+                 height,
+@@ -418,7 +492,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+         mLpChanged.height =
+                 state.mIsLaunchAnimationRunning ? ViewGroup.LayoutParams.MATCH_PARENT : mBarHeight;
+         for (int rot = Surface.ROTATION_0; rot <= Surface.ROTATION_270; rot++) {
+-            int height = SystemBarUtils.getStatusBarHeightForRotation(mContext, rot);
++            int height = statusBarHeightForRotation(rot);
+             mLpChanged.paramsForRotation[rot].height =
+                     state.mIsLaunchAnimationRunning ? ViewGroup.LayoutParams.MATCH_PARENT : height;
+             // The status bar height could change at runtime if one display has a cutout while
+diff --git a/packages/SystemUI/tests/utils/src/com/android/systemui/scene/SceneKosmos.kt b/packages/SystemUI/tests/utils/src/com/android/systemui/scene/SceneKosmos.kt
+index 07b44724f13a2..16551a34afde6 100644
+--- a/packages/SystemUI/tests/utils/src/com/android/systemui/scene/SceneKosmos.kt
++++ b/packages/SystemUI/tests/utils/src/com/android/systemui/scene/SceneKosmos.kt
+@@ -195,6 +195,7 @@ val Kosmos.sceneContainerViewModelFactory by Fixture {
+                 falsingInteractor = falsingInteractor,
+                 powerInteractor = powerInteractor,
+                 shadeModeInteractor = shadeModeInteractor,
++                shadeInteractor = shadeInteractor,
+                 remoteInputInteractor = remoteInputInteractor,
+                 navigationBarVisibilityInteractor = navigationBarVisibilityInteractor,
+                 logger = sceneLogger,

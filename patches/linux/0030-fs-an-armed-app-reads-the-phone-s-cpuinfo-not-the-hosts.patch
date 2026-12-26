@@ -1,0 +1,370 @@
+From fa5b09460cbfc29ad61def0d43854d52bfea660e Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:37:04 +0530
+Subject: [PATCH] fs: an armed app reads the phone's cpuinfo, not the host's
+
+/proc/cpuinfo is the one file that names the machine in every line of
+it, and on this port every line names a PC:
+
+  vendor_id	: GenuineIntel
+  cpu family	: 6
+  model		: 186
+  model name	: 13th Gen Intel(R) Core(TM) i5-1340P
+  flags		: fpu vme de pse tsc msr pae mce cx8 apic ... (hundreds)
+  address sizes	: 46 bits physical, 57 bits virtual
+  power management: ts ttp tm hwpstate ...
+
+A phone's answer is its own chip's, and the port's own file IS that
+answer: /system/etc/aopccpu/cpuinfo.arm64.txt, the capture of a real
+Snapdragon 8 Gen 2 (SM8550) -- the very file the translator serves to
+the GUEST as the guest's /proc/cpuinfo.  So the host side and the guest
+side are told the same thing, and the file is the truth for both.
+
+The port's own record has the measurement (2026-12-22): read as the
+game's own uid, the HOST side of the file says "vendor_id : GenuineIntel"
+and "model name : 13th Gen Intel(R) Core(TM) i5-1340P", while the
+guest's side says the tablet's own eight Qualcomm cores.  The guest's
+half was closed long ago -- the bridge serves it the file -- and the
+host's half was open.  The host's half is what the crash reporters
+read: they are host-side x86_64 code inside the game's own process, and
+they read /proc/self/maps and /proc/cpuinfo natively, so the maps
+filter (0008, 0029) gave them the phone's answer for the maps and
+nothing for the cpuinfo.
+
+WHO GETS IT
+
+Only the processes the path policy arms: the packages on the app list.
+The whole system reads /proc/cpuinfo -- the framework, lmkd, ART, the
+port's own instruments -- and a global rewrite would lie to all of them.
+So the answer is per process, exactly as the meminfo body is (0017), and
+the guest is covered by that rule: the translator runs inside the game's
+own process, so the guest's reads carry the game's name and uid.
+
+HOW THE BODY IS READ
+
+The file is read when /proc/cpuinfo is OPENED, in the reader's own
+context, and it is read as the port's own: the kernel opens it with the
+kernel's credentials, so the path policy -- which hides a path from an
+armed process -- does not hide the port's own answer from the very app
+it is for.  The read may sleep -- it faults the file in -- so it
+happens in the open and not in the show: a seq_file's show is called
+with the file's own lock held.
+
+The port's own answer is opened with single_open(), and the ordinary
+path with seq_open(): single_release() frees the operations
+single_open() allocated, and it would free a static pointer on the
+ordinary path, so the two paths have two releases.
+
+THE SWITCH
+
+The answer is off unless the command line says so:
+
+  aopc_fake_cpuinfo
+
+and the command line is out of the app's reach: /proc/cmdline is root
+only (patch 0018) and the kernel log is dmesg_restrict=1.
+---
+ fs/Makefile       |   1 +
+ fs/aopc_cpuinfo.c | 151 ++++++++++++++++++++++++++++++++++++++++++++++
+ fs/aopc_cpuinfo.h |  30 +++++++++
+ fs/proc/cpuinfo.c |  64 +++++++++++++++++++-
+ 4 files changed, 245 insertions(+), 1 deletion(-)
+ create mode 100644 fs/aopc_cpuinfo.c
+ create mode 100644 fs/aopc_cpuinfo.h
+
+diff --git a/fs/Makefile b/fs/Makefile
+index 94c96666e979..bad8a10012c6 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -18,6 +18,7 @@ obj-y :=	open.o read_write.o file_table.o super.o \
+ 		kernel_read_file.o mnt_idmapping.o remap_range.o pidfs.o \
+ 		file_attr.o fserror.o nullfs.o failfs.o
+ 
++obj-y			+= aopc_cpuinfo.o
+ obj-y			+= aopc_meminfo.o
+ obj-y			+= aopc_path_policy.o
+ 
+diff --git a/fs/aopc_cpuinfo.c b/fs/aopc_cpuinfo.c
+new file mode 100644
+index 000000000000..05acb1f8594b
+--- /dev/null
++++ b/fs/aopc_cpuinfo.c
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * aopc: the cpuinfo body an armed app reads.
++ *
++ * WHY THIS IS HERE
++ *
++ * /proc/cpuinfo is the one file that names the machine in every line of
++ * it, and on this port every line names a PC:
++ *
++ *   vendor_id	: GenuineIntel
++ *   cpu family	: 6
++ *   model		: 186
++ *   model name	: 13th Gen Intel(R) Core(TM) i5-1340P
++ *   flags		: fpu vme de pse tsc msr pae mce cx8 apic ... (hundreds)
++ *   address sizes	: 46 bits physical, 57 bits virtual
++ *   power management: ts ttp tm hwpstate ...
++ *
++ * A phone's answer is its own chip's, and the port's own file IS that
++ * answer: /system/etc/aopccpu/cpuinfo.arm64.txt, the capture of a real
++ * Snapdragon 8 Gen 2 (SM8550) -- the very file the translator serves to
++ * the GUEST as the guest's /proc/cpuinfo.  So the host side and the guest
++ * side are told the same thing, and the file is the truth for both.
++ *
++ * The port's own record has the measurement (2026-12-22): read as the
++ * game's own uid, the HOST side of the file says "vendor_id : GenuineIntel"
++ * and "model name : 13th Gen Intel(R) Core(TM) i5-1340P", while the
++ * guest's side says the tablet's own eight Qualcomm cores.  The guest's
++ * half was closed long ago (the bridge serves it the file); the host's
++ * half was open, and the host's half is what the crash reporters read --
++ * they are host-side x86_64 code inside the game's own process, and they
++ * read /proc/self/maps and /proc/cpuinfo natively.
++ *
++ * WHO GETS IT
++ *
++ * Only the processes the path policy arms: the packages on the app list.
++ * The whole system reads /proc/cpuinfo -- the framework, lmkd, ART, the
++ * port's own instruments -- and a global rewrite would lie to all of
++ * them.  So the answer is per process, exactly as the meminfo body is.
++ *
++ * HOW THE BODY IS READ
++ *
++ * The file is read when /proc/cpuinfo is OPENED, in the reader's own
++ * context, and it is read as the port's own: the kernel opens it with
++ * the kernel's credentials, so the read is the port's read and not the
++ * app's.
++ *
++ * The read may sleep -- it faults the file in -- so it happens in the
++ * open and not in the show: a seq_file's show is called with the file's
++ * own lock held.
++ *
++ * THE SWITCH
++ *
++ * The answer is off unless the command line says so:
++ *
++ *   aopc_fake_cpuinfo
++ *
++ * and the command line is out of the app's reach: /proc/cmdline is root
++ * only (patch 0018) and the kernel log is dmesg_restrict=1.
++ */
++#include <linux/cred.h>
++#include <linux/errno.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include "aopc_cpuinfo.h"
++#include "aopc_path_policy.h"
++
++/*
++ * How much of the body is taken.  The capture is about a kilobyte; this
++ * is the ceiling, and a body that does not fit is cut and not refused:
++ * the processor blocks are at the top, and a cut body is still a
++ * cpuinfo.
++ */
++#define AOPC_CPUINFO_MAX 8192
++
++static bool aopc_cpuinfo_set;
++
++/*
++ * The parameter.  The name has no '=' -- it is a switch, like
++ * aopc_fake_uname -- and the handler returns non-zero for "handled".
++ */
++static int __init aopc_fake_cpuinfo_setup(char *s)
++{
++	aopc_cpuinfo_set = true;
++	pr_info("aopc_fake_cpuinfo: the apps are told the phone's own cpuinfo\n");
++	return 1;
++}
++__setup("aopc_fake_cpuinfo", aopc_fake_cpuinfo_setup);
++
++/*
++ * Does the reader get the port's own answer?
++ *
++ * The armed set is the path policy's: the packages on the app list, and
++ * nothing else.  The port's own tools read the cpuinfo as root and keep
++ * the port's own truth, which is what the person debugging it needs.
++ */
++bool aopc_cpuinfo_for_app(void)
++{
++	return aopc_cpuinfo_set && aopc_path_policy_armed_current();
++}
++
++char *aopc_cpuinfo_read_body(void)
++{
++	const struct cred *cred;
++	struct file *file;
++	char *buf;
++	loff_t pos = 0;
++	ssize_t n;
++
++	buf = kmalloc(AOPC_CPUINFO_MAX + 1, GFP_KERNEL);
++	if (!buf)
++		return NULL;
++
++	/*
++	 * The read is the port's own.  The kernel opens the file with the
++	 * kernel's credentials, so the path policy -- which hides a path
++	 * from an ARMED process -- does not hide the port's own answer
++	 * from the very app it is for.
++	 */
++	cred = override_creds(kernel_cred());
++	file = filp_open(AOPC_CPUINFO_BODY, O_RDONLY, 0);
++	revert_creds(cred);
++
++	if (IS_ERR(file)) {
++		kfree(buf);
++		return NULL;
++	}
++
++	n = kernel_read(file, buf, AOPC_CPUINFO_MAX, &pos);
++	filp_close(file, NULL);
++	if (n <= 0) {
++		kfree(buf);
++		return NULL;
++	}
++	buf[n] = 0;
++
++	/*
++	 * A body with no processor block claims nothing, and nothing is
++	 * claimed: without this the answer would be a file with no
++	 * "processor" line in it, which is not a cpuinfo at all.
++	 */
++	if (!strstr(buf, "processor\t: ")) {
++		kfree(buf);
++		return NULL;
++	}
++
++	return buf;
++}
+diff --git a/fs/aopc_cpuinfo.h b/fs/aopc_cpuinfo.h
+new file mode 100644
+index 000000000000..512b72821ebb
+--- /dev/null
++++ b/fs/aopc_cpuinfo.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _FS_AOPC_CPUINFO_H
++#define _FS_AOPC_CPUINFO_H
++
++#include <linux/types.h>
++
++/*
++ * The port's own cpuinfo body: the file the IMAGE carries and the
++ * translator reads -- the guest's own /proc/cpuinfo is that file, byte
++ * for byte.  It is read on the app's behalf, with the kernel's own
++ * credentials, so a rule of the path policy cannot hide the port's own
++ * answer from the very app it is for.
++ */
++#define AOPC_CPUINFO_BODY "/system/etc/aopccpu/cpuinfo.arm64.txt"
++
++/*
++ * Does the reader get the port's own answer?  The answer is off unless
++ * the command line says so (aopc_fake_cpuinfo), and it is served to the
++ * apps the path policy arms -- and to nothing else.
++ */
++bool aopc_cpuinfo_for_app(void);
++
++/*
++ * The body, read out of the port's own file: NULL when there is none (no
++ * file, no read, no memory), and the body -- NUL-terminated -- when there
++ * is one.  The caller frees it.
++ */
++char *aopc_cpuinfo_read_body(void);
++
++#endif /* _FS_AOPC_CPUINFO_H */
+diff --git a/fs/proc/cpuinfo.c b/fs/proc/cpuinfo.c
+index f38bda5b83ec..9c0325ad3362 100644
+--- a/fs/proc/cpuinfo.c
++++ b/fs/proc/cpuinfo.c
+@@ -4,20 +4,82 @@
+ #include <linux/init.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/string.h>
++
++#include "../aopc_cpuinfo.h"
+ 
+ extern const struct seq_operations cpuinfo_op;
+ 
++/*
++ * The port's own answer, for an armed app.
++ *
++ * The body is what the port ships: the capture of a real SM8550, the
++ * same file the translator serves to the guest.  It was read when the
++ * file was OPENED, in the reader's own context, and it is the seq_file's
++ * own private data.
++ */
++static int cpuinfo_show_port(struct seq_file *m, void *v)
++{
++	const char *body = m->private;
++
++	if (body)
++		seq_write(m, body, strlen(body));
++	return 0;
++}
++
+ static int cpuinfo_open(struct inode *inode, struct file *file)
+ {
++	char *body = NULL;
++	int err;
++
++	/*
++	 * The open: the body is read HERE, in the reader's own context.
++	 *
++	 * The read may sleep -- it faults the file in -- and a seq_file's
++	 * show is called with the file's own lock held, so the file is
++	 * read once, when it is opened, and the show only writes what was
++	 * read.
++	 */
++	if (aopc_cpuinfo_for_app())
++		body = aopc_cpuinfo_read_body();
++
++	if (body) {
++		/* the port's own answer, and not the host's */
++		err = single_open(file, cpuinfo_show_port, body);
++		if (err)
++			kfree(body);
++		return err;
++	}
++
+ 	return seq_open(file, &cpuinfo_op);
+ }
+ 
++/*
++ * The release: the body is freed here, and only here.
++ *
++ * The port's own answer was opened with single_open(), and
++ * single_release() frees the operations single_open() allocated.  The
++ * ordinary path uses the static ones, and single_release() would free a
++ * static pointer -- so the two paths have two releases.
++ */
++static int cpuinfo_release(struct inode *inode, struct file *file)
++{
++	struct seq_file *m = file->private_data;
++
++	if (m->private) {
++		kfree(m->private);
++		m->private = NULL;
++		return single_release(inode, file);
++	}
++	return seq_release(inode, file);
++}
++
+ static const struct proc_ops cpuinfo_proc_ops = {
+ 	.proc_flags	= PROC_ENTRY_PERMANENT,
+ 	.proc_open	= cpuinfo_open,
+ 	.proc_read_iter	= seq_read_iter,
+ 	.proc_lseek	= seq_lseek,
+-	.proc_release	= seq_release,
++	.proc_release	= cpuinfo_release,
+ };
+ 
+ static int __init proc_cpuinfo_init(void)
+-- 
+2.56.1
+

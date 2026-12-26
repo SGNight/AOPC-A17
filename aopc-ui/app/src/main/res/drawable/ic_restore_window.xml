@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Material "close_fullscreen" icon: four corner brackets pointing INWARD, which is
+     what "leave fullscreen" looks like. Hand-written for this port: the AOSP tree has no
+     stock vector for it, and the stock copies the other drawables use are inlined white
+     because com.android.internal.R is not reachable from this module. The tint is applied
+     by the Compose Icon, so the fill is plain white here. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    >
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5,16h3v3h2v-3h3v-2H8v-3H6v3H5V16zM19,8h-3v3h-2V8h-3v2h3v3h2v-3h3V8z" />
+</vector>

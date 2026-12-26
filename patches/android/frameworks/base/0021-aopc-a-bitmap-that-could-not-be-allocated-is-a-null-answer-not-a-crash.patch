@@ -1,0 +1,37 @@
+From 78243b20644734dda19704387b3d14185ea00e61 Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Fri, 11 Dec 2026 21:35:30 +0530
+Subject: [PATCH] aopc: a bitmap that could not be allocated is a null answer,
+ not a crash
+
+Change-Id: I3f20d02590b01b07027b4987bc5baade53e58a67
+---
+ libs/hwui/jni/Bitmap.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/libs/hwui/jni/Bitmap.cpp b/libs/hwui/jni/Bitmap.cpp
+index f625d2cc4fb9a..b2f89f0fa1362 100644
+--- a/libs/hwui/jni/Bitmap.cpp
++++ b/libs/hwui/jni/Bitmap.cpp
+@@ -262,6 +262,21 @@ jobject createBitmap(JNIEnv* env, Bitmap* bitmap, int bitmapCreateFlags, jbyteAr
+         GetMethodIDOrDie(env, gBitmap_class,
+             "<init>", "(JJJIIIZ[BLandroid/graphics/NinePatch$InsetStruct;Z)V");
+ 
++    // The source bitmap can be NULL: Bitmap_copyAshmemImpl returns NULL when
++    // the pixel allocator cannot give it a region, and on a kernel with no
++    // /dev/ashmem that is every ashmem copy.  The old code went straight to
++    // bitmap->info() and the process died with SIGSEGV at offset 0x88 -- the
++    // fault address of the field it read (measured: 26 tombstones of one
++    // signature on the port, docs/codm/data/measured-ashmem-crash.txt).
++    //
++    // A null Bitmap is an answer the Java caller can carry: the caller gets
++    // null and throws, in Java, where the framework catches it.  A null
++    // pointer dereference is not an answer at all.
++    if (bitmap == nullptr) {
++        ALOGW("createBitmap: there is no bitmap to wrap; the caller gets null\n");
++        return nullptr;
++    }
++
+     bool isMutable = bitmapCreateFlags & kBitmapCreateFlag_Mutable;
+     bool isPremultiplied = bitmapCreateFlags & kBitmapCreateFlag_Premultiplied;
+     // The caller needs to have already set the alpha type properly, so the

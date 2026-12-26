@@ -1,0 +1,17 @@
+# The blindfold's own property.
+#
+# The desktop shell's switch writes it through the framework, and the dispatcher reads it:
+# the property is the port's statement that one app sees the tablet's touch screen and
+# nothing else.
+#
+# It is a property of its own because system_server has to write it, and an unlisted
+# property takes the default label -- and only init may set that one:
+#
+#     neverallow { domain -init } default_prop:property_service set;
+#
+# The label is the public kind so that the port's own tools can write it too (adb shell
+# setprop, tools/aopc-input-mask.sh). No app may: the privileged apps are shut out of every
+# property (neverallow priv_app_all property_type:property_service set;) and the untrusted
+# ones are shut out of the property service.
+system_public_prop(aopc_blindfold_prop)
+allow { system_server shell } aopc_blindfold_prop:property_service set;

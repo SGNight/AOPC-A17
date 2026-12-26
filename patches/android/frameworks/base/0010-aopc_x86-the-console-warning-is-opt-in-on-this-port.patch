@@ -1,0 +1,86 @@
+From 443aef500e665cfe73adc68177d2b709c3474c41 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Sat, 31 Oct 2026 09:03:30 +0530
+Subject: [PATCH] aopc_x86: the console warning is opt-in on this port
+
+AOSP posts an ongoing "Serial console enabled / Performance is impacted. To
+disable, check bootloader." notification at every boot when init's console
+service is running. On this port it is the one notification the user cannot get
+rid of: it is setOngoing(true), so a swipe does not dismiss it, and "Clear all"
+does not touch ongoing notifications. It is posted once at systemBoot() and
+survives until the next reboot.
+
+The message is also wrong here, three times over.
+
+There is no UART. The 8250 driver is not built, so there is no /dev/ttyS0; the
+kernel command line is "console=tty0" and no GRUB entry passes console=ttyS0 --
+all four entries in tools/mkdisk.sh pass console=tty0, and the verbose entries
+that used to pass console=ttyS0,115200 dropped it when the serial port was
+removed from the kernel. init's console service therefore holds the *virtual*
+console, not a serial port.
+
+"check bootloader" points at the one thing that has nothing to do with it. The
+bootloader never starts the console. init does, because ro.debuggable=1 on a
+userdebug build: system/core/rootdir/init.rc has "on init && property:
+ro.debuggable=1" -> "start console", and this port's build is always userdebug.
+The trigger is a build type, not a bootloader setting.
+
+And the warning is about a performance cost that does not exist here: AOSP's
+premise is that a UART is a slow link that every byte costs. There is no UART.
+
+The debugging capability is not what is wrong, so it stays. The console services
+keep running -- aopc-console on tty0, console-tty2 and console-tty3 on the
+virtual terminals -- and the USB serial console is still available when it is
+enabled. That one really does take a USB port, which is the cost the message
+was gesturing at, but it is the user's choice to make and the notification does
+not describe it. Only the message goes.
+
+The warning is now opt-in through persist.aopc.console_notification. The
+default is off, because this is the port's build and not stock; setting the
+property to 1 restores AOSP's behaviour exactly.
+
+Change-Id: I7b3c9e14a5d2f6081ce43b7d9a0f2e5c6d81a37
+---
+ .../server/am/ActivityManagerService.java     | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index a8d7bb877fceb..55c94c91ff0fd 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -6524,6 +6524,35 @@ public class ActivityManagerService extends IActivityManager.Stub
+     }
+ 
+     private void showConsoleNotificationIfActive() {
++        // AOPC_x86: the console warning is opt-in on this port.
++        //
++        // AOSP reads "init's console service is running" as "a UART is on" and posts an
++        // ongoing "Serial console enabled / Performance is impacted. To disable, check
++        // bootloader." warning. On this port that is wrong three times over:
++        //
++        // 1. There is no UART. The 8250 driver is not built (no /dev/ttyS0), the kernel
++        //    command line is "console=tty0" and no GRUB entry passes console=ttyS0, so
++        //    init's console service holds the *virtual* console, not a serial port.
++        // 2. "check bootloader" points at the one thing that has nothing to do with it. The
++        //    bootloader never starts the console; init does, because ro.debuggable=1 on a
++        //    userdebug build (system/core/rootdir/init.rc: "on init && property:
++        //    ro.debuggable=1" -> "start console").
++        // 3. It is setOngoing(true), so it cannot be swiped away, and "Clear all" does not
++        //    touch ongoing notifications either. It is posted once at boot and stays until
++        //    the next reboot -- the one notification on this build that the user cannot get
++        //    rid of.
++        //
++        // The debugging capability is not what is wrong here, so it stays: the console
++        // services keep running (aopc-console on tty0, console-tty2 and console-tty3 on the
++        // virtual terminals, and the USB serial console when it is enabled -- that one does
++        // take a USB port, which is the real cost the message was gesturing at). Only the
++        // message goes.
++        //
++        // Set persist.aopc.console_notification=1 to get AOSP's behaviour back. The default
++        // is off because this is the port's build, not stock.
++        if (!SystemProperties.getBoolean("persist.aopc.console_notification", false)) {
++            return;
++        }
+         if (!SystemProperties.get("init.svc.console").equals("running")) {
+             return;
+         }

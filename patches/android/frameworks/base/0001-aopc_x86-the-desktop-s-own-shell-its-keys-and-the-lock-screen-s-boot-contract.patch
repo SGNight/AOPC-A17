@@ -1,0 +1,1060 @@
+From c6f5c0686a1b64c1d229d326cb79ea652ff239ba Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Mon, 12 Oct 2026 07:53:10 +0530
+Subject: [PATCH] aopc_x86: the desktop's own shell, its keys and the lock screen's boot contract
+
+The port's own shell is linked into SystemUI, the boot does not mount the
+public volumes on its own, and the desktop's own keys and the lock screen
+have a contract the boot order can ask about: 'the keyguard is showing' is
+false both before the keyguard has ever been shown and after the user has
+dismissed it, so it cannot answer the question the boot order needs
+answered -- has the lock screen been up yet. The delegate sets
+sys.aopc.keyguard_shown=1 when the keyguard comes up, and also when there
+is no keyguard to come up, so a reader is never left waiting for a lock
+screen that is not coming.
+
+--- aopc_x86: link the AOPC desktop shell into SystemUI
+
+Builds the desktop overlay (dock, app drawer, action centre) as an AOPCUIShared
+static library inside SystemUI and starts it from AopcUiStartable, a guarded
+CoreStartable, so it shares SystemUI's classloader.
+
+Change-Id: I06b37384774f9b016c5609a59d5cfcad9b96f6fe
+
+--- aopc_x86: no boot-time auto-mount of public volumes
+
+vold exposes the host's GPT basic-data and MBR FAT partitions as Android storage,
+which on a dual-boot PC is typically the other OS's Data partition. Auto-mounting
+those during boot lets anything with storage access write to it before the user
+has asked for anything.
+
+Suppress automatic public-volume mounting until boot completes. A later,
+user-initiated mount still works, and the volume policy that makes non-boot-disk
+volumes read-only handles the write side.
+
+Change-Id: Id67189909a7ad5bbad740ad5517ee07c24f7c8c6
+
+--- aopc_x86: the desktop's own keys, the power menu and the lock screen's boot contract
+
+The desktop's own keys and the lock screen's boot contract were four separate changes in the port's history. They belong together -- the keyboard, the power menu and the boot order all end in the same place, the lock screen -- and three of them touch the same file, so they are one patch here.
+
+Four successive iterations of the same work, squashed. The original series added
+a Win-tap-to-HOME binding and then removed it again two commits later, so any
+reader applying the old patches saw a binding appear and vanish for no stated
+reason. Squashed, the net effect is what was actually wanted.
+
+PhoneWindowManager gains:
+  - Alt+F4 closes the foreground activity
+  - Escape walks back through the recents/task stack
+  - Alt+Fn opens the console (tty)
+  - long-press Power sleeps
+
+and drops the Ctrl+Tab recents switcher, which fights with the AOPC dock's own
+recents button.
+
+PhoneWindowManager also no longer binds the Meta/Win key at all: a lone Win tap
+belongs to SystemUI, which registers the accessibility ALL_APPS action and drives
+the desktop drawer from it. Binding it here meant the gesture framework never saw
+the key, so launchAllAppsAction() was unreachable.
+
+Supporting changes: GestureDetector and View get the extra gesture entry points
+the shortcut dispatch needs, and KeyGestureController stops consuming the
+gestures the hardware keyboard already reports.
+
+Two PC keyboard conventions, and one of them is a deliberate absence.
+
+Esc now does one thing: leave an exclusive-fullscreen task for a maximized
+freeform window. It used to inject BACK whenever there was no fullscreen to
+leave, so repeated Esc walked the activity stack, closed apps and reset the
+desktop -- Esc read as "closed everything". Verified on the ThinkPad: the first
+Esc unfullscreened and every Esc after that was a Back. Navigation Back is the
+taskbar button (aopc-ui), which is what acts on the app in front.
+
+Backspace is NOT remapped to Back, although an earlier revision of this patch
+did exactly that. The guard for "the user is typing" has to come from somewhere,
+and the only signal at interceptKeyBeforeQueueing is
+WindowManagerInternal.getInputMethodWindowVisibleHeight -- the IME window's
+height. On a machine with a hardware keyboard that is permanently 0:
+Settings.Secure.SHOW_IME_WITH_HARD_KEYBOARD defaults to 0
+(frameworks/base/packages/SettingsProvider/res/values/defaults.xml), and
+PhoneWindowManager only sets hardKeyboardHidden for a NOKEYS keyboard, so
+InputMethodService.onEvaluateInputViewShown() is false and
+onShowInputRequested() returns false for every request, explicit or not. The IME
+never shows, so the guard never fires -- every Backspace became a Back in every
+text field in every app, and the one case the guard was written for was the one
+it broke. The taskbar Back button already covers the convention, so Backspace
+goes back to being a delete key. Re-adding it needs a "the focused window has an
+editor" query, which does not exist at this point in the input path.
+
+injectKeyPress() went with the case. It synthesized the down+up pair for
+Esc-as-Back, and Esc stopped using it a commit earlier, so the Backspace case was
+its last caller -- which is why nothing in this tree calls it now.
+
+Applies on top of pc-x86_64-keyboard-shortcuts.patch, which left Backspace stock
+to keep text deletion.
+
+The lock screen came up with nothing saying that the system was still
+starting, and the message that says it -- the stock "Tablet is starting..."
+-- was either behind the lock screen or gone.
+
+It is gone because nothing shows it. showBootMessage() has no caller in
+A17: a tree-wide search of the tree finds only the definition, the two
+plumbing hops through WindowManagerService and ActivityManagerService, and
+the two test fakes. The other string with the same text, the user unlock
+progress in UserController, is a label that goes into a progress report
+that nothing turns into an interface. So the platform's "starting"
+message is dead code, and this device has no boot animation to cover the
+wait either.
+
+The platform's own machinery is used instead. showBootMessage() puts up
+a TYPE_BOOT_PROGRESS window, which is above TYPE_NOTIFICATION_SHADE, so
+it is drawn in front of the keyguard, and the first call turns the
+screen on, which is what a boot animation does on a phone. The platform
+takes the message down when the system is booted
+(enableScreenAfterBoot -> hideBootMessagesLocked), so it is up while the
+system is starting and gone afterwards. It is allowed on the first boot
+as well: the stock gate is !mFirstBoot, because a phone covers that wait
+with its boot animation, and this device has none.
+
+Two things about the dialog are changed. It no longer consumes every
+event: the stock dialog swallows touches and keys "to avoid it trying to
+do things too early in boot", which on this device leaves the lock
+screen unusable while the system starts -- the lock screen is what the
+user has to interact with, and it takes Enter or a swipe from the
+bottom. Returning false lets the dispatcher fall through to the window
+below. And the screen behind it is no longer dimmed: the message is
+meant to be read over the lock screen, not instead of it.
+
+Putting the message up turned out to need three things that are not
+obvious, and each of them killed system_server until it was found. The
+call has to come after onInitReady(), because PhoneWindowManager creates
+its handler in init() and showBootMessage() posts to it; called earlier
+the post throws an NPE. It has to come after the font map is there,
+because the message is a text window and the optimized boot-time font
+loading leaves the map to FontManagerService, which starts further down:
+without a map the title cannot be inflated and Typeface.getNativeInstance()
+throws "The Typeface is not fully initialized." The map is loaded here,
+the same way the platform loads it when that optimization is off. And it
+has to come after the input method manager service, because a window asks
+for it when it is created -- ViewRootImpl takes an InputMethodManager for
+the handwriting initiator -- and without it the window throws
+"IInputMethodManager is not available".
+
+And the message can no longer take system_server down with it. The stock
+code lets an exception out of the dialog creation, and an exception there
+is fatal: it kills system_server, which looks like a boot animation that
+never goes away, because the crash loops and the message goes up again on
+every restart. The dialog is now put up in a helper that the caller
+catches around, so a boot message that cannot be shown is only a missing
+message.
+
+Two ways to lock a PC, neither of which existed here.
+
+Win+L. AOSP has the gesture (KEY_GESTURE_TYPE_LOCK_SCREEN) and the action for
+it (lockNow, which shows the keyguard), but the only key that triggers it is
+the dedicated KEYCODE_LOCK, which no PC keyboard has. The chord was never
+wired up, so the one shortcut every desktop user reaches for did nothing.
+The keyguard comes up, and the port's own gestures unlock it (Enter, or a
+swipe from the bottom).
+
+The lock path is the framework's own: WM#lockNow() posts the screen-lock
+timeout, which reaches KeyguardService#doKeyguardTimeout(), and that calls
+DeviceEntryInteractor.lockNow() -- the port's scene keyguard. Measured on
+the device: "Scene changed: gone -> lockscreen, reason: lock now with SWIPE
+auth method, reason: doKeyguardTimeout".
+
+The power menu. AOSP's global action list is a phone's list: emergency,
+lockdown, power, restart, logout, screenshot, bugreport. The device
+overlay trims it to the three a desktop has -- lock, power, restart, in
+that order -- and two of the stock guards had to move for the Lock
+button to show at all:
+
+  * LOCK was on the unprovisioned-device blocklist. "Unprovisioned" means
+    no account and no credential, and AOSP reads that as "there is nothing
+    to lock". On this port there IS something to lock: the lock screen
+    takes Enter or a swipe and asks for no credential, and the machine
+    keeps running behind it.
+
+  * The Lock action was hidden on a device without a secure lock, for
+    the same reason. It is shown here, and it locks. The guard that hid
+    it was in GlobalActionsDialogLite's LockAction: it asked for a secure
+    keyguard method, which this port does not have, so the entry never
+    appeared in the menu that the power key opens.
+
+  * The action itself does not wait for a credential either: it is shown
+    whether or not the device has one.
+
+DeviceEntryInteractor.lockNow already covers the no-credential case: it
+cannot lock through the device unlock interactor, so it moves the scene to
+the lockscreen itself.
+
+Esc leaves fullscreen. The GEOMETRY of the restored window is the desktop
+shell's business -- the shell decides how big a window is, where it sits
+and what its title bar looks like -- so the key is routed to the shell
+instead of being resolved here.
+
+The old code flipped the task's windowing mode and left the bounds alone.
+A task that was fullscreen keeps its fullscreen bounds when it becomes
+freeform, so the app stayed exactly where it was at exactly the same size:
+the mode changed and nothing on the screen did. Measured on the port
+(2026-12-10): Esc in a fullscreen game left the game filling the display,
+with no title bar and no way back to a window.
+
+The action is not a protected broadcast, so the shell checks the sender's
+uid before it acts on the token the broadcast carries.
+
+Change-Id: Iea65c7c13e21d43c384037db3c21e50eeb7c2090
+---
+ core/java/android/view/GestureDetector.java        |  10 +-
+ core/java/android/view/View.java                   |  10 +-
+ packages/SystemUI/Android.bp                       |   4 +
+ .../android/systemui/dagger/SystemUIModule.java    |   7 +
+ .../globalactions/GlobalActionsDialogLite.java     |  16 +-
+ .../repository/impl/GlobalActionsRepositoryImpl.kt |   9 +-
+ .../ui/viewmodel/LockGlobalActionViewModel.kt      |  50 ++--
+ .../com/android/server/StorageManagerService.java  |  17 ++
+ .../android/server/input/KeyGestureController.java |  23 +-
+ .../android/server/policy/PhoneWindowManager.java  | 329 +++++++++++++++++----
+ .../policy/keyguard/KeyguardServiceDelegate.java   |  43 +++
+ services/java/com/android/server/SystemServer.java |  57 +++-
+ 12 files changed, 474 insertions(+), 101 deletions(-)
+diff --git a/core/java/android/view/GestureDetector.java b/core/java/android/view/GestureDetector.java
+index 03465df9a4834..974424bac9250 100644
+--- a/core/java/android/view/GestureDetector.java
++++ b/core/java/android/view/GestureDetector.java
+@@ -857,9 +857,12 @@ public class GestureDetector {
+         final int actionButton = ev.getActionButton();
+         switch (ev.getActionMasked()) {
+             case MotionEvent.ACTION_BUTTON_PRESS:
++                // PC-x86_64: right-click acts as touch-and-hold (see View's
++                // performButtonActionOnTouchDown): no instant context menu on
++                // BUTTON_SECONDARY, so a hold and a tap never double-fire.
++                // Stylus barrel button keeps its instant menu.
+                 if (mContextClickListener != null && !mInContextClick && !mInLongPress
+-                        && (actionButton == MotionEvent.BUTTON_STYLUS_PRIMARY
+-                        || actionButton == MotionEvent.BUTTON_SECONDARY)) {
++                        && actionButton == MotionEvent.BUTTON_STYLUS_PRIMARY) {
+                     if (mContextClickListener.onContextClick(ev)) {
+                         mInContextClick = true;
+                         mHandler.removeMessages(LONG_PRESS);
+@@ -870,8 +873,7 @@ public class GestureDetector {
+                 break;
+ 
+             case MotionEvent.ACTION_BUTTON_RELEASE:
+-                if (mInContextClick && (actionButton == MotionEvent.BUTTON_STYLUS_PRIMARY
+-                        || actionButton == MotionEvent.BUTTON_SECONDARY)) {
++                if (mInContextClick && actionButton == MotionEvent.BUTTON_STYLUS_PRIMARY) {
+                     mInContextClick = false;
+                     mIgnoreNextUpEvent = true;
+                 }
+diff --git a/core/java/android/view/View.java b/core/java/android/view/View.java
+index 4e910b69d1be7..4dd6060a2af52 100644
+--- a/core/java/android/view/View.java
++++ b/core/java/android/view/View.java
+@@ -8469,9 +8469,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+     protected boolean performButtonActionOnTouchDown(MotionEvent event) {
+         if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+             (event.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {
+-            showContextMenu(event.getX(), event.getY());
++            // PC-x86_64: right-click acts as touch-and-hold, not an instant
++            // menu. Let the DOWN continue so a hold fires long-press through
++            // the normal checkForLongClick path, but cancel the UP so a quick
++            // right-click can never tap-activate. (The instant context menu
++            // that used to fire here moved to the hold path with everything
++            // else; BUTTON_PRESS context clicks are disabled in
++            // GestureDetector accordingly.)
+             mPrivateFlags |= PFLAG_CANCEL_NEXT_UP_EVENT;
+-            return true;
++            return false;
+         }
+         return false;
+     }
+diff --git a/packages/SystemUI/Android.bp b/packages/SystemUI/Android.bp
+index 6a43c86aec1f6..5322be0a5574b 100644
+--- a/packages/SystemUI/Android.bp
++++ b/packages/SystemUI/Android.bp
+@@ -686,6 +686,10 @@ android_library {
+         "view_capture",
+         "wifi_aconfig_flags_lib",
+         "wm_shell_protolog-groups",
++        // AOPC desktop overlay (taskbar/all-apps/action-center/overview). Linked in rather
++        // than shipped as a SystemUI plugin: the plugin classloader force-resolves
++        // androidx.compose from the host, whose compose-ui dex has no $stable markers.
++        "//vendor/aopc/aopcui/app:AOPCUIShared",
+     ],
+     enable_ksp: true,
+     // Declares the relative path containing checked-in historical Room schemas,
+diff --git a/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java b/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
+index ac9e272a6f99e..2c79375413dfb 100644
+--- a/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
++++ b/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
+@@ -105,6 +105,7 @@ import com.android.systemui.navigationbar.NavigationBarComponent;
+ import com.android.systemui.navigationbar.gestural.dagger.GestureModule;
+ import com.android.systemui.notetask.NoteTaskModule;
+ import com.android.systemui.people.PeopleModule;
++import com.aopc.systemui.AopcUiStartable;
+ import com.android.systemui.personalcontext.dagger.PersonalContextModule;
+ import com.android.systemui.personalcontext.dagger.PersonalContextModuleCompat;
+ import com.android.systemui.plugins.BcSmartspaceConfigPlugin;
+@@ -345,6 +346,12 @@ public abstract class SystemUIModule {
+     @Dependencies
+     abstract Map<Class<?>, Set<Class<? extends CoreStartable>>> startableDependencyMap();
+ 
++    /** AOPC desktop overlay (taskbar / all-apps / action center / overview). */
++    @Binds
++    @IntoMap
++    @ClassKey(AopcUiStartable.class)
++    public abstract CoreStartable bindAopcUiStartable(AopcUiStartable impl);
++
+     @Binds
+     abstract BootCompleteCache bindBootCompleteCache(BootCompleteCacheImpl bootCompleteCache);
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java b/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java
+index a6f4fc343728e..7254da8770ec7 100644
+--- a/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java
++++ b/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java
+@@ -1508,10 +1508,18 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
+ 
+         @Override
+         public boolean shouldShow() {
+-            // Only show the lock button when the device can show a lock screen and the device is
+-            // unlocked.
+-            return mKeyguardStateController.isMethodSecure()
+-                    && mKeyguardStateController.isUnlocked();
++            // PC-x86_64: the Lock action does not wait for a secure lock screen.
++            //
++            // AOSP shows it only when the keyguard method is secure: on a phone without a
++            // credential there is nothing to lock, so the button would be a lie. On this port
++            // there IS something to lock -- the lock screen takes Enter or a swipe from the
++            // bottom and asks for no credential, and the machine keeps running behind it --
++            // and the power menu is where a desktop user looks for it.
++            //
++            // The device still has to be unlocked for the action to mean anything, and the
++            // dialog hides every action that is not allowed during the keyguard anyway
++            // (showDuringKeyguard() is false above).
++            return mKeyguardStateController.isUnlocked();
+         }
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/globalactions/data/repository/impl/GlobalActionsRepositoryImpl.kt b/packages/SystemUI/src/com/android/systemui/globalactions/data/repository/impl/GlobalActionsRepositoryImpl.kt
+index 38aebd4709cf8..cb125bfd3511e 100644
+--- a/packages/SystemUI/src/com/android/systemui/globalactions/data/repository/impl/GlobalActionsRepositoryImpl.kt
++++ b/packages/SystemUI/src/com/android/systemui/globalactions/data/repository/impl/GlobalActionsRepositoryImpl.kt
+@@ -59,7 +59,14 @@ constructor(@param:Application private val context: Context) : GlobalActionsRepo
+             GlobalActionType.SILENT,
+             GlobalActionType.USERS,
+             GlobalActionType.LOCKDOWN,
+-            GlobalActionType.LOCK,
++            // aopc_x86: LOCK is NOT blocked on an unprovisioned device.
++            //
++            // "Unprovisioned" means there is no account and no credential, and AOSP reads
++            // that as "there is nothing to lock". On this port there is a lock screen
++            // anyway -- it takes Enter or a swipe from the bottom, and no credential -- so
++            // the machine can be locked, and the power menu is where a desktop user
++            // expects to lock it. The action itself is visible on a device without a
++            // credential too; see LockGlobalActionViewModel.
+             GlobalActionType.SCREENSHOT,
+             GlobalActionType.LOGOUT,
+             GlobalActionType.SYSTEM_UPDATE,
+diff --git a/packages/SystemUI/src/com/android/systemui/globalactions/ui/viewmodel/LockGlobalActionViewModel.kt b/packages/SystemUI/src/com/android/systemui/globalactions/ui/viewmodel/LockGlobalActionViewModel.kt
+index 356fd18cb401c..4baa9f7f427f1 100644
+--- a/packages/SystemUI/src/com/android/systemui/globalactions/ui/viewmodel/LockGlobalActionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/globalactions/ui/viewmodel/LockGlobalActionViewModel.kt
+@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
+ import com.android.internal.R
+ import com.android.internal.logging.UiEventLogger
+ import com.android.systemui.authentication.domain.interactor.AuthenticationInteractor
++import com.android.systemui.authentication.shared.model.AuthenticationMethodModel
+ import com.android.systemui.common.shared.model.Icon
+ import com.android.systemui.deviceentry.domain.interactor.DeviceEntryInteractor
+ import com.android.systemui.globalactions.shared.model.GlobalActionType
+@@ -40,31 +41,40 @@ constructor(
+ 
+     override val state by
+         authenticationInteractor.authenticationMethod
+-            .map { it.isSecure.toUiState() }
++            .map { it.toUiState() }
+             .hydratedStateOf(
+                 traceName = "LockGlobalActionViewModel.state",
+                 initialValue =
+-                    authenticationInteractor.authenticationMethod.value.isSecure.toUiState(),
++                    authenticationInteractor.authenticationMethod.value.toUiState(),
+             )
+ 
+-    private fun Boolean.toUiState(): GlobalActionUiState {
+-        return if (this) {
+-            GlobalActionUiState.Visible(
+-                key = key,
+-                icon =
+-                    Icon.Resource(
+-                        resId = com.android.systemui.res.R.drawable.ic_global_actions_lockdown,
+-                        contentDescription = null,
+-                    ),
+-                textResId = R.string.global_action_unrestricted_lock,
+-                onClick = {
+-                    uiEventLogger.log(GlobalActionsEvent.GA_LOCK_PRESS)
+-                    deviceEntryInteractor.tryLockNow(debuggingReason = "LockGlobalAction")
+-                },
+-            )
+-        } else {
+-            GlobalActionUiState.Hidden(key = key)
+-        }
++    /**
++     * The Lock action, visible whether or not the device has a credential.
++     *
++     * AOSP hides it on a device without a secure lock: there is nothing to lock, so the
++     * button would be a lie. On this port there IS something to lock -- the lock screen
++     * takes Enter or a swipe from the bottom and asks for no credential -- and the machine
++     * keeps running behind it, which is exactly what the user is asking for when they walk
++     * away from the desk. So the action is shown, and it locks.
++     *
++     * `DeviceEntryInteractor.tryLockNow` already covers the no-credential case: it cannot
++     * lock through the device unlock interactor, so it moves the scene to the lockscreen
++     * itself.
++     */
++    private fun AuthenticationMethodModel.toUiState(): GlobalActionUiState {
++        return GlobalActionUiState.Visible(
++            key = key,
++            icon =
++                Icon.Resource(
++                    resId = com.android.systemui.res.R.drawable.ic_global_actions_lockdown,
++                    contentDescription = null,
++                ),
++            textResId = R.string.global_action_unrestricted_lock,
++            onClick = {
++                uiEventLogger.log(GlobalActionsEvent.GA_LOCK_PRESS)
++                deviceEntryInteractor.tryLockNow(debuggingReason = "LockGlobalAction")
++            },
++        )
+     }
+ 
+     @AssistedFactory
+diff --git a/services/core/java/com/android/server/StorageManagerService.java b/services/core/java/com/android/server/StorageManagerService.java
+index cbd4ad4a8c5c3..7923b10ccba0d 100644
+--- a/services/core/java/com/android/server/StorageManagerService.java
++++ b/services/core/java/com/android/server/StorageManagerService.java
+@@ -1734,6 +1734,23 @@ class StorageManagerService extends IStorageManager.Stub
+             }
+ 
+         } else if (vol.getType() == VolumeInfo.TYPE_PUBLIC) {
++            // AOPC: do not auto-mount ANY public volume during boot. On a bare-metal PC the
++            // only public volumes at boot belong to drives we did not boot from -- vold
++            // exposes the host's GPT basic-data and MBR FAT partitions as Android storage,
++            // which on a dual-boot machine is typically the shared Data partition.
++            //
++            // We do not need to single out "our" disk: this device's fstab is entirely
++            // private partitions (system, vendor, metadata, userdata), so nothing we boot
++            // from is a public volume and there is nothing to lose by suppressing the lot.
++            //
++            // The volumes are not lost, only deferred -- the user can still mount any of
++            // them from the UI, and vold mounts those read-only (see system/vold
++            // model/PublicVolume::doMount). Once boot has completed hotplug auto-mounts
++            // normally again.
++            if (!mBootCompleted) {
++                Slog.i(TAG, "Skipping automatic mount of " + vol + " during boot");
++                return;
++            }
+             // TODO: only look at first public partition
+             if (Objects.equals(StorageManager.UUID_PRIMARY_PHYSICAL, mPrimaryStorageUuid)
+                     && vol.getDisk().isDefaultPrimary()) {
+diff --git a/services/core/java/com/android/server/input/KeyGestureController.java b/services/core/java/com/android/server/input/KeyGestureController.java
+index c80532a5944fc..cebe307ce3598 100644
+--- a/services/core/java/com/android/server/input/KeyGestureController.java
++++ b/services/core/java/com/android/server/input/KeyGestureController.java
+@@ -1125,23 +1125,12 @@ final class KeyGestureController {
+                 }
+                 return true;
+             case KeyEvent.KEYCODE_TAB:
+-                if (firstDown) {
+-                    if (!mPendingHideRecentSwitcher) {
+-                        final int shiftlessModifiers =
+-                                event.getModifiers() & ~KeyEvent.META_SHIFT_MASK;
+-                        if (KeyEvent.metaStateHasModifiers(
+-                                shiftlessModifiers, KeyEvent.META_ALT_ON)) {
+-                            mPendingHideRecentSwitcher = true;
+-                            handleKeyGesture(deviceId, new int[]{keyCode},
+-                                    KeyEvent.META_ALT_ON,
+-                                    KeyGestureEvent.KEY_GESTURE_TYPE_RECENT_APPS_SWITCHER,
+-                                    KeyGestureEvent.ACTION_GESTURE_START, displayId,
+-                                    focusedToken, /* flags = */0, /* appLaunchData = */null,
+-                                    /* appAction = */null);
+-                            return true;
+-                        }
+-                    }
+-                }
++                // PC-x86_64: Alt+Tab recent-apps switcher REMOVED. Its
++                // thumbnail UI hard-freezes this hardware (caps-blink freeze
++                // on Alt+Tab and Ctrl+Tab alike); Win+Tab and Ctrl+Tab are
++                // intentionally kept and Tab itself passes through to apps
++                // for focus navigation. The Alt-release COMPLETE below is now
++                // dead (flag never set) and stays only to keep the diff small.
+                 break;
+             case KeyEvent.KEYCODE_ALT_LEFT:
+             case KeyEvent.KEYCODE_ALT_RIGHT:
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index c91c5d1cfd8a0..bdb78a86d849f 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -137,6 +137,7 @@ import android.app.NotificationManager;
+ import android.app.ProgressDialog;
+ import android.app.SearchManager;
+ import android.app.UiModeManager;
++import android.app.WindowConfiguration;
+ import android.bluetooth.BluetoothProfile;
+ import android.content.ActivityNotFoundException;
+ import android.content.BroadcastReceiver;
+@@ -221,6 +222,7 @@ import android.view.MotionEvent;
+ import android.view.ViewConfiguration;
+ import android.view.WindowManager;
+ import android.view.WindowManagerGlobal;
++import android.view.inputmethod.InputMethodManager;
+ import android.view.WindowManagerPolicyConstants;
+ import android.view.WindowManagerPolicyConstants.PolicyFlag;
+ import android.view.accessibility.AccessibilityEvent;
+@@ -297,6 +299,17 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+     static final boolean DEBUG_WAKEUP = false;
+     static final boolean DEBUG_DREAMS = false;
+ 
++    // AOPC: the broadcast that asks the desktop shell to restore a fullscreen task as a
++    // window. The shell owns the window's geometry, so Esc is routed to it rather than
++    // resolved here. The action is not protected, so the shell checks the sender's uid
++    // before it acts on the token the broadcast carries.
++    private static final String AOPC_RESTORE_WINDOW_ACTION =
++            "com.aopc.systemui.action.RESTORE_WINDOW";
++    // The task's WindowContainerToken, so the shell does not have to look the task up.
++    private static final String AOPC_RESTORE_WINDOW_TOKEN = "task_token";
++    // The task's id, for the shell's own bookkeeping (the taskbar's rail, the caption).
++    private static final String AOPC_RESTORE_WINDOW_TASK_ID = "task_id";
++
+     // Whether to allow dock apps with METADATA_DOCK_HOME to temporarily take over the Home key.
+     // No longer recommended for desk docks;
+     static final boolean ENABLE_DESK_DOCK_HOME_CAPTURE = false;
+@@ -529,6 +542,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+     volatile boolean mPowerKeyHandled;
+     volatile boolean mBackKeyHandled;
+     volatile boolean mEndCallKeyHandled;
++    // PC-x86_64 keyboard shortcuts (port addition): the Win/Meta key is not bound
++    // here (SystemUI owns it via the a11y ALL_APPS system action); SLEEP down time
++    // feeds the sleep-key long-press detector below.
++    long mSleepKeyDownTime;
+     volatile boolean mPowerButtonLaunchGestureTriggered;
+     volatile boolean mPowerButtonLaunchGestureTriggeredDuringGoingToSleep;
+ 
+@@ -1164,6 +1181,17 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                         + " mShortPressOnPowerBehavior="
+                         + mShortPressOnPowerBehavior);
+ 
++        // PC-x86_64: a single power press opens the shutdown/reboot overlay
++        // instead of sleeping the display -- pressing it must never lock the
++        // user out mid-keystroke. Screen-off still happens via lid, timeout,
++        // or Win+L (lock). Long-press already shows the same dialog, so both
++        // presses converge. The stock switch below stays for reference but is
++        // no longer reached with count == 1.
++        if (count == 1 && shouldHandleShortPressPowerAction(interactive, eventTime)) {
++            showGlobalActions();
++            return;
++        }
++
+         if (count == 2) {
+             powerMultiPressAction(displayId, eventTime, interactive, mDoublePressOnPowerBehavior);
+         } else if (count == 3) {
+@@ -4305,6 +4333,60 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+         launchHomeFromHotKey(displayId, awakenFromDreams, true /*respectKeyguard*/);
+     }
+ 
++    // PC-x86_64 keyboard shortcuts (port addition): Alt+F4 closes the focused
++    // task, like the window-close chord on a PC desktop. Home/launcher tasks
++    // simply restart, so there is nothing to guard against.
++    //
++    // PC-x86_64: bare Esc leaves fullscreen instead of navigating back, which inside a
++    // fullscreen game opens its pause menu or worse.
++    //
++    // The GEOMETRY of the restored window is the desktop shell's business, not the
++    // framework's: the shell decides how big a window is, where it sits and what its
++    // title bar looks like. So the key is routed to the shell, which owns that policy,
++    // and the shell restores the task as a window.
++    //
++    // The old code did the opposite: it flipped the task's windowing mode here and left
++    // the bounds alone. A task that was fullscreen keeps its fullscreen bounds when it
++    // becomes freeform, so the app stayed exactly where it was at exactly the same size:
++    // the mode changed and nothing on the screen did. Measured on the port (2026-12-10):
++    // Esc in a fullscreen game left the game filling the display, with no title bar and
++    // no way back to a window.
++    private boolean unfullscreenFocusedTask() {
++        try {
++            RootTaskInfo info = ActivityTaskManager.getService().getFocusedRootTaskInfo();
++            if (info == null || info.taskId == ActivityTaskManager.INVALID_TASK_ID
++                    || info.token == null
++                    || info.getWindowingMode() != WindowConfiguration.WINDOWING_MODE_FULLSCREEN
++                    || info.getActivityType() == WindowConfiguration.ACTIVITY_TYPE_HOME
++                    || info.getActivityType() == WindowConfiguration.ACTIVITY_TYPE_RECENTS) {
++                return false;
++            }
++            Intent restore = new Intent(AOPC_RESTORE_WINDOW_ACTION);
++            // The shell is the only receiver that may act on this: the action is not a
++            // protected broadcast, and the shell checks the sender's uid before it does
++            // anything with the token it is handed.
++            restore.setPackage("com.android.systemui");
++            restore.putExtra(AOPC_RESTORE_WINDOW_TOKEN, info.token);
++            restore.putExtra(AOPC_RESTORE_WINDOW_TASK_ID, info.taskId);
++            mContext.sendBroadcastAsUser(restore, UserHandle.CURRENT);
++            return true;
++        } catch (RemoteException e) {
++            Slog.w(TAG, "unfullscreenFocusedTask: " + e);
++            return false;
++        }
++    }
++
++    private void closeFocusedTask() {
++        try {
++            RootTaskInfo info = ActivityTaskManager.getService().getFocusedRootTaskInfo();
++            if (info != null && info.taskId != ActivityTaskManager.INVALID_TASK_ID) {
++                ActivityTaskManager.getService().removeTask(info.taskId);
++            }
++        } catch (RemoteException e) {
++            Slog.w(TAG, "closeFocusedTask: " + e);
++        }
++    }
++
+     /**
+      * A home key -> launch home action was detected.  Take the appropriate action
+      * given the situation with the keyguard.
+@@ -4640,7 +4722,106 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                 && event.getRepeatCount() == 0;
+ 
+         // Handle special keys.
++        //
++        // AOPC: the Win/Meta key is NOT handled here. It used to launch home from this
++        // method, which preempted the framework's own key-gesture path
++        // (KEY_GESTURE_TYPE_ALL_APPS -> launchAllAppsAction) before it could reach the
++        // AccessibilityManager system action. The Win tap is now owned end to end by
++        // SystemUI: AopcUiOverlay registers a RemoteAction for
++        // GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS, so the tap arrives as
++        // ACTION_TOGGLE_ALL_APPS and toggles the AOPC drawer directly. Chord detection
++        // stays in the gesture framework, which already does it properly.
+         switch (keyCode) {
++            case KeyEvent.KEYCODE_F4: {
++                // PC-x86_64: Alt+F4 closes the focused task. Alt-only (no
++                // Ctrl/Meta/Shift) so extremal chords keep working.
++                if (down && event.getRepeatCount() == 0 && event.isAltPressed()
++                        && !event.isCtrlPressed() && !event.isMetaPressed()
++                        && !event.isShiftPressed()) {
++                    closeFocusedTask();
++                    result &= ~ACTION_PASS_TO_USER;
++                }
++                break;
++            }
++
++            case KeyEvent.KEYCODE_F1: {
++                // PC-x86_64: Alt+F1 returns to the desktop (Android-x86
++                // console-switching companion to F2/F3 below).
++                if (down && event.getRepeatCount() == 0 && event.isAltPressed()
++                        && !event.isCtrlPressed() && !event.isMetaPressed()
++                        && !event.isShiftPressed()) {
++                    launchHomeFromHotKey(displayId);
++                    result &= ~ACTION_PASS_TO_USER;
++                }
++                break;
++            }
++
++            case KeyEvent.KEYCODE_F2:
++            case KeyEvent.KEYCODE_F3: {
++                // PC-x86_64: Alt+F2/F3 opens a fullscreen console. The kernel
++                // VT switch fires blind under SurfaceFlinger (its one fbcon
++                // redraw drowns in the next GUI frame), so the visible console
++                // is Termux -- the same bash, as an activity. Either key works.
++                if (down && event.getRepeatCount() == 0 && event.isAltPressed()
++                        && !event.isCtrlPressed() && !event.isMetaPressed()
++                        && !event.isShiftPressed()) {
++                    Intent termux = mContext.getPackageManager()
++                            .getLaunchIntentForPackage("com.termux");
++                    if (termux != null) {
++                        mContext.startActivityAsUser(termux, UserHandle.CURRENT);
++                    }
++                    result &= ~ACTION_PASS_TO_USER;
++                }
++                break;
++            }
++
++            // PC-x86_64: Backspace is deliberately NOT remapped to Back. The only signal
++            // available here is the IME's visible height, and a machine with a hardware keyboard
++            // never shows the IME -- SHOW_IME_WITH_HARD_KEYBOARD defaults to 0, so
++            // InputMethodService.onShowInputRequested() returns false and the height stays 0.
++            // A Backspace guard built on that is dead, and Backspace would be eaten in every
++            // text field on exactly the hardware this port targets.
++
++            case KeyEvent.KEYCODE_ESCAPE: {
++                // PC-x86_64: Esc's ONLY job is leaving fullscreen. It used to inject BACK
++                // when there was no fullscreen to leave, which meant repeated Esc walked the
++                // activity stack, closed apps and reset the desktop -- Esc read as
++                // "closed everything". Navigation Back is the taskbar button, which acts on the
++                // app in front, so nothing is lost by making Esc inert here.
++                if (down && event.getRepeatCount() == 0 && !event.isCtrlPressed()
++                        && !event.isAltPressed() && !event.isMetaPressed()
++                        && !event.isShiftPressed()) {
++                    unfullscreenFocusedTask();
++                    result &= ~ACTION_PASS_TO_USER;
++                }
++                break;
++            }
++
++            case KeyEvent.KEYCODE_L: {
++                // PC-x86_64: Win+L is the lock-screen chord, the way it is on every desktop.
++                //
++                // AOSP has the gesture (KEY_GESTURE_TYPE_LOCK_SCREEN) and the action for it
++                // (lockNow, which shows the keyguard), but the only key that triggers it is
++                // the dedicated KEYCODE_LOCK, which no PC keyboard has. The chord itself was
++                // never wired up, so the one shortcut every desktop user reaches for did
++                // nothing.
++                //
++                // Meta only: Ctrl/Alt/Shift combinations keep their own meanings.
++                if (down && event.getRepeatCount() == 0 && event.isMetaPressed()
++                        && !event.isCtrlPressed() && !event.isAltPressed()
++                        && !event.isShiftPressed()) {
++                    lockNow(null /* options */);
++                    result &= ~ACTION_PASS_TO_USER;
++                }
++                break;
++            }
++
++            // PC-x86_64: no Tab hotkey. Ctrl+Tab recents was removed together
++            // with Alt+Tab -- any entry into the thumbnail overview
++            // hard-freezes this hardware (see KeyGestureController TAB case).
++            // Plain Tab passes through stock for focus navigation; Win+Tab
++            // intentionally kept.
++
+             case KeyEvent.KEYCODE_BACK: {
+                 notifyKeyGestureCompletedOnActionUp(event,
+                         KeyGestureEvent.KEY_GESTURE_TYPE_BACK);
+@@ -4821,8 +5002,23 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                     useHapticFeedback = false; // suppress feedback if already non-interactive
+                 }
+                 if (down) {
+-                    sleepPress();
++                    // PC-x86_64: arm the press timer; the action runs on
++                    // release below. ThinkPads report the power button as
++                    // SLEEP, so it behaves exactly like POWER: any press shows
++                    // the shutdown/reboot overlay, never sleeps the display.
++                    if (event.getRepeatCount() == 0) {
++                        mSleepKeyDownTime = event.getDownTime();
++                    }
++                } else if (mSleepKeyDownTime != 0 && !canceled) {
++                    mSleepKeyDownTime = 0;
++                    TelecomManager telecomManager = getTelecommService();
++                    if (telecomManager != null && telecomManager.isRinging()) {
++                        telecomManager.silenceRinger();
++                    }
++                    powerLongPress(event.getEventTime());
+                 } else {
++                    mSleepKeyDownTime = 0;
++                    sleepPress();
+                     sleepRelease(event.getEventTime());
+                 }
+                 sendSystemKeyToStatusBarAsync(event);
+@@ -6078,62 +6274,91 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+     public void showBootMessage(final CharSequence msg, final boolean always) {
+         mHandler.post(new Runnable() {
+             @Override public void run() {
+-                if (mBootMsgDialog == null) {
+-                    int theme;
+-                    if (mPackageManager.hasSystemFeature(FEATURE_LEANBACK)) {
+-                        theme = com.android.internal.R.style.Theme_Leanback_Dialog_Alert;
+-                    } else {
+-                        theme = 0;
+-                    }
+-
+-                    mBootMsgDialog = new ProgressDialog(mContext, theme) {
+-                        // This dialog will consume all events coming in to
+-                        // it, to avoid it trying to do things too early in boot.
+-                        @Override public boolean dispatchKeyEvent(KeyEvent event) {
+-                            return true;
+-                        }
+-                        @Override public boolean dispatchKeyShortcutEvent(KeyEvent event) {
+-                            return true;
+-                        }
+-                        @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+-                            return true;
+-                        }
+-                        @Override public boolean dispatchTrackballEvent(MotionEvent ev) {
+-                            return true;
+-                        }
+-                        @Override public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+-                            return true;
+-                        }
+-                        @Override public boolean dispatchPopulateAccessibilityEvent(
+-                                AccessibilityEvent event) {
+-                            return true;
+-                        }
+-                    };
+-                    if (mPackageManager.isDeviceUpgrading()) {
+-                        mBootMsgDialog.setTitle(R.string.android_upgrading_title);
+-                    } else {
+-                        mBootMsgDialog.setTitle(R.string.android_start_title);
+-                    }
+-                    mBootMsgDialog.setProgressStyle(ProgressDialog.STYLE_SPINNER);
+-                    mBootMsgDialog.setIndeterminate(true);
+-                    mBootMsgDialog.getWindow().setType(
+-                            WindowManager.LayoutParams.TYPE_BOOT_PROGRESS);
+-                    mBootMsgDialog.getWindow().addFlags(
+-                            WindowManager.LayoutParams.FLAG_DIM_BEHIND
+-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+-                    mBootMsgDialog.getWindow().setDimAmount(1);
+-                    WindowManager.LayoutParams lp = mBootMsgDialog.getWindow().getAttributes();
+-                    lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_NOSENSOR;
+-                    lp.setFitInsetsTypes(0 /* types */);
+-                    mBootMsgDialog.getWindow().setAttributes(lp);
+-                    mBootMsgDialog.setCancelable(false);
+-                    mBootMsgDialog.show();
++                // aopc_x86: the boot message is a nicety and must never take system_server
++                // down with it. The stock code lets an exception out of here, and an
++                // exception while the dialog is inflated is fatal: it kills system_server,
++                // which looks like a boot animation that never goes away, because the crash
++                // loops and the message goes up again on every restart.
++                try {
++                    showBootMessageDialog(msg);
++                } catch (Exception e) {
++                    Slog.e(TAG, "Error showing boot message", e);
+                 }
+-                mBootMsgDialog.setMessage(msg);
+             }
+         });
+     }
+ 
++    /**
++     * aopc_x86: put the boot message up. Split out of showBootMessage() so that the caller
++     * can catch a failure: the dialog is inflated on the policy thread, and an exception
++     * here takes system_server down with it.
++     */
++    private void showBootMessageDialog(CharSequence msg) {
++        if (mBootMsgDialog == null) {
++            int theme;
++            if (mPackageManager.hasSystemFeature(FEATURE_LEANBACK)) {
++                theme = com.android.internal.R.style.Theme_Leanback_Dialog_Alert;
++            } else {
++                theme = 0;
++            }
++
++            mBootMsgDialog = new ProgressDialog(mContext, theme) {
++                // This dialog will consume all events coming in to
++                // it, to avoid it trying to do things too early in boot.
++                //
++                // aopc_x86: not on this device. The dialog is drawn in front of the
++                // keyguard (TYPE_BOOT_PROGRESS is above TYPE_NOTIFICATION_SHADE) and
++                // the lock screen is what the user has to interact with while the
++                // system is starting -- it takes Enter, or a swipe from the bottom.
++                // Consuming the events here leaves the machine unusable until the
++                // system is ready, which is what the user reported. Returning false
++                // lets the dispatcher fall through to the window below.
++                @Override public boolean dispatchKeyEvent(KeyEvent event) {
++                    return false;
++                }
++                @Override public boolean dispatchKeyShortcutEvent(KeyEvent event) {
++                    return false;
++                }
++                @Override public boolean dispatchTouchEvent(MotionEvent ev) {
++                    return false;
++                }
++                @Override public boolean dispatchTrackballEvent(MotionEvent ev) {
++                    return false;
++                }
++                @Override public boolean dispatchGenericMotionEvent(MotionEvent ev) {
++                    return false;
++                }
++                @Override public boolean dispatchPopulateAccessibilityEvent(
++                        AccessibilityEvent event) {
++                    return false;
++                }
++            };
++            if (mPackageManager.isDeviceUpgrading()) {
++                mBootMsgDialog.setTitle(R.string.android_upgrading_title);
++            } else {
++                mBootMsgDialog.setTitle(R.string.android_start_title);
++            }
++            mBootMsgDialog.setProgressStyle(ProgressDialog.STYLE_SPINNER);
++            mBootMsgDialog.setIndeterminate(true);
++            mBootMsgDialog.getWindow().setType(
++                    WindowManager.LayoutParams.TYPE_BOOT_PROGRESS);
++            // aopc_x86: no dim behind. The stock dialog dims the whole screen, which
++            // would black out the lock screen it is supposed to sit in front of; the
++            // message is meant to be read over the lock screen, not instead of it.
++            mBootMsgDialog.getWindow().addFlags(
++                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
++            WindowManager.LayoutParams lp = mBootMsgDialog.getWindow().getAttributes();
++            lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_NOSENSOR;
++            lp.setFitInsetsTypes(0 /* types */);
++            mBootMsgDialog.getWindow().setAttributes(lp);
++            mBootMsgDialog.setCancelable(false);
++            mBootMsgDialog.show();
++        }
++        if (mBootMsgDialog != null) {
++            mBootMsgDialog.setMessage(msg);
++        }
++    }
++
+     /** {@inheritDoc} */
+     @Override
+     public void hideBootMessages() {
+diff --git a/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java b/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java
+index 826e057389af0..ec16fb1d3a4f3 100644
+--- a/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java
++++ b/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java
+@@ -30,6 +30,7 @@ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.PowerManager;
+ import android.os.RemoteException;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.service.dreams.DreamManagerInternal;
+ import android.tracing.changelogging.TrackedField;
+@@ -113,6 +114,13 @@ public class KeyguardServiceDelegate {
+     @GuardedBy("mLock")
+     private boolean mBindingCreated;
+ 
++    /**
++     * aopc_x86: the property that says the lock screen has been up at least once this boot.
++     *
++     * @see #onShowingStateChanged(boolean)
++     */
++    public static final String KEYGUARD_SHOWN_PROP = "sys.aopc.keyguard_shown";
++
+     /**
+      * Whether the Keyguard timeout was reached but not handled yet. This is an inactivity
+      * timeout while the device is unlocked, after which Keyguard should be shown.
+@@ -227,6 +235,28 @@ public class KeyguardServiceDelegate {
+ 
+     public void onShowingStateChanged(boolean showing) {
+         mKeyguardReportedState.showing = showing;
++        // aopc_x86: publish that the lock screen has been up at least once this boot.
++        //
++        // The lock screen is late on this device and the desktop is early, and the
++        // gap between them is visible: SystemUI's cold start is over ten seconds on
++        // the test machine, and the keyguard cannot be shown before its services
++        // run, while the launcher's window is drawn about five seconds into the
++        // boot. The user saw the desktop first and the lock screen after it, which
++        // is the opposite of a phone.
++        //
++        // "The keyguard is showing" cannot be read from the outside to tell the
++        // two apart, because it is false in both cases: before the keyguard has
++        // ever been shown, and after the user has dismissed it. This property is
++        // the difference. It is set once, when the lock screen first comes up, and
++        // it stays set for the rest of the boot, so a reader can tell "the lock
++        // screen has not been up yet" from "the user has been through it".
++        //
++        // A "sys." property does not survive a reboot, so it is absent at every
++        // boot: the state it carries is boot-scoped by construction, and nothing
++        // has to clear it.
++        if (showing) {
++            SystemProperties.set(KEYGUARD_SHOWN_PROP, "1");
++        }
+         mCallback.onShowingChanged();
+     }
+ 
+@@ -255,6 +285,10 @@ public class KeyguardServiceDelegate {
+                 handler, UserHandle.SYSTEM)) {
+             Log.v(TAG, "*** Keyguard: can't bind to " + keyguardComponent);
+             mKeyguardReportedState.disable();
++            // aopc_x86: there is no lock screen on this device, so there is nothing to
++            // wait for. The property says so, and a reader that is holding the desktop
++            // back for a lock screen that will never come has to let it through.
++            SystemProperties.set(KEYGUARD_SHOWN_PROP, "1");
+         } else {
+             if (DEBUG) Log.v(TAG, "*** Keyguard started");
+         }
+@@ -298,6 +332,9 @@ public class KeyguardServiceDelegate {
+             if (DEBUG) Log.v(TAG, "*** Keyguard disconnected (boo!)");
+             mKeyguardService = null;
+             mKeyguardReportedState.reset();
++            // aopc_x86: the lock screen's service is gone, so no lock screen is on its
++            // way up either. Say so, or a reader waiting for it waits for ever.
++            SystemProperties.set(KEYGUARD_SHOWN_PROP, "1");
+             try {
+                 ActivityTaskManager.getService().setLockScreenShown(true /* showingKeyguard */,
+                         false /* showingAod */);
+@@ -609,6 +646,12 @@ public class KeyguardServiceDelegate {
+             }
+         }
+         mKeyguardState.enabled = enabled;
++        // aopc_x86: a keyguard that is disabled never comes up, so nothing else would
++        // ever publish that it has been shown. A reader holding the desktop back for a
++        // lock screen that is not coming has to be let through.
++        if (!enabled) {
++            SystemProperties.set(KEYGUARD_SHOWN_PROP, "1");
++        }
+     }
+ 
+     /**
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+index 70c52b01f13aa..a663193f956b9 100644
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -1779,7 +1779,11 @@ public final class SystemServer implements Dumpable {
+             t.traceBegin("StartWindowManagerService");
+             // WMS needs sensor service ready
+             mSystemServiceManager.startBootPhase(t, SystemService.PHASE_WAIT_FOR_SENSOR_SERVICE);
+-            wm = WindowManagerService.main(context, inputManager, !mFirstBoot,
++            // aopc_x86: boot messages are allowed on the first boot as well. The stock gate is
++            // !mFirstBoot, because a phone covers the wait for the system with its boot
++            // animation; this device has none, so the "starting" message over the lock screen
++            // is the only thing that says the system is still starting.
++            wm = WindowManagerService.main(context, inputManager, true,
+                     new PhoneWindowManager(), mActivityManagerService.mActivityTaskManager);
+             ServiceManager.addService(Context.WINDOW_SERVICE, wm, /* allowIsolated= */ false,
+                     DUMP_FLAG_PRIORITY_CRITICAL | DUMP_FLAG_PRIORITY_HIGH
+@@ -1965,6 +1969,57 @@ public final class SystemServer implements Dumpable {
+         }
+         t.traceEnd();
+ 
++        // The chunk above is de-indented in upstream; the block below follows it.
++        t.traceBegin("ShowBootMessage");
++        // aopc_x86: put the stock "starting" message up while the system starts.
++        //
++        // Nothing in the platform shows it: showBootMessage() has no caller in A17, and
++        // this device has no boot animation either, so the screen used to come up on the
++        // lock screen with no sign that the system was still booting. The message is a
++        // TYPE_BOOT_PROGRESS window, which is above the keyguard, so it is drawn in
++        // front of the lock screen; the platform takes it down when the system is booted
++        // (enableScreenAfterBoot -> hideBootMessagesLocked).
++        //
++        // The first call also turns the screen on (performEnableScreen), which is what a
++        // boot animation does on a phone.
++        //
++        // The call has to come after onInitReady(): PhoneWindowManager creates its
++        // handler in init(), which onInitReady() is what calls, and showBootMessage()
++        // posts the dialog to that handler. Called any earlier the handler is still
++        // null, the post throws an NPE, and system_server dies -- which looks like a
++        // boot animation that never goes away, because the crash loops and the message
++        // goes up again on every restart.
++        //
++        // It also has to come after the services the dialog needs, and it took two boot
++        // tests to find them:
++        //
++        //  - The message is a text window, so system_server needs a font map. It has
++        //    none this early: the optimized boot-time font loading leaves the map to
++        //    FontManagerService, which starts further down, and the platform only loads
++        //    the pre-installed map in startBootstrapServices when that optimization is
++        //    off. Without a map the title cannot be inflated -- the pending typefaces
++        //    are still unset, so Typeface.getNativeInstance() throws "The Typeface is
++        //    not fully initialized." -- and system_server dies on the policy thread.
++        //    The map is loaded here, the same way the platform loads it when the
++        //    optimized font loading is off.
++        //  - A window asks for the input method manager when it is created -- ViewRootImpl
++        //    takes an InputMethodManager for the handwriting initiator -- and the service
++        //    is not published until the StartInputMethodManagerLifecycle block above.
++        //    Without it the window throws "IInputMethodManager is not available" and the
++        //    message never goes up.
++        //
++        // The dialog is put up in a helper that catches around the failure, so a boot
++        // message that cannot be shown is only a missing message and never a
++        // crash-looping system_server.
++        if (Typeface.ENABLE_LAZY_TYPEFACE_INITIALIZATION
++                && Typeface.getSystemFontMap().isEmpty()) {
++            Slog.i(TAG, "Loading pre-installed system font map for the boot message.");
++            Typeface.loadPreinstalledSystemFontMap();
++        }
++        wm.showBootMessage(
++                context.getString(com.android.internal.R.string.android_start_title), true);
++        t.traceEnd();
++
+         if (mFactoryTestMode != FactoryTest.FACTORY_TEST_LOW_LEVEL) {
+             if (!"0".equals(SystemProperties.get("system_init.startmountservice"))) {
+                 t.traceBegin("StartStorageManagerService");

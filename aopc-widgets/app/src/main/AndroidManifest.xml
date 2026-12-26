@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The four widgets.
+
+  One receiver each: a receiver carries exactly one android.appwidget.provider metadata
+  entry, so a package that offers four kinds of widget needs four receivers. They share
+  their code through AopcWidgetsProvider.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.aopc.widgets">
+
+    <!-- The calendar widget reads the device's calendars. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
+    <!-- The weather widget is the only one that needs the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!--
+      The weather widget asks where the machine is. The location is the first answer it
+      looks for; when there is none, the public address says where the machine is instead.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/aopc_widgets_label">
+
+        <receiver
+            android:name=".CalendarWidget"
+            android:exported="true"
+            android:label="@string/aopc_widget_calendar_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/aopc_widgets_info_calendar" />
+        </receiver>
+
+        <receiver
+            android:name=".WorldClockWidget"
+            android:exported="true"
+            android:label="@string/aopc_widget_world_clock_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/aopc_widgets_info_world_clock" />
+        </receiver>
+
+        <!--
+          The world clock's cities.
+
+          A flipper is a collection widget, and a collection widget in a RemoteViews is
+          filled by an adapter over a service. BIND_REMOTEVIEWS is the permission the
+          launcher needs to bind it, and it is a signature permission: only the system can
+          hold it, which is what keeps another app from filling the widget with its own
+          views.
+        -->
+        <service
+            android:name=".WorldClockService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS">
+            <intent-filter>
+                <action android:name="android.appwidget.action.REMOTE_VIEWS" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".RemindersWidget"
+            android:exported="true"
+            android:label="@string/aopc_widget_reminders_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/aopc_widgets_info_reminders" />
+        </receiver>
+
+        <receiver
+            android:name=".WeatherWidget"
+            android:exported="true"
+            android:label="@string/aopc_widget_weather_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/aopc_widgets_info_weather" />
+        </receiver>
+    </application>
+</manifest>

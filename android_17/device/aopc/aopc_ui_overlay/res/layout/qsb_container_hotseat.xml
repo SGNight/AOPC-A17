@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Kills the Google/OSE search bar that Launcher3 shows in its hotseat.
+
+  A17 hosts this search experience in OseWidgetView (QsbWidgetFactory inflates this layout
+  into Favorites.CONTAINER_HOTSEAT). It sits directly above the hotseat icons, so on the AOPC
+  desktop it read as a second search surface stacked on the AOPC dock's own search box.
+
+  Same view class, just never shown.
+
+  The upstream layout also carries android:id="@id/search_container_hotseat". It is
+  deliberately NOT repeated here: overlays are linked standalone, so @id/<private> resolves
+  against the overlay's own package and the build fails with
+  "resource id/search_container_hotseat ... not found". Dropping it is safe because nothing
+  looks this view up by id. R.id.search_container_hotseat is only ever used as an
+  ItemInfo.id inside OseWidgetView.getTagInfo, which is independent of the view's own id.
+-->
+<com.android.launcher3.qsb.OseWidgetView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="0dp"
+    android:padding="0dp"
+    android:visibility="gone" />

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Material Symbols Outlined "play_arrow", 24dp, opsz 24 / wght 500 / FILL 0 / ROND 50.
+  Source: https://fonts.gstatic.com/render/v1/Material+Symbols+Outlined/24dp/play_arrow
+          ?var=opsz,wght,FILL,ROND@24,500,0,50
+  That endpoint returns Compose ImageVector source, which uses the same path commands as SVG,
+  so it was converted 1:1 (moveTo/lineTo/quadTo/reflectiveQuadTo/horizontalLineTo/
+  verticalLineToRelative + Relative variants + close -> M/L/Q/T/H/v/.../Z).
+
+  The glyph is drawn in a 24x24 viewport and fills it: this is a button's icon, not an
+  adaptive launcher icon, so it has no 108dp canvas and no safe zone.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8,5v14l11,-7z" />
+</vector>

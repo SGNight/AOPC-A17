@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The port's own wallpapers, offered by the AOSP wallpaper picker.
+
+  The picker looks for a system app that answers the action
+  com.android.launcher3.action.PARTNER_CUSTOMIZATION, and reads the wallpapers
+  out of that app's resources. This app is that provider and carries nothing
+  else: no permission, no activity, no service.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.aopc.wallpapers">
+
+    <application android:label="@string/app_name">
+        <receiver
+            android:name="com.aopc.wallpapers.PartnerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.android.launcher3.action.PARTNER_CUSTOMIZATION" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

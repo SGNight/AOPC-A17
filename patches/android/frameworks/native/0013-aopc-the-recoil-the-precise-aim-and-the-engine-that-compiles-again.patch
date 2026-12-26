@@ -1,0 +1,479 @@
+From cdcac80f3f6212b5bc70c2318588a0a244b209fe Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:55:45 +0530
+Subject: [PATCH] aopc: the recoil, the precise aim, and the engine that compiles again
+
+The recoil pulls the view down while the key is held, the precise aim
+halves the look while the key is held, and the engine compiles again: a
+trailing return type where the leading one could not see the nested class,
+the tick's own lock names so they do not shadow the ones around them, and
+the header the engine takes the key codes from, which moved.
+
+--- aopc: the recoil pulls the view down while the key is held
+
+Panda Mouse Pro drags the aim point down while the fire is held: the
+drag is what cancels the gun's own kick, and it is the one thing in
+its model this mapper did not have. The port's own survey wrote it
+down as "a real feature, but a change to the engine's model" and left
+it there.
+
+The recoil is a type of its own, so it is a control the player binds to
+a key -- the fire, usually -- and nothing goes on the screen: the key
+that is held is the whole control. The rate is a fraction of the screen
+a second, and it rides in the binding's own dx, the field that already
+says what a control does for the stick and the swipe.
+
+The pull runs on Panda's own tick, every ten milliseconds, and it is
+not a mouse movement, so it does not carry the look's sensitivity: the
+rate is the number the player set. The view has to be in force, because
+the recoil pulls the look and the look only moves while the look is on.
+
+Change-Id: I70a33ac0eaabe3d723f6d9d1f6efb1714e32f487
+
+--- aopc: the precise aim halves the look while the key is held
+
+Panda Mouse Pro 16 carries a key that it calls the precise aim: while
+it is held, Panda halves the movement of the aim on both axes, so a
+long drag becomes a slow one and the crosshair can be put where the
+player wants it. It was a type of its own in Panda's layouts (35),
+and v16 moved it out of the layout into a setting of its own.
+
+The port had no way to ask for that. The mouse moves the look, and
+the look moved at the one speed the sensitivity said.
+
+So the precise aim is a type of its own here too: a key that is held
+while the aim is used. Nothing goes on the screen -- the key that is
+held is the whole control, the same as the recoil -- and the look
+moves at half speed while it is.
+
+The recoil's pull is not a mouse movement and does not go through the
+mouse's path, so it keeps its own rate: a precise aim slows the
+player's own aim down, not the recoil's compensation.
+
+Half is Panda's number, so it is this one's too.
+
+Change-Id: I6aaeee97c16eb9e9c34dda05b97fc3ba155abd25
+
+--- aopc: the engine compiles again
+
+Two of the changes from today never compiled, and a third did not follow
+the tree. The engine half had not been built since they were written,
+so the build that found them is the first one since.
+
+The aim's lookup returned a Binding* with the type written in front of
+the declarator, and a type written there is looked up in the namespace,
+where there is no Binding: the nested class is only found through the
+class scope, which a trailing return type sees. The look below it has
+been written that way all along.
+
+The rapid tick's action took a lock of each name while the action
+around it already held one of each, and a shadowed name is an error in
+this tree (-Wshadow, -Werror). The tick's locks have their own names
+now.
+
+And the header the engine takes the key codes from has moved. The engine
+included it as "KeyCodeClassifications.h", which is the name it had
+under services/inputflinger/include/; upstream moved the header to
+include/input/, where the tree's own code now includes it as
+<input/KeyCodeClassifications.h>. The quoted name went with the old path,
+so the engine asks for the new one. The two sets it uses -- the
+gamepad's buttons and the d-pad's keys -- are the same sets under the
+same names.
+
+Nothing changes in what the engine does.
+
+Change-Id: I7bd1e4d360c42f1f4930aef06b16da0057eba0b9
+
+--- aopc: three comments and one message that had drifted
+
+The middle-drag's sign said "AXIS_VSCROLL is negative-up".  The platform
+says the opposite: the axis runs from -1.0 (down) to 1.0 (up)
+(include/android/input.h).  The code feeds the delta through as it is,
+so what it does is the content following the pointer, the way a
+ThinkPad's middle-drag does -- but the comment described a convention
+that does not exist, and the wheel in the same file uses the platform's.
+
+The fatal message about a missing OpenGL ES implementation named three of
+the four properties it looks for: the array has four entries since the
+port's own driver name went in, and ro.board.platform was left out of
+the text that says what to set.
+
+And the mouse anchor's comment documented nothing: it sat above the
+comment for the aim's key set, while mOffX and mOffY -- the anchor it
+describes -- had none.  The comment is on the anchor now.
+
+Nothing here changes what the port does.  The first comment says what
+the code already does, the second names one more property in a message
+that is fatal anyway, and the third moves a comment to the member it
+is about.
+
+Change-Id: I9f37b05c8e14a2d6b09f8c5e73a1d4608b2e5f
+---
+ opengl/libs/EGL/Loader.cpp                         |   6 +-
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 176 ++++++++++++++++++++-
+ services/inputflinger/dispatcher/GameKeyMapper.h   |  31 +++-
+ .../reader/mapper/CursorInputMapper.cpp            |   6 +-
+ 4 files changed, 205 insertions(+), 14 deletions(-)
+diff --git a/opengl/libs/EGL/Loader.cpp b/opengl/libs/EGL/Loader.cpp
+index a5a304799b7..50093182f10 100644
+--- a/opengl/libs/EGL/Loader.cpp
++++ b/opengl/libs/EGL/Loader.cpp
+@@ -408,10 +408,10 @@ void* Loader::open(egl_connection_t* cnx) {
+     }
+ 
+     LOG_ALWAYS_FATAL_IF(!hnd,
+-                        "couldn't find an OpenGL ES implementation, make sure one of %s, %s and %s "
+-                        "is set",
++                        "couldn't find an OpenGL ES implementation, make sure one of %s, %s, %s "
++                        "and %s is set",
+                         HAL_SUBNAME_KEY_PROPERTIES[0], HAL_SUBNAME_KEY_PROPERTIES[1],
+-                        HAL_SUBNAME_KEY_PROPERTIES[2]);
++                        HAL_SUBNAME_KEY_PROPERTIES[2], HAL_SUBNAME_KEY_PROPERTIES[3]);
+ 
+     if (!cnx->libEgl) {
+         cnx->libEgl = load_wrapper(SYSTEM_LIB_PATH "/libEGL.so");
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index 023d1d49ad0..758584ffd47 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -30,7 +30,7 @@
+ #include <cstring>
+ #include <utility>
+ 
+-#include "KeyCodeClassifications.h"
++#include <input/KeyCodeClassifications.h>
+ 
+ namespace android::inputdispatcher {
+ 
+@@ -66,6 +66,21 @@ constexpr int32_t TICK_MS = 16;
+ /** How long the mouse stays still before the aim pointer is re-seated at its anchor. */
+ constexpr int32_t AIM_IDLE_MS = 150;
+ constexpr int32_t MAX_POINTERS = 15;
++/**
++ * How often the recoil pulls the view down.
++ *
++ * <p>Ten milliseconds is Panda's own tick: its recoil moves the aim point down every ten
++ * milliseconds while the fire is held.
++ */
++constexpr int32_t RECOIL_TICK_MS = 10;
++/**
++ * How much slower the look moves while a precise aim is held.
++ *
++ * <p>Half is Panda's own number: while its precise-aim key is held, it halves the
++ * movement of the aim on both axes. The mouse is the only thing that moves the aim
++ * here, so this is the same thing.
++ */
++constexpr float PRECISION_SCALE = 0.5f;
+ /** How far a gamepad axis must travel before it counts as pressed. */
+ constexpr float AXIS_THRESHOLD = 0.5f;
+ /** How long to wait before trying again a lift the dispatcher refused. */
+@@ -280,6 +295,22 @@ enum class BindingType : int32_t {
+      * release -- an Order plays the whole sequence and the release does not stop it.
+      */
+     Order = 12,
++    /**
++     * The recoil: a key that pulls the view down while it is held.
++     *
++     * <p>It is Panda's own: while the fire is held, Panda drags the aim point down, and
++     * the drag is what cancels the gun's own kick. The rate is the binding's own dx: a
++     * fraction of the screen a second.
++     */
++    Recoil = 13,
++    /**
++     * The precise aim: a key that halves the look while it is held.
++     *
++     * <p>It is Panda's own: while its precise-aim key is held, Panda halves the
++     * movement of the aim on both axes, so a long drag becomes a slow one and the
++     * player can put the crosshair where it wants it.
++     */
++    Precision = 14,
+ };
+ 
+ struct GameKeyMapper::Binding {
+@@ -759,6 +790,19 @@ std::vector<GameKeyMapper::ControlState> GameKeyMapper::controlStatesLocked(
+             if (!mPendingCancel && mPointers.count(binding->pointerId) != 0) {
+                 held = true;
+             }
++            // The recoil puts nothing on the screen, so the finger is not there to be
++            // read: the key that is held is the fact, and the control has to read as held
++            // for as long as it is.
++            if (binding->type == BindingType::Recoil &&
++                    mRecoilHeld.count(binding->pointerId) != 0) {
++                held = true;
++            }
++            // The precise aim puts nothing on the screen either: the key that is held is
++            // the fact, and the control has to read as held for as long as it is.
++            if (binding->type == BindingType::Precision &&
++                    mPrecisionHeld.count(binding->pointerId) != 0) {
++                held = true;
++            }
+             // The free look is a toggle, so "pressed" is not the same fact as "on": the view
+             // is on after the press and not before it, and it stays on with nothing held
+             // down. The control has to read as held for as long as the latch is on, or the
+@@ -966,7 +1010,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             }
+         }
+         index += fieldsPerRecord;
+-        if (type < 0 || type > static_cast<int32_t>(BindingType::Order)) {
++        if (type < 0 || type > static_cast<int32_t>(BindingType::Precision)) {
+             *error = StringPrintf("binding %d has an unknown type %d", i, type);
+             return false;
+         }
+@@ -1720,6 +1764,36 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+                 swipeLocked(binding);
+             }
+             break;
++        case BindingType::Recoil:
++            // The recoil: while the key is held, the view is pulled down at the control's
++            // own rate. It is Panda's own model -- while the fire is held, Panda drags the
++            // aim point down, and the drag is what cancels the gun's kick.
++            //
++            // Nothing goes on the screen: the recoil is the key that is held, and the rate
++            // is the number the player set.
++            if (down) {
++                mRecoilHeld[binding.pointerId] = std::max(0.f, binding.dx);
++                startRecoilLocked();
++            } else {
++                mRecoilHeld.erase(binding.pointerId);
++                if (mRecoilHeld.empty()) {
++                    stopRecoilLocked();
++                }
++            }
++            break;
++        case BindingType::Precision:
++            // The precise aim: while the key is held, the mouse moves the look at half
++            // its speed. It is Panda's own model -- while its precise-aim key is held,
++            // Panda halves the aim's movement on both axes.
++            //
++            // Nothing goes on the screen: the precise aim is the key that is held, and
++            // half speed is the whole of what it does.
++            if (down) {
++                mPrecisionHeld.insert(binding.pointerId);
++            } else {
++                mPrecisionHeld.erase(binding.pointerId);
++            }
++            break;
+         case BindingType::Lock:
+             // The free look is a toggle: the press hides the cursor and brings the view on,
+             // and the next press gives it back. The release is not the way out -- that is the
+@@ -1995,8 +2069,13 @@ void GameKeyMapper::rapidStepLocked(const Binding& binding, uint64_t runId) {
+                                                  // changing them -- and it injects without the
+                                                  // injection lock, so the dispatcher can see two
+                                                  // streams at once.
+-                                                 std::lock_guard<std::mutex> injectLock(mInjectMutex);
+-                                                 std::lock_guard<std::mutex> lock(mMutex);
++                                                 //
++                                                 // The names are the tick's own: the action
++                                                 // around this one already holds a lock of
++                                                 // each name, and a shadowed name is an
++                                                 // error in this tree (-Wshadow, -Werror).
++                                                 std::lock_guard<std::mutex> tickInjectLock(mInjectMutex);
++                                                 std::lock_guard<std::mutex> tickLock(mMutex);
+                                                  rapidStepLocked(binding, runId);
+                                              });
+         mRapidRuns[binding.pointerId].timerId = next;
+@@ -2163,6 +2242,62 @@ void GameKeyMapper::armAimIdleLocked(const Binding& binding) {
+     mAimIdleTimers[binding.pointerId] = id;
+ }
+ 
++void GameKeyMapper::startRecoilLocked() {
++    if (mRecoilTimerId != 0) {
++        return; // the tick is already running
++    }
++    const uint64_t id = scheduleLocked(RECOIL_TICK_MS, [this] {
++        std::lock_guard<std::mutex> injectLock(mInjectMutex);
++        std::lock_guard<std::mutex> lock(mMutex);
++        mRecoilTimerId = 0;
++        recoilStepLocked();
++        if (!mRecoilHeld.empty()) {
++            // The next tick, while a recoil is still held.
++            startRecoilLocked();
++        }
++    });
++    mRecoilTimerId = id;
++}
++
++void GameKeyMapper::stopRecoilLocked() {
++    if (mRecoilTimerId != 0) {
++        cancelTimerLocked(mRecoilTimerId);
++        mRecoilTimerId = 0;
++    }
++}
++
++void GameKeyMapper::recoilStepLocked() {
++    if (mRecoilHeld.empty() || mScreenW <= 0 || mScreenH <= 0) {
++        return;
++    }
++    // The rate: the sum of the recoils that are held.
++    float rate = 0.f;
++    for (const auto& held : mRecoilHeld) {
++        rate += held.second;
++    }
++    if (rate <= 0.f) {
++        return;
++    }
++    // The view has to be in force: the recoil pulls the look, and the look only moves
++    // while the look is on.
++    if (!mPovDown) {
++        return;
++    }
++    const Config* config = activeConfigLocked();
++    if (config == nullptr) {
++        return;
++    }
++    const Binding* look = lookBindingLocked(*config);
++    if (look == nullptr) {
++        return; // there is no look to pull
++    }
++    // The pull is down, and the rate is a fraction of the screen a second: the pan works
++    // in pixels, so the rate is turned into the pixels of one tick.
++    const float dyPx = rate * (RECOIL_TICK_MS / 1000.f) * static_cast<float>(mScreenH);
++    // And the pull is not a mouse movement, so it does not carry the look's sensitivity.
++    panPovLocked(*look, 0.f, dyPx, /*scaled=*/false);
++}
++
+ /**
+  * The aim the mouse drives.
+  *
+@@ -2170,13 +2305,17 @@ void GameKeyMapper::armAimIdleLocked(const Binding& binding) {
+  * none of them is held. The aims were not told apart before: the last one in the layout won,
+  * so the mouse drove an aim the player was not touching, and put a finger on it as well.
+  */
+-const Binding* GameKeyMapper::aimBindingLocked(const Config& config) const {
++// The trailing return type, and not the leading one: a return type written before the
++// declarator is looked up in the namespace, where there is no "Binding" -- the nested
++// class is only found through the class scope, which a trailing return type sees. The
++// look below is written the same way for the same reason.
++auto GameKeyMapper::aimBindingLocked(const Config& config) const -> const Binding* {
+     for (const Binding* candidate : config.aims) {
+         if (mAimKeyCodes.count(candidate->code) != 0) {
+             return candidate;
+         }
+     }
+-    return config->aim;
++    return config.aim;
+ }
+ 
+ /**
+@@ -2287,11 +2426,17 @@ void GameKeyMapper::panRoomLocked(const Binding& pov, float* roomX, float* roomY
+  * touch as a new gesture, so the view does not jump when it does.
+  */
+ void GameKeyMapper::movePovLocked(const Binding& pov, float dxPx, float dyPx) {
++    panPovLocked(pov, dxPx, dyPx, /*scaled=*/true);
++}
++
++void GameKeyMapper::panPovLocked(const Binding& pov, float dxPx, float dyPx, bool scaled) {
+     if (mScreenW <= 0 || mScreenH <= 0) {
+         return;
+     }
+-    const float dx = dxPx * pov.sensX / static_cast<float>(mScreenW);
+-    const float dy = dyPx * pov.sensY / static_cast<float>(mScreenH);
++    // The sensitivity is the mouse's, so it belongs to a mouse movement and not to the
++    // recoil's pull: the rate is the number the player set.
++    const float dx = (scaled ? pov.sensX : 1.f) * dxPx / static_cast<float>(mScreenW);
++    const float dy = (scaled ? pov.sensY : 1.f) * dyPx / static_cast<float>(mScreenH);
+     float roomX = 0.f;
+     float roomY = 0.f;
+     panRoomLocked(pov, &roomX, &roomY);
+@@ -2316,6 +2461,14 @@ void GameKeyMapper::movePovLocked(const Binding& pov, float dxPx, float dyPx) {
+ }
+ 
+ void GameKeyMapper::onMouseMoveLocked(const Config& config, float dxPx, float dyPx) {
++    // The precise aim: while it is held, the mouse moves the look at half its speed.
++    // Panda halves the aim's movement on both axes, and here the mouse is the only
++    // thing that moves the aim -- the recoil's pull is not a mouse movement and does
++    // not go through here, so the recoil keeps its own rate.
++    if (!mPrecisionHeld.empty()) {
++        dxPx *= PRECISION_SCALE;
++        dyPx *= PRECISION_SCALE;
++    }
+     // The POV takes the mouse while it is down; the aim takes it otherwise. Only one of them
+     // follows the mouse, or the touch would move twice for every movement of the mouse.
+     const Binding* look = lookBindingLocked(config);
+@@ -2526,6 +2679,13 @@ void GameKeyMapper::resetStateLocked() {
+     // The idle chains go with the timers: they are cancelled above, and a chain that is
+     // left in the map would keep a later press from starting a new one.
+     mAimIdleTimers.clear();
++    // The recoils go with the keys that held them: a recoil that survived the reset would
++    // keep pulling the view of a game that is no longer in front.
++    mRecoilHeld.clear();
++    mRecoilTimerId = 0;
++    // The precise aims go with the keys that held them: a precise aim that survived the
++    // reset would halve the look of a game that is no longer in front.
++    mPrecisionHeld.clear();
+     mOffX = 0.f;
+     mOffY = 0.f;
+     mPovDown = false;
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index 50a44eb4b6b..bcb65d8e4ab 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -493,6 +493,20 @@ private:
+      */
+     void flushCursorSwitch();
+     void movePovLocked(const Binding& pov, float dxPx, float dyPx);
++    /**
++     * The pan itself.
++     *
++     * @param scaled whether the movement is a mouse movement and so carries the look's own
++     *        sensitivity. The recoil's pull is not a mouse movement: it is the number the
++     *        player set, and the sensitivity is the mouse's.
++     */
++    void panPovLocked(const Binding& pov, float dxPx, float dyPx, bool scaled);
++    /** Starts the recoil's tick, unless it is already running. */
++    void startRecoilLocked();
++    /** The recoil's tick: the view is pulled down by the rate of the recoils held. */
++    void recoilStepLocked();
++    /** Stops the recoil's tick. */
++    void stopRecoilLocked();
+     /**
+      * The room the look has: how far it may travel from the anchor, across and up.
+      *
+@@ -805,7 +819,6 @@ private:
+     uint64_t mNextStickSlideRun = 1;
+     /** Gamepad axis edge state, one entry per axis binding. */
+     std::vector<float> mAxisState;
+-    /** The mouse anchor, offset while it is used as an aim control. */
+     /** The keys that are holding the aim down: the same counting as the POV's. */
+     std::set<int32_t> mAimKeyCodes;
+     /**
+@@ -816,6 +829,22 @@ private:
+      * twice as often for as long as the key is held.
+      */
+     std::map<int32_t, uint64_t> mAimIdleTimers;
++    /**
++     * The recoils that are held, by the pointer they own: the rate each one pulls at.
++     *
++     * <p>A recoil puts nothing on the screen, so its rate is the only thing it has.
++     */
++    std::map<int32_t, float> mRecoilHeld;
++    /**
++     * The precise aims that are held, by the pointer they own.
++     *
++     * <p>A precise aim puts nothing on the screen, so the key that is held is the only
++     * thing it has.
++     */
++    std::set<int32_t> mPrecisionHeld;
++    /** The timer that ticks the recoil. */
++    uint64_t mRecoilTimerId = 0;
++    /** The mouse anchor, offset while it is used as an aim control. */
+     float mOffX = 0.f;
+     float mOffY = 0.f;
+ 
+diff --git a/services/inputflinger/reader/mapper/CursorInputMapper.cpp b/services/inputflinger/reader/mapper/CursorInputMapper.cpp
+index 815b1821dfb..eae2aa11bf1 100644
+--- a/services/inputflinger/reader/mapper/CursorInputMapper.cpp
++++ b/services/inputflinger/reader/mapper/CursorInputMapper.cpp
+@@ -342,8 +342,10 @@ std::list<NotifyArgs> CursorInputMapper::sync(nsecs_t when, nsecs_t readTime) {
+     // upstream Android has no libinput-style middle emulation, so without this
+     // the middle button is a dead key on a PC. Press/release still pass
+     // through below, so a plain middle-click keeps working.
+-    // Sign: pushing the stick up gives deltaY < 0, and AXIS_VSCROLL is
+-    // negative-up, so the delta feeds through as-is; horizontal likewise.
++    // Sign: pushing the stick up gives deltaY < 0.  AXIS_VSCROLL runs from
++    // -1.0 (down) to 1.0 (up) -- the wheel's convention -- so the delta
++    // feeds through as-is and the content follows the pointer, the way a
++    // ThinkPad's middle-drag does; horizontal likewise.
+     // MIDDLE_SCROLL_SCALE bridges REL units (a few per sync) to wheel units
+     // (~1 per notch); tune if scrolling feels slow or jumpy.
+     constexpr float MIDDLE_SCROLL_SCALE = 4.0f;

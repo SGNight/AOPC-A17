@@ -1,0 +1,1178 @@
+From b41268e94b3bcbd267f3f7e42fab983e1833073a Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 3 Nov 2026 14:34:08 +0530
+Subject: [PATCH] input: the mouse: the side buttons, the lock, the zoom and the player's mouse
+
+The mouse's own controls: the side buttons, the lock that looks around, the
+zoom that is a look-mode control, and the mouse that belongs to the player
+until the look is in force -- the click reaches the game as a tap on the
+tablet's own touch screen, and the movement is the player's own.
+
+--- input: the mouse's side buttons, and a lock that looks around on its own
+
+Change-Id: Ib6e5be47fc48c1e36426acea0b0703fdcb42ab04
+
+--- input: the mouse belongs to the game the mapper is mapping
+
+Change-Id: I42d02fcadd5790138c32dc6915ddbe6190997e9b
+
+--- input: the zoom is a look-mode control, and the cursor moves when the look is off
+
+Change-Id: I083957d0e9d7483be835c74085da0dde8f67e2b1
+
+--- port: the mouse belongs to the player until the look is in force
+
+The complaint was that with a layout armed the cursor could not tap the
+screen: the left button was consumed by the map even while the look was
+off, so the click never reached the game.
+
+Only the button that carries the lock stays the map's while the look is
+off -- it is how the look is engaged, and releasing it would deadlock the
+look. Every other button is the player's until the look is in force.
+
+The shoot type used to hold the look down by itself (mShootCount > 0 in
+want). That made the fire a second way into the look, and it is the way
+the button branch used to swallow the click. The shoot type is now
+exactly the hold type; the wire number stays so an old layout still
+parses.
+
+TheMouseIsOnlyTakenWhereTheLayoutBindsIt still passes: its fixture binds
+a Lock on the back button, so the exemption does its job.
+TheShootButtonHoldsTheViewDownSoTheMouseCanDrag is removed: it asserted
+the behaviour this change takes away.
+
+Change-Id: I47f1e39597801b1b40ecad390a5630c262e4c119
+---
+ services/inputflinger/InputManager.cpp             |  12 +-
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 315 ++++++++++++++---
+ services/inputflinger/dispatcher/GameKeyMapper.h   |  65 +++-
+ .../inputflinger/dispatcher/InputDispatcher.cpp    |  29 +-
+ services/inputflinger/dispatcher/InputDispatcher.h |   9 +
+ services/inputflinger/tests/GameKeyMapper_test.cpp | 374 +++++++++++++++++++--
+ 6 files changed, 724 insertions(+), 80 deletions(-)
+diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
+index e0bb23ba930..c4082d5e12a 100644
+--- a/services/inputflinger/InputManager.cpp
++++ b/services/inputflinger/InputManager.cpp
+@@ -140,8 +140,16 @@ InputManager::InputManager(const sp<InputReaderPolicyInterface>& readerPolicy,
+ 
+     std::shared_ptr<input_trace::InputTracingBackendInterface> tracingBackend =
+             input_trace::impl::createInputTracingBackendIfEnabled(vm);
+-    mDispatcher = std::make_unique<inputdispatcher::InputDispatcher>(dispatcherPolicy,
+-                                                                     tracingBackend, vm);
++    auto dispatcher = std::make_unique<inputdispatcher::InputDispatcher>(dispatcherPolicy,
++                                                                        tracingBackend, vm);
++    // The mapper drives the view with the mouse, and a cursor left on the screen is a cursor
++    // that walks away from the crosshair while the player looks around. The pointer icon
++    // belongs to the display and the display is the reader's, so the switch comes from here --
++    // and it is a switch, not a poll: the mapper calls it the moment a look starts or stops.
++    dispatcher->setGameKeyMapperCursorSwitch([this](bool visible) {
++        getChoreographer().setPointerIconVisibility(ui::LogicalDisplayId::DEFAULT, visible);
++    });
++    mDispatcher = std::move(dispatcher);
+     mTracingStages.emplace_back(
+             std::make_unique<TracedInputListener>("InputDispatcher", *mDispatcher));
+ 
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index 635ee1b275b..23981e4ae3c 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -41,6 +41,16 @@ constexpr int32_t KEY_MOUSE_LEFT = -3;
+ constexpr int32_t KEY_MOUSE_RIGHT = -4;
+ constexpr int32_t KEY_MOUSE_MIDDLE = -5;
+ constexpr int32_t KEY_MOUSE_MOVE = -6;
++/**
++ * The mouse's side buttons.
++ *
++ * <p>A mouse has eight buttons and the framework only names four of them: BTN_SIDE and BTN_BACK
++ * arrive as one button, BTN_FORWARD and BTN_EXTRA as the other. The mapper used to know the
++ * three main buttons only, so a layout bound to button four or five could never fire -- the
++ * press was read and dropped.
++ */
++constexpr int32_t KEY_MOUSE_BACK = -7;
++constexpr int32_t KEY_MOUSE_FORWARD = -8;
+ /**
+  * Base for gamepad axis codes: AXIS_&lt;name&gt;+ is KEY_AXIS_BASE - 2*axis and the minus sign is
+  * one below that. Well below every other pseudo code, so nothing collides.
+@@ -84,6 +94,10 @@ int32_t buttonToCode(int32_t button) {
+             return KEY_MOUSE_RIGHT;
+         case AMOTION_EVENT_BUTTON_TERTIARY:
+             return KEY_MOUSE_MIDDLE;
++        case AMOTION_EVENT_BUTTON_BACK:
++            return KEY_MOUSE_BACK;
++        case AMOTION_EVENT_BUTTON_FORWARD:
++            return KEY_MOUSE_FORWARD;
+         default:
+             return 0;
+     }
+@@ -145,10 +159,23 @@ enum class BindingType : int32_t {
+     Swipe = 6,
+     /** The POV: the touch that looks around, moved by the mouse. */
+     Pov = 7,
+-    /** The shoot button: the finger on the fire, held while the mouse looks around. */
++    /**
++     * The shoot button: the finger on the fire.
++     *
++     * <p>It is exactly the hold type. It used to hold the view down with it, which made
++     * the fire a second way into the look; the lock is the only way in now. The wire
++     * number stays, so an old layout still parses.
++     */
+     Shoot = 8,
+     /** The lock: a key that keeps the POV down without being held. */
+     Lock = 9,
++    /**
++     * The zoom: the right mouse button taps a zoom control.
++     *
++     * <p>It is a look-mode control: outside the look the button belongs to the player again
++     * and the click has to reach the desktop, so the gate is in onMotion().
++     */
++    Zoom = 10,
+ };
+ 
+ struct GameKeyMapper::Binding {
+@@ -208,6 +235,14 @@ struct GameKeyMapper::Config {
+     Binding* aim = nullptr;
+     /** The POV binding: the touch that looks around. The first one in the layout wins. */
+     Binding* pov = nullptr;
++    /**
++     * The lock binding: the mouse-look that keeps running with nothing held down.
++     *
++     * <p>The lock is a look of its own: it carries its own anchor and its own sensitivity, so
++     * it works in a layout that has no POV at all. A layout with a POV still uses the POV for
++     * the pan and the lock only holds it down.
++     */
++    Binding* look = nullptr;
+     bool mouseController = false;
+ };
+ 
+@@ -342,11 +377,14 @@ std::string GameKeyMapper::stats() const {
+     std::lock_guard<std::mutex> lock(mMutex);
+     const Config* config = activeConfigLocked();
+     const int64_t last = mLastInjectMs;
++    // The look's own offset is in the status line, because the counters alone cannot tell a
++    // look that panned from a look that did not: both of them inject.
+     return StringPrintf("{\"armed\":\"%s\",\"enabled\":%s,\"injected\":%lld,\"dropped\":%lld,"
+-                        "\"lastMs\":%lld}",
++                        "\"lastMs\":%lld,\"look\":%s,\"lookX\":%f,\"lookY\":%f}",
+                         config == nullptr ? "" : config->pkg.c_str(), mEnabled ? "true" : "false",
+                         static_cast<long long>(mInjected), static_cast<long long>(mDropped),
+-                        static_cast<long long>(last == 0 ? -1 : std::max<int64_t>(0, nowMs() - last)));
++                        static_cast<long long>(last == 0 ? -1 : std::max<int64_t>(0, nowMs() - last)),
++                        mPovDown ? "true" : "false", mPovDx, mPovDy);
+ }
+ 
+ // -------------------------------------------------------------------------------------------
+@@ -394,7 +432,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             return false;
+         }
+         index += 12;
+-        if (type < 0 || type > static_cast<int32_t>(BindingType::Lock)) {
++        if (type < 0 || type > static_cast<int32_t>(BindingType::Zoom)) {
+             *error = StringPrintf("binding %d has an unknown type %d", i, type);
+             return false;
+         }
+@@ -446,12 +484,18 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         if (binding.type == BindingType::Pov && config->pov == nullptr) {
+             config->pov = &config->byCode.find(binding.code)->second.back();
+         }
++        if (binding.type == BindingType::Lock && config->look == nullptr) {
++            config->look = &config->byCode.find(binding.code)->second.back();
++        }
+         if (isAxis) {
+             config->axes.push_back(&config->byCode.find(binding.code)->second.back());
+         }
+         if (binding.type == BindingType::Aim || binding.type == BindingType::Pov ||
++            binding.type == BindingType::Lock ||
+             binding.code == KEY_MOUSE_LEFT ||
+-            binding.code == KEY_MOUSE_RIGHT || binding.code == KEY_MOUSE_MIDDLE) {
++            binding.code == KEY_MOUSE_RIGHT || binding.code == KEY_MOUSE_MIDDLE ||
++            binding.code == KEY_MOUSE_MOVE ||
++            binding.code == KEY_MOUSE_BACK || binding.code == KEY_MOUSE_FORWARD) {
+             config->mouseController = true;
+         }
+     }
+@@ -566,7 +610,8 @@ bool GameKeyMapper::onKey(const KeyEvent& event) {
+     return held != mDown.end() && held->second;
+ }
+ 
+-bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy) {
++bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy,
++                              const std::string& underPackage) {
+     std::lock_guard<std::mutex> injectLock(mInjectMutex);
+     std::lock_guard<std::mutex> lock(mMutex);
+     if (!mEnabled) {
+@@ -587,6 +632,25 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy)
+         isFromSource(source, AINPUT_SOURCE_TOUCHSCREEN)) {
+         return false;
+     }
++    // The mapper owns the mouse only over the game it maps.
++    //
++    // The mapper reads the mouse before the event is queued, so it sees every click on the
++    // display -- including the ones aimed at the mapper's own bar and at the editor's board.
++    // Swallowing those leaves the player with no way back into the mapper: the bar cannot be
++    // clicked, so the layout cannot be changed without a keyboard. The windows of the game
++    // are the only ones the map speaks for.
++    //
++    // The look is the exception that proves the rule: once it is down the mouse is captured
++    // for the view, and the player drags past the edge of the game all the time. So a look in
++    // force keeps the mouse whatever is under the pointer.
++    const bool overMappedGame = underPackage.empty() || underPackage == mActivePackage;
++    if (!overMappedGame && !mPovDown) {
++        if (event.getActionMasked() == AMOTION_EVENT_ACTION_BUTTON_PRESS) {
++            LOG(INFO) << "GameKeyMapper: the pointer is over " << underPackage
++                       << ", not the mapped game; the click is not the map's";
++        }
++        return false;
++    }
+     const int32_t action = event.getActionMasked();
+     if (action == AMOTION_EVENT_ACTION_SCROLL) {
+         const float v = event.getAxisValue(AMOTION_EVENT_AXIS_VSCROLL, /*pointerIndex=*/0);
+@@ -601,27 +665,63 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy)
+     if (!config->mouseController) {
+         return false;
+     }
+-    // The mouse is being used as a controller, so it must never reach the game as a pointer. It
+-    // is consumed whether or not a binding claims the specific event: a click arrives as both
+-    // ACTION_DOWN and ACTION_BUTTON_PRESS, and forwarding half of it leaks a touch.
++    // The mouse belongs to the map only where the map says so.
++    //
++    // A map that binds the mouse takes the mouse away from the game -- but only the
++    // parts of it the map actually uses. Taking the whole of it leaves the player with
++    // no cursor and no clicks: the cursor stops moving, no click arrives anywhere, and
++    // the mapper's own bar cannot be clicked either, so the layout cannot be fixed
++    // without a keyboard. The map owns a button when the layout binds that button, and
++    // it owns the movement while it is driving the view with it.
+     switch (action) {
+         case AMOTION_EVENT_ACTION_BUTTON_PRESS:
+         case AMOTION_EVENT_ACTION_BUTTON_RELEASE: {
+             const int32_t code = buttonToCode(event.getActionButton());
+-            if (code != 0 && config->byCode.count(code) != 0) {
+-                onKeyLocked(*config, code,
+-                            action == AMOTION_EVENT_ACTION_BUTTON_PRESS,
+-                            event.getMetaState());
++            if (code == 0) {
++                return false;
++            }
++            const auto it = config->byCode.find(code);
++            if (it == config->byCode.end()) {
++                // The layout does not bind this button: the click is not the map's.
++                return false;
++            }
++            // Outside the look the mouse belongs to the player: the click has to reach the
++            // desktop. The one exception is the button that carries the lock, because
++            // that is how the look is engaged -- release it and the look could never
++            // come back.
++            if (!mPovDown && !carriesLockLocked(*config, code)) {
++                return false;
+             }
++            onKeyLocked(*config, code,
++                        action == AMOTION_EVENT_ACTION_BUTTON_PRESS,
++                        event.getMetaState());
+             return true;
+         }
++        case AMOTION_EVENT_ACTION_DOWN:
++        case AMOTION_EVENT_ACTION_UP:
++        case AMOTION_EVENT_ACTION_CANCEL: {
++            // A click arrives as ACTION_DOWN and ACTION_BUTTON_PRESS, and it lifts as
++            // ACTION_UP and ACTION_BUTTON_RELEASE. The DOWN carries the state of the
++            // buttons that are down, so it says which button the click is: if one of
++            // them belongs to the map, the whole click is the map's and has to be
++            // swallowed, or half of it reaches the game as a stray touch. The UP does
++            // not say which button lifted, so the DOWN is what the decision is kept in.
++            if (action == AMOTION_EVENT_ACTION_DOWN) {
++                mMouseClickOurs = ownsMouseButton(*config, event.getButtonState());
++            }
++            const bool swallow = mMouseClickOurs;
++            if (action != AMOTION_EVENT_ACTION_DOWN) {
++                mMouseClickOurs = false;
++            }
++            return swallow;
++        }
+         case AMOTION_EVENT_ACTION_HOVER_MOVE:
+         case AMOTION_EVENT_ACTION_MOVE: {
+             const Binding* aim = config->aim;
+             // The POV moves while it is down, whatever the aim is doing; the aim moves while
+             // its key is held, or while the mouse movement itself is bound to it.
+-            const bool povMoves = mPovDown && config->pov != nullptr;
+-            if (povMoves || (aim != nullptr && (aim->code == KEY_MOUSE_MOVE || mAimHeld))) {
++            const bool povMoves = mPovDown && lookBindingLocked(*config) != nullptr;
++            if (povMoves) {
+                 // A mouse carries only relative axes: the cursor position is not in the event the
+                 // mapper sees, so the delta is used directly. The raw delta is preferred: the
+                 // one in the event has been through the acceleration curve, which both slows the
+@@ -636,12 +736,80 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy)
+                 if (dx != 0.f || dy != 0.f) {
+                     onMouseMoveLocked(*config, dx, dy);
+                 }
++                return true; // the map is driving the mouse: the cursor must not move as well
+             }
+-            return true;
++            if (aim != nullptr && !mAimKeyCodes.empty()) {
++                // The aim's own key is held: the aim follows the mouse.
++                const float dx = rawDx != 0.f
++                        ? rawDx
++                        : event.getAxisValue(AMOTION_EVENT_AXIS_RELATIVE_X, /*pointerIndex=*/0);
++                const float dy = rawDy != 0.f
++                        ? rawDy
++                        : event.getAxisValue(AMOTION_EVENT_AXIS_RELATIVE_Y, /*pointerIndex=*/0);
++                if (dx != 0.f || dy != 0.f) {
++                    onMouseMoveLocked(*config, dx, dy);
++                }
++                return true;
++            }
++            // The look is off and the aim is not held: the mouse is the player's again. The
++            // cursor moves as it always does, and the clicks land where they are aimed.
++            if (mMouseClickOurs) {
++                // The drag belongs to a click the map owns: the rest of it has to be
++                // swallowed too, or the game sees a move without a down under it.
++                return true;
++            }
++            return false;
+         }
+         default:
++            return false;
++    }
++}
++
++/**
++ * Whether a code carries the lock.
++ *
++ * <p>The lock is the middle button, and it is how the look is engaged. A button that
++ * carries it belongs to the map even while the look is off: it is the one button the
++ * player has to be able to press to get the look back. Every other button is the
++ * player's while the look is off, so the click reaches the desktop.
++ */
++bool GameKeyMapper::carriesLockLocked(const Config& config, int32_t code) const {
++    const auto it = config.byCode.find(code);
++    if (it == config.byCode.end() || it->second.empty()) {
++        return false;
++    }
++    for (const auto& binding : it->second) {
++        if (binding.type == BindingType::Lock) {
++            return true;
++        }
++    }
++    return false;
++}
++
++/**
++ * Whether one of the buttons that are down belongs to the map.
++ *
++ * <p>The button state is a set of bits, one per button the framework names, and
++ * the layout is keyed by the codes the mapper gives those buttons. So the
++ * question is whether any of the bits is a button the layout binds.
++ */
++bool GameKeyMapper::ownsMouseButton(const Config& config, int32_t buttonState) const {
++    for (int32_t bit = 1; bit <= AMOTION_EVENT_BUTTON_FORWARD; bit <<= 1) {
++        if ((buttonState & bit) == 0) {
++            continue;
++        }
++        const int32_t code = buttonToCode(bit);
++        if (code != 0 && config.byCode.count(code) != 0) {
++            // Outside the look the mouse belongs to the player: the click has to reach
++            // the desktop, and the click's own down and up must not be swallowed either.
++            // The lock's own button is the map's -- it is how the look is engaged.
++            if (!mPovDown && !carriesLockLocked(config, code)) {
++                continue;
++            }
+             return true;
++        }
+     }
++    return false;
+ }
+ 
+ // -------------------------------------------------------------------------------------------
+@@ -823,7 +991,11 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             updateJoystickLocked(config, binding);
+             break;
+         case BindingType::Aim:
+-            mAimHeld = down;
++            if (down) {
++                mAimKeyCodes.insert(binding.code);
++            } else {
++                mAimKeyCodes.erase(binding.code);
++            }
+             if (down) {
+                 pressed = pointerDownLocked(binding.pointerId, binding.x + mOffX, binding.y + mOffY);
+                 mLastMouseAt = nowMs();
+@@ -835,23 +1007,24 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             }
+             break;
+         case BindingType::Pov:
+-            // The view: the mouse moves it while the key is held.
+-            mPovKeyHeld = down;
++            // The view: the mouse moves it while the key is held. The keys are counted, not
++            // remembered as one flag: two POVs in a layout are two ways of holding the same
++            // view, and letting go of one of them must not end the other one's hold.
++            if (down) {
++                mPovKeyCodes.insert(binding.code);
++            } else {
++                mPovKeyCodes.erase(binding.code);
++            }
+             updatePovLocked(config);
+             break;
+         case BindingType::Shoot:
+-            // The fire holds the finger down, and the view moves with the mouse at the same
+-            // time: one finger on the fire button, another one looking around.
++            // The fire holds the finger down. It does not hold the view down with it:
++            // the lock is the only way into the look.
+             if (down) {
+                 pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
+-                ++mShootCount;
+             } else {
+                 pointerUpLocked(binding.pointerId);
+-                if (mShootCount > 0) {
+-                    --mShootCount;
+-                }
+             }
+-            updatePovLocked(config);
+             break;
+         case BindingType::Swipe:
+             if (down) {
+@@ -860,12 +1033,36 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             break;
+         case BindingType::Lock:
+             // The lock is a toggle: one press engages it, the next lets it go. It is the
+-            // shooting mode -- the view keeps following the mouse with nothing held down.
++            // shooting mode -- the view keeps following the mouse with nothing held down. It
++            // is a look of its own, so it works in a layout that has no POV: the lock's own
++            // anchor and its own sensitivity are the ones the mouse drives.
+             if (down) {
+-                mPovLocked = !mPovLocked;
++                // The lock is a toggle, and it is the lock's own key that is toggled: two locks
++                // in a layout are two looks, not one that both of them share.
++                const auto it = mLockedCodes.find(binding.code);
++                if (it == mLockedCodes.end()) {
++                    mLockedCodes.insert(binding.code);
++                } else {
++                    mLockedCodes.erase(it);
++                }
+                 updatePovLocked(config);
+             }
+             break;
++        case BindingType::Zoom:
++            // The zoom is a look-mode control: the right mouse button taps it while the view
++            // is being driven with the mouse, and outside the look that button is the
++            // player's again.
++            //
++            // Where the button is refused is not decided here but where the button arrives:
++            // the mouse's own path checks the look before it gets this far, so a click on the
++            // right button reaches the desktop while the look is off.
++            //
++            // It is a tap and not a hold. The zoom is a gesture that is done, and the finger
++            // has to be gone again before the next one can start.
++            if (down) {
++                pressed = tapLocked(binding);
++            }
++            break;
+     }
+     flushLocked();
+     return pressed;
+@@ -988,7 +1185,7 @@ void GameKeyMapper::scheduleAimIdleLocked(const Binding& binding) {
+     scheduleLocked(AIM_IDLE_MS, [this, binding] {
+         std::lock_guard<std::mutex> injectLock(mInjectMutex);
+         std::lock_guard<std::mutex> lock(mMutex);
+-        if (!mAimHeld || mPointers.count(binding.pointerId) == 0) {
++        if (mAimKeyCodes.empty() || mPointers.count(binding.pointerId) == 0) {
+             return; // the aim was released in the meantime
+         }
+         if (nowMs() - mLastMouseAt >= AIM_IDLE_MS && (mOffX != 0.f || mOffY != 0.f)) {
+@@ -1004,28 +1201,56 @@ void GameKeyMapper::scheduleAimIdleLocked(const Binding& binding) {
+ }
+ 
+ /**
+- * The POV follows the mouse while its own key is held, and while a shoot button is held.
++ * The touch the mouse moves.
++ *
++ * <p>The POV is the one, and the lock takes over when the layout has no POV: the lock is a look
++ * of its own, with its own anchor and its own sensitivity, so a layout that has only a lock
++ * still looks around with the mouse.
++ */
++auto GameKeyMapper::lookBindingLocked(const Config& config) const -> const Binding* {
++    return config.pov != nullptr ? config.pov : config.look;
++}
++
++void GameKeyMapper::setCursorSwitch(std::function<void(bool)> switcher) {
++    std::lock_guard<std::mutex> lock(mMutex);
++    mCursorSwitch = std::move(switcher);
++}
++
++/**
++ * Shows or hides the cursor, once per change.
+  *
+- * <p>The shoot button is what makes "hold and drag at the same time" work: the finger on the
+- * fire button is one pointer and the view is another one, and the mouse moves the second.
++ * <p>The cursor is the system's own pointer, so it walks away from the crosshair while the
++ * player looks around. It goes away with the look and comes back when the look stops.
+  */
++void GameKeyMapper::setCursorVisibleLocked(bool visible) {
++    if (visible == mCursorVisible) {
++        return;
++    }
++    mCursorVisible = visible;
++    if (mCursorSwitch) {
++        mCursorSwitch(visible);
++    }
++}
++
+ void GameKeyMapper::updatePovLocked(const Config& config) {
+-    if (config.pov == nullptr) {
++    const Binding* look = lookBindingLocked(config);
++    if (look == nullptr) {
+         return;
+     }
+-    // The view is down while its key is held, while a shoot button is held, or while the lock
+-    // is engaged.
+-    const bool want = mPovKeyHeld || mShootCount > 0 || mPovLocked;
++    // The view is down while its key is held, or while the lock is engaged. The fire
++    // button does not hold it down: the lock is the only way in.
++    const bool want = !mPovKeyCodes.empty() || !mLockedCodes.empty();
+     if (want == mPovDown) {
+         return;
+     }
+     mPovDown = want;
++    setCursorVisibleLocked(!want);
+     if (want) {
+         mPovDx = 0.f;
+         mPovDy = 0.f;
+-        pointerDownLocked(config.pov->pointerId, config.pov->x, config.pov->y);
++        pointerDownLocked(look->pointerId, look->x, look->y);
+     } else {
+-        pointerUpLocked(config.pov->pointerId);
++        pointerUpLocked(look->pointerId);
+     }
+ }
+ 
+@@ -1065,8 +1290,9 @@ void GameKeyMapper::movePovLocked(const Binding& pov, float dxPx, float dyPx) {
+ void GameKeyMapper::onMouseMoveLocked(const Config& config, float dxPx, float dyPx) {
+     // The POV takes the mouse while it is down; the aim takes it otherwise. Only one of them
+     // follows the mouse, or the touch would move twice for every movement of the mouse.
+-    if (mPovDown && config.pov != nullptr) {
+-        movePovLocked(*config.pov, dxPx, dyPx);
++    const Binding* look = lookBindingLocked(config);
++    if (mPovDown && look != nullptr) {
++        movePovLocked(*look, dxPx, dyPx);
+         return;
+     }
+     const Binding* aim = config.aim;
+@@ -1255,13 +1481,14 @@ void GameKeyMapper::resetStateLocked() {
+     mJoyDx[1] = 0.f;
+     mJoyDy[1] = 0.f;
+     std::fill(mAxisState.begin(), mAxisState.end(), 0.f);
+-    mAimHeld = false;
++    mAimKeyCodes.clear();
+     mOffX = 0.f;
+     mOffY = 0.f;
+     mPovDown = false;
+-    mPovKeyHeld = false;
+-    mPovLocked = false;
+-    mShootCount = 0;
++    mPovKeyCodes.clear();
++    mLockedCodes.clear();
++    mMouseClickOurs = false;
++    setCursorVisibleLocked(true);
+     mPovDx = 0.f;
+     mPovDy = 0.f;
+     if (mPendingCancel || !mPendingUp.empty()) {
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index 2552a15e869..b49eb893177 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -131,8 +131,13 @@ public:
+     /**
+      * @param rawDx the movement of the device before the acceleration the reader applies, or zero
+      *              when the device does not report one. A mouse reports it; a finger does not.
++     * @param underPackage the package of the window the pointer is over, or empty when there is
++     *                     no window under it. The mapper owns the mouse only over the game it
++     *                     maps: a click on the mapper's own overlay, or on any other window,
++     *                     has to reach that window.
+      */
+-    bool onMotion(const MotionEvent& event, float rawDx, float rawDy);
++    bool onMotion(const MotionEvent& event, float rawDx, float rawDy,
++                  const std::string& underPackage = std::string());
+ 
+     // -------------------------------------------------------------------------------------------
+     // Wiring.
+@@ -140,6 +145,15 @@ public:
+ 
+     void setInjector(Injector injector);
+ 
++    /**
++     * Hides or shows the system cursor while the mapper drives the view with the mouse.
++     *
++     * <p>The pointer icon belongs to the display, and the display is the reader's: the native
++     * input manager owns it and hands the switch down. The engine calls it the moment a look
++     * starts or stops, so the cursor never lags behind the look.
++     */
++    void setCursorSwitch(std::function<void(bool visible)> switcher);
++
+     /**
+      * The size of the display the fractions are relative to, in pixels. The mapper needs it to
+      * turn a fraction into a touch position.
+@@ -212,7 +226,22 @@ private:
+     /** Returns false when the dispatcher refused the press this binding made. */
+     bool onBindingLocked(const Config& config, const Binding& binding, bool down);
+     void onMouseMoveLocked(const Config& config, float dxPx, float dyPx);
++    /** The touch the mouse moves: the POV, or the lock when the layout has no POV. */
++    const Binding* lookBindingLocked(const Config& config) const;
++    /**
++     * Whether a code carries the lock.
++     *
++     * <p>The lock is the middle button, and it is how the look is engaged. A button that
++     * carries it belongs to the map even while the look is off: it is the one button the
++     * player has to be able to press to get the look back. Every other button is the
++     * player's while the look is off, so the click reaches the desktop.
++     */
++    bool carriesLockLocked(const Config& config, int32_t code) const;
++    /** Whether one of the buttons that are down belongs to the map. */
++    bool ownsMouseButton(const Config& config, int32_t buttonState) const;
+     void updatePovLocked(const Config& config);
++    /** Shows or hides the cursor, once per change. */
++    void setCursorVisibleLocked(bool visible);
+     void movePovLocked(const Binding& pov, float dxPx, float dyPx);
+     void handleJoystickAxesLocked(const Config& config, const MotionEvent& event);
+     bool tapLocked(const Binding& binding);
+@@ -323,14 +352,20 @@ private:
+     /** Gamepad axis edge state, one entry per axis binding. */
+     std::vector<float> mAxisState;
+     /** The mouse anchor, offset while it is used as an aim control. */
+-    bool mAimHeld = false;
++    /** The keys that are holding the aim down: the same counting as the POV's. */
++    std::set<int32_t> mAimKeyCodes;
+     float mOffX = 0.f;
+     float mOffY = 0.f;
+ 
+     /** The POV: the touch that looks around. */
+     bool mPovDown = false;
+-    /** The POV's own key is held. */
+-    bool mPovKeyHeld = false;
++    /**
++     * The keys that are holding the POV down.
++     *
++     * <p>One flag for all of them was wrong: two POVs in a layout are two ways of holding the
++     * same view, and letting go of one of them must not end the other one's hold.
++     */
++    std::set<int32_t> mPovKeyCodes;
+     /**
+      * Whether a lock binding is engaged.
+      *
+@@ -338,9 +373,25 @@ private:
+      * locks the view and locks it again to let it go. This is the shooting mode, and it
+      * is what a player wants when the game is played with one hand on the mouse.
+      */
+-    bool mPovLocked = false;
+-    /** How many shoot buttons are held; each of them holds the POV down as well. */
+-    int32_t mShootCount = 0;
++    /**
++     * The locks that are engaged, by the key that engages them.
++     *
++     * <p>One flag for all of them was wrong: two locks in a layout fought over it, and the
++     * second press turned the first one's look off.
++     */
++    std::set<int32_t> mLockedCodes;
++    /** Hides or shows the system cursor: the switch the native input manager hands down. */
++    std::function<void(bool)> mCursorSwitch;
++    /** Whether the cursor is hidden right now. */
++    bool mCursorVisible = true;
++    /**
++     * Whether the click that is happening belongs to the map.
++     *
++     * <p>A click arrives as a down and a button press, and it lifts as an up and a button
++     * release. The down says which button the click is; the up does not, so the decision
++     * is kept here from the down to the up.
++     */
++    bool mMouseClickOurs = false;
+     /** How far the POV has moved from its anchor, as a fraction of the screen. */
+     float mPovDx = 0.f;
+     float mPovDy = 0.f;
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index 55f9e5d20c2..0da65a7d06b 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -1467,6 +1467,12 @@ void InputDispatcher::dispatchOnceInnerLocked(nsecs_t& nextWakeupTime) {
+     }
+ }
+ 
++void InputDispatcher::setGameKeyMapperCursorSwitch(std::function<void(bool)> switcher) {
++    if (mGameKeyMapper != nullptr) {
++        mGameKeyMapper->setCursorSwitch(std::move(switcher));
++    }
++}
++
+ bool InputDispatcher::isStaleEvent(nsecs_t currentTime, const EventEntry& entry) {
+     return mPolicy.isStaleEvent(currentTime, entry.eventTime);
+ }
+@@ -5131,6 +5137,26 @@ void InputDispatcher::notifyMotion(const NotifyMotionArgs& args) {
+             // consumed while the event still carries its deltas.
+             ui::Transform displayTransform = mWindowInfos.getDisplayTransform(args.displayId);
+ 
++            // The mapper reads the mouse before the event is queued, so it sees every click on
++            // the display -- the ones aimed at the mapper's own bar and at the editor's board
++            // as well as the ones aimed at the game. The window under the pointer says which
++            // is which, and the mapper is only allowed to swallow the click that belongs to
++            // the game it maps.
++            //
++            // The cursor position is the pointer's own, in display coordinates, and it is only
++            // filled for the devices that have one: a mouse has it, a finger does not.
++            std::string underPackage;
++            if (isFromSource(args.source, AINPUT_SOURCE_CLASS_POINTER) &&
++                !isFromSource(args.source, AINPUT_SOURCE_TOUCHSCREEN) &&
++                args.xCursorPosition > 0.f && args.yCursorPosition > 0.f) {
++                const sp<WindowInfoHandle> under = mWindowInfos.findTouchedWindowAt(
++                        args.displayId, args.xCursorPosition, args.yCursorPosition,
++                        /*isStylus=*/false);
++                if (under != nullptr) {
++                    underPackage = under->getInfo()->packageName;
++                }
++            }
++
+             mLock.unlock();
+ 
+             MotionEvent event;
+@@ -5143,7 +5169,8 @@ void InputDispatcher::notifyMotion(const NotifyMotionArgs& args) {
+                              args.getPointerCount(), args.pointerProperties.data(),
+                              args.pointerCoords.data());
+ 
+-            if (mGameKeyMapper->onMotion(event, args.rawRelativeX, args.rawRelativeY)) {
++            if (mGameKeyMapper->onMotion(event, args.rawRelativeX, args.rawRelativeY,
++                                         underPackage)) {
+                 return; // event was consumed by the game key mapper
+             }
+ 
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+index f4b6f07ed31..29305b3f1e2 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -130,6 +130,15 @@ public:
+     void setMinTimeBetweenUserActivityPokes(std::chrono::milliseconds interval) override;
+     void setInputDispatchMode(bool enabled, bool frozen) override;
+     void setInputFilterEnabled(bool enabled) override;
++
++    /**
++     * Hides or shows the system cursor while the mapper drives the view with the mouse.
++     *
++     * <p>The pointer icon belongs to the display, and the display is the reader's: the native
++     * input manager owns the switch and hands it down. The mapper calls it the moment a look
++     * starts or stops, so the cursor never lags behind the look.
++     */
++    void setGameKeyMapperCursorSwitch(std::function<void(bool visible)> switcher);
+     bool setInTouchMode(bool inTouchMode, gui::Pid pid, gui::Uid uid, bool hasPermission,
+                         ui::LogicalDisplayId displayId) override;
+     void setMaximumObscuringOpacityForTouch(float opacity) override;
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index 2003e5b862c..0604a44a34d 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -92,6 +92,35 @@ int32_t actionPointerIndex(const MotionEvent& event) {
+             AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+ }
+ 
++/**
++ * A mouse button, the way the mapper sees one: the button that was pressed or released.
++ *
++ * <p>The button state is a set of bits, one per button the framework names, and the
++ * mapper reads the state out of the event's DOWN -- so a click arrives as a DOWN with the
++ * button's bit set, followed by the BUTTON_PRESS.
++ */
++MotionEvent makeMouseButton(int32_t button, int32_t action, int32_t buttonState) {
++    PointerProperties properties[1];
++    PointerCoords coords[1];
++    properties[0].id = 0;
++    properties[0].toolType = ToolType::MOUSE;
++    coords[0].clear();
++    MotionEvent event;
++    event.initialize(InputEvent::nextId(), /*deviceId=*/1, AINPUT_SOURCE_MOUSE,
++                     ui::LogicalDisplayId::DEFAULT, /*hmac=*/{}, action, /*actionButton=*/button,
++                     /*flags=*/{}, /*edgeFlags=*/0, /*metaState=*/0, /*buttonState=*/buttonState,
++                     MotionClassification::NONE, /*transform=*/ui::Transform(), /*xPrecision=*/1.f,
++                     /*yPrecision=*/1.f, /*xCursorPosition=*/0.f, /*yCursorPosition=*/0.f,
++                     /*rawTransform=*/ui::Transform(), /*downTime=*/0, /*eventTime=*/0,
++                     /*pointerCount=*/1, properties, coords);
++    return event;
++}
++
++/** The codes the mapper gives the mouse buttons. */
++constexpr int32_t KEY_MOUSE_RIGHT = -4;
++constexpr int32_t KEY_MOUSE_MIDDLE = -5;
++constexpr int32_t KEY_MOUSE_MOVE = -6;
++
+ } // namespace
+ 
+ /**
+@@ -371,6 +400,96 @@ TEST_F(GameKeyMapperTest, TheAimHasASensitivityPerAxis) {
+     EXPECT_FLOAT_EQ(594.f, mInjected[1].getY(0));
+ }
+ 
++/**
++ * A mouse event, the way the mapper sees one.
++ *
++ * <p>The framework's own button id rides along on a button press, and it is that id which says
++ * which button it was: the mapper has to know the id, not the number the layout uses. The
++ * button state says which buttons are down, which is how the down of a click says which
++ * button the click is.
++ */
++MotionEvent makeMouseEvent(int32_t action, int32_t actionButton, int32_t buttonState) {
++    PointerProperties properties[1];
++    PointerCoords coords[1];
++    properties[0].id = 0;
++    properties[0].toolType = ToolType::MOUSE;
++    coords[0].clear();
++    MotionEvent event;
++    event.initialize(InputEvent::nextId(), /*deviceId=*/1, AINPUT_SOURCE_MOUSE,
++                     ui::LogicalDisplayId::DEFAULT, /*hmac=*/{},
++                     action, actionButton, /*flags=*/{}, /*edgeFlags=*/0,
++                     /*metaState=*/0, /*buttonState=*/buttonState, MotionClassification::NONE,
++                     /*transform=*/ui::Transform(), /*xPrecision=*/1.f, /*yPrecision=*/1.f,
++                     /*xCursorPosition=*/0.f, /*yCursorPosition=*/0.f,
++                     /*rawTransform=*/ui::Transform(), /*downTime=*/0, /*eventTime=*/0,
++                     /*pointerCount=*/1, properties, coords);
++    return event;
++}
++
++/**
++ * A mouse button press, the way the mapper sees one.
++ */
++MotionEvent makeMouseButton(int32_t actionButton, bool down) {
++    return makeMouseEvent(down ? AMOTION_EVENT_ACTION_BUTTON_PRESS
++                               : AMOTION_EVENT_ACTION_BUTTON_RELEASE,
++                           actionButton, actionButton);
++}
++
++/** The down of a mouse click. */
++MotionEvent makeMouseDown(int32_t buttonState) {
++    return makeMouseEvent(AMOTION_EVENT_ACTION_DOWN, /*actionButton=*/0, buttonState);
++}
++
++/** The up of a mouse click. */
++MotionEvent makeMouseUp(int32_t buttonState) {
++    return makeMouseEvent(AMOTION_EVENT_ACTION_UP, /*actionButton=*/0, buttonState);
++}
++
++TEST_F(GameKeyMapperTest, TheMouseSideButtonsFire) {
++    // The framework reads a mouse's fourth and fifth buttons as back and forward, and the
++    // mapper has to know them: a layout bound to button four used to be a layout that could
++    // never fire, because the press was read and dropped.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 1\n"
++            "-7 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_BACK, true), 0.f, 0.f));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, TheMouseIsOnlyTakenWhereTheLayoutBindsIt) {
++    // A layout that binds the mouse takes the mouse away from the game -- but only the
++    // parts of it the layout uses. The whole mouse used to be taken: the cursor stopped
++    // moving, no click arrived anywhere, and the mapper's own bar could not be clicked
++    // either, so the layout could not be fixed without a keyboard.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 1\n"
++            "-7 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    // A button the layout does not bind: the click is not the map's, so it belongs to
++    // the game and to the mapper's own bar.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_PRIMARY), 0.f, 0.f));
++    EXPECT_FALSE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_PRIMARY, true), 0.f, 0.f));
++    EXPECT_FALSE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The movement is the user's while the map is not driving the mouse: the cursor has
++    // to move, or nothing can be aimed at.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(10.f, 0.f), 10.f, 0.f));
++
++    // A button the layout does bind: the click is the map's, and the map takes all of
++    // it -- the down, the press and the up -- or half of it leaks into the game.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_BACK), 0.f, 0.f));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_BACK, true), 0.f, 0.f));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f));
++
++    // The lock is engaged now, so the map is driving the mouse and the movement is its.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseMove(10.f, 0.f), 10.f, 0.f));
++}
++
+ TEST_F(GameKeyMapperTest, ThePovFollowsTheMouse) {
+     // The POV is the touch that looks around: its key holds it down and the mouse moves it.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
+@@ -406,30 +525,6 @@ TEST_F(GameKeyMapperTest, ThePovGoesBackToTheMiddleWhenItReachesTheEdge) {
+     EXPECT_FLOAT_EQ(960.f, mInjected[2].getX(0));
+ }
+ 
+-TEST_F(GameKeyMapperTest, TheShootButtonHoldsTheViewDownSoTheMouseCanDrag) {
+-    // The POV is the view and the shoot button is the fire. Holding the fire holds the view
+-    // down as well, so the mouse can look around while the finger is on the trigger.
+-    ASSERT_TRUE(mMapper.setKeyMap(kGame,
+-            "AOPCKEYMAP3 2\n51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n-3 8 0.9 0.9 0.07 0 0 1 60 0 1 0\n"));
+-    mMapper.setActivePackage(kGame);
+-
+-    // The POV's key is not held: only the shoot button is.
+-    ASSERT_TRUE(mMapper.onKey(makeKey(KEY_MOUSE_LEFT, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(2u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_POINTER_DOWN, mInjected[1].getActionMasked());
+-    ASSERT_EQ(2u, mInjected[1].getPointerCount());
+-
+-    // The mouse moves the view while the fire is held.
+-    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 3u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[2].getActionMasked());
+-    // The pointer array is sorted by id, and the view was declared first, so it is the first
+-    // one: the view moved and the fire did not.
+-    EXPECT_FLOAT_EQ(1152.f, mInjected[2].getX(0));
+-    EXPECT_FLOAT_EQ(1728.f, mInjected[2].getX(1));
+-}
+-
+ TEST_F(GameKeyMapperTest, ASecondPointerIsAnnouncedAtItsOwnPlace) {
+     // The tap has the smaller pointer id and the hold the larger one, so the tap goes down
+     // while the hold is already down.
+@@ -541,8 +636,9 @@ TEST_F(GameKeyMapperTest, TheLockKeyKeepsTheViewDownWithNothingHeld) {
+             "-5 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
+     mMapper.setActivePackage(kGame);
+ 
+-    // Nothing is down yet, so the mouse does not move the view.
+-    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    // Nothing is down yet, so the mouse does not move the view -- and it is not taken
++    // either: the cursor is the user's until the map drives it.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     EXPECT_TRUE(mInjected.empty());
+ 
+     // The lock turns the view on.
+@@ -563,6 +659,29 @@ TEST_F(GameKeyMapperTest, TheLockKeyKeepsTheViewDownWithNothingHeld) {
+     EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
+ }
+ 
++TEST_F(GameKeyMapperTest, TheLockLooksAroundOnItsOwnAndTheSideButtonsFire) {
++    // A layout with only a lock: the lock is a look of its own, with its own anchor and its
++    // own sensitivity, so the mouse moves the view with nothing held down and no POV in the
++    // layout at all.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 1\n"
++            "-7 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    // The side button: the framework reads a mouse's fourth and fifth buttons as back and
++    // forward, and the engine has to know them -- a layout bound to button four used to be a
++    // layout that could never fire.
++    ASSERT_TRUE(mMapper.onKey(makeKey(-7, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++
++    // And the mouse moves the view: the lock's own anchor is the one that moves.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++}
++
+ TEST_F(GameKeyMapperTest, TheModifierIsReleasedEvenIfItGoesFirst) {
+     // The player lets go of shift before W. The finger still has to come up, or the game is
+     // left with a touch it never saw the end of.
+@@ -680,3 +799,206 @@ TEST_F(GameKeyMapperTest, ARefusedCancelIsTriedAgain) {
+     EXPECT_EQ(AMOTION_EVENT_ACTION_CANCEL, mInjected[1].getActionMasked());
+     EXPECT_EQ(AMOTION_EVENT_ACTION_CANCEL, mInjected[2].getActionMasked());
+ }
++
++/**
++ * A layout with the look on the mouse movement, a lock on the middle button and a zoom on
++ * the right button: the mouse model the port settled on.
++ */
++static const char* kLookAndZoomSpec =
++        "AOPCKEYMAP3 3\n"
++        "-6 7 0.75 0.5 0.08 0 0 1 60 0 1 0\n"   // the look, on the mouse movement
++        "-5 9 0.75 0.5 0.08 0 0 1 60 0 1 0\n"   // the lock, on the middle button
++        "-4 10 0.9 0.5 0.07 0 0 1 60 0 1 0\n";  // the zoom, on the right button
++
++TEST_F(GameKeyMapperTest, TheRightButtonIsThePlayersWhileTheLookIsOff) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The zoom is a look-mode control: outside the look the right button belongs to the
++    // player, and the click has to reach the game.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_SECONDARY,
++                                                  AMOTION_EVENT_ACTION_BUTTON_PRESS,
++                                                  AMOTION_EVENT_BUTTON_SECONDARY),
++                                  0.f, 0.f, kGame));
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, TheRightButtonTapsTheZoomWhileTheLookIsOn) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The middle button locks the look.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY,
++                                                  AMOTION_EVENT_ACTION_BUTTON_PRESS,
++                                                  AMOTION_EVENT_BUTTON_TERTIARY),
++                                  0.f, 0.f, kGame));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // Now the right button is the map's, and it taps the zoom at its own place.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_SECONDARY,
++                                                 AMOTION_EVENT_ACTION_BUTTON_PRESS,
++                                                 AMOTION_EVENT_BUTTON_SECONDARY),
++                                 0.f, 0.f, kGame));
++    waitForInjections(3);
++    ASSERT_GE(mInjected.size(), 2u);
++    // The zoom's anchor is 0.9 by 0.5 of the screen. The event carries the look's own
++    // pointer as well -- the view's finger is still down while the zoom taps -- so the
++    // zoom is the second pointer of the event, not the first.
++    ASSERT_GE(mInjected[1].getPointerCount(), 2u);
++    EXPECT_FLOAT_EQ(1728.f, mInjected[1].getX(1));
++    EXPECT_FLOAT_EQ(540.f, mInjected[1].getY(1));
++}
++
++TEST_F(GameKeyMapperTest, TheCursorMovesWhileTheLookIsOff) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The look is off, so the mouse is the player's again and the cursor moves as it always
++    // does. A map that binds the mouse must not freeze the cursor.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(100.f, 0.f), 100.f, 0.f, kGame));
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, TheMouseDrivesTheViewWhileTheLookIsLocked) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The middle button locks the look: the cursor goes away and the mouse drives the view.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY,
++                                                  AMOTION_EVENT_ACTION_BUTTON_PRESS,
++                                                  AMOTION_EVENT_BUTTON_TERTIARY),
++                                  0.f, 0.f, kGame));
++    ASSERT_EQ(1u, mInjected.size());
++    // The look's anchor is 0.75 by 0.5 of the screen.
++    EXPECT_FLOAT_EQ(1440.f, mInjected[0].getX(0));
++
++    EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    // 192 raw pixels on a 1920 wide screen is a tenth of the screen.
++    EXPECT_FLOAT_EQ(1632.f, mInjected[1].getX(0));
++}
++
++/**
++ * The shipped shape: a fire on the left button, a look on the mouse movement, a zoom on the
++ * right button, and the lock on the middle button.
++ */
++static const char* kFireLookZoomSpec =
++        "AOPCKEYMAP3 4\n"
++        "-3 1 0.9 0.72 0.07 0 0 1 60 0 1 0\n"    // the fire, on the left mouse button
++        "-6 7 0.62 0.62 0.08 0 0 1 60 0 1 0\n"   // the look, on the mouse movement
++        "-4 10 0.9 0.55 0.07 0 0 1 60 0 1 0\n"   // the zoom, on the right button
++        "-5 9 0.62 0.62 0.07 0 0 1 60 0 1 0\n";   // the lock, on the middle button
++
++/** The same, with the fire as a `shoot`: the type that used to hold the look down. */
++static const char* kShootLookSpec =
++        "AOPCKEYMAP3 3\n"
++        "-3 8 0.9 0.72 0.07 0 0 1 60 0 1 0\n"
++        "-6 7 0.62 0.62 0.08 0 0 1 60 0 1 0\n"
++        "-5 9 0.62 0.62 0.07 0 0 1 60 0 1 0\n";
++
++TEST_F(GameKeyMapperTest, TheLeftButtonIsThePlayersWhileTheLookIsOff) {
++    // A click on the left button reaches the desktop while the look is off. This is the
++    // owner's complaint: with the layout armed, the cursor could not tap.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The whole click belongs to the player: the down, the press and the up.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_PRIMARY), 0.f, 0.f, kGame));
++    EXPECT_FALSE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_PRIMARY, true),
++                                  0.f, 0.f, kGame));
++    EXPECT_FALSE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
++
++    // And nothing reached the game: the fire did not fire. Outside the look the mouse is
++    // the player's, and the map says nothing about the buttons it does not own.
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, TheMiddleButtonEngagesTheLook) {
++    // One press of the middle button takes the mouse; the next press gives it back.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The middle button carries the lock, so it is the map's even while the look is off.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_TERTIARY), 0.f, 0.f, kGame));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
++                                  0.f, 0.f, kGame));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
++
++    // The look is in force now: the mouse drives the view.
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++
++    // The next press of the middle button gives the mouse back.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
++                                  0.f, 0.f, kGame));
++
++    // The cursor moves again, and the view does not.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++}
++
++TEST_F(GameKeyMapperTest, TheLeftButtonIsTheMapsWhileTheLookIsOn) {
++    // With the look engaged, the left button fires and the click does not reach the
++    // desktop.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The lock takes the mouse.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
++                                  0.f, 0.f, kGame));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // Now the left button is the map's: the click is swallowed, down and press both.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_PRIMARY), 0.f, 0.f, kGame));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_PRIMARY, true),
++                                  0.f, 0.f, kGame));
++
++    // And the fire fires: the fire's finger goes down while the look's is already down, so
++    // the event is a pointer down with both fingers in it.
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_POINTER_DOWN, mInjected[1].getActionMasked());
++    ASSERT_EQ(2u, mInjected[1].getPointerCount());
++    // The fire's anchor is 0.9 by 0.72 of the screen. The pointers are sorted by id and
++    // the fire was declared first, so it is the first one.
++    EXPECT_FLOAT_EQ(1728.f, mInjected[1].getX(0));
++    EXPECT_FLOAT_EQ(777.6f, mInjected[1].getY(0));
++}
++
++TEST_F(GameKeyMapperTest, TheShootDoesNotHoldTheLookDown) {
++    // The `shoot` type used to hold the look down by itself (mShootCount > 0 in `want`).
++    // It does not any more: the lock is the only way in.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kShootLookSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The fire is the player's while the look is off, so the click reaches the desktop.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_PRIMARY, true),
++                                  0.f, 0.f, kGame));
++    EXPECT_TRUE(mInjected.empty());
++
++    // And the look is still off: the fire does not engage it.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, TheLookIsEngagedOnlyByTheLock) {
++    // The look's own key is the mouse *movement*, and a movement is not a key-down: the
++    // look does not engage itself.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The mouse moves: the cursor moves, and the look does not come up on its own.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The lock is the way in.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
++                                  0.f, 0.f, kGame));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // And now the look is in force: the mouse drives the view.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++}

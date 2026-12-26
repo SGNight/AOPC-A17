@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.aopc.systemui">
+
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <!-- SystemUI's process needs FORCE_STOP_PACKAGES so the plugin's
+         `SystemUIOverlay.refreshHomeLauncherForNewInsets` can kick the home
+         launcher after attaching the taskbar window — Launcher3 caches its
+         DeviceProfile from the WindowInsets at first onAttach, so without a
+         restart the Hotseat icons end up drawn under the taskbar. The grant
+         reaches the SystemUI process because this APK joins
+         `sharedUserId="android.uid.systemui"`; the matching privapp-permissions
+         allowlist lives at vendor/boringdroid/permissions/. Signature|privileged. -->
+    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <uses-permission android:name="com.android.systemui.permission.PLUGIN" />
+    <!-- BoringdroidOverviewService runs as a plain Service in the plugin's
+         own process (outside the SystemUI host) and drives a WindowManager
+         window of TYPE_APPLICATION_OVERLAY. Auto-granted for preinstalled
+         platform-signed apps. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- ActivityManagerWrapper.getTaskThumbnail routes through
+         ActivityTaskManagerService.getTaskSnapshot, which enforces
+         READ_FRAME_BUFFER. Signature-level, auto-granted for platform-signed
+         apps. -->
+    <uses-permission android:name="android.permission.READ_FRAME_BUFFER" />
+    <!-- TaskStackChangeListeners.registerTaskStackListener enforces
+         MANAGE_ACTIVITY_TASKS (signature|recents). Used to repaint overview
+         cards when the system publishes a fresh TaskSnapshot while the
+         overview is visible. -->
+    <uses-permission android:name="android.permission.MANAGE_ACTIVITY_TASKS" />
+    <!-- The Uninstall menu item starts the system uninstaller
+         (ACTION_UNINSTALL_PACKAGE -> UninstallerActivity). The uninstaller checks the
+         CALLING uid, and this code runs in the SystemUI process, so SystemUI has to
+         hold the permission itself:
+
+             UninstallRepository.performPreUninstallChecks()
+                 if (maxTargetSdkVersionForUid >= P
+                     && !isPermissionGranted(REQUEST_DELETE_PACKAGES)
+                     && !isPermissionGranted(DELETE_PACKAGES)) -> abort
+
+         Without it the uninstaller aborts silently and the menu item does nothing.
+         REQUEST_DELETE_PACKAGES is protectionLevel="normal", so it is granted at
+         install time and needs no privapp allowlist. DELETE_PACKAGES would be the
+         wrong one: signature|privileged|role, and SystemUI holds neither. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Overview card click handler calls
+         ActivityManagerWrapper.startActivityFromRecents, which enforces
+         START_TASKS_FROM_RECENTS (signature|privileged|recents). -->
+    <uses-permission android:name="android.permission.START_TASKS_FROM_RECENTS" />
+    <!-- Overview card close ("×") button calls ActivityManagerWrapper.removeTask,
+         which enforces REMOVE_TASKS (signature|privileged|recents). -->
+    <uses-permission android:name="android.permission.REMOVE_TASKS" />
+    <!-- The Calendar & Clock panel queries CalendarContract.Instances to render
+         the "Today's agenda" list. The plugin runs in the SystemUI process
+         (uid=1000), which holds READ_CALENDAR by signature on userdebug. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
+    <application tools:ignore="AllowBackup,MissingApplicationIcon">
+        <!-- Not a plugin any more: this library is linked into SystemUI itself, so the
+             overlay is started by AopcUiStartable (a CoreStartable) rather than by
+             PluginActionManager. Declared so the component is explicit, but no
+             PLUGIN_OVERLAY intent-filter — the plugin framework must not try to own it. -->
+        <!-- Mirrors every active StatusBarNotification into NotificationFeed so the
+             action center window can render them. Runs in the SystemUI process, so it
+             writes the feed the UI observes directly, with no broadcast bridge.
+             It needs notification-listener access, and the grant is DEVICE state, not
+             image state: no file under /system/etc grants it, so a freshly flashed
+             device has to be granted once. The component that runs is the one in
+             com.android.systemui: this library is linked into SystemUI, so
+             com.aopc.systemui is not a package that exists. Grant it with:
+
+                 tools/grant-notification-listener.sh -->
+        <service
+            android:name="com.aopc.systemui.actioncenter.NotificationMirrorService"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- There is deliberately no <service> for SystemUIOverlay.  It is not a
+             Service: it is a plain class that AopcUiStartable instantiates and
+             hands SystemUI's own context to.  The entry was left over from the
+             days when this was a plugin APK, and it made the merged SystemUI
+             manifest carry a component that cannot be instantiated. -->
+
+    </application>
+
+</manifest>

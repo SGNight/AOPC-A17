@@ -1,0 +1,110 @@
+From 999e76c7567c11dbfedb671015e036af63e6ab92 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 20:42:59 +0530
+Subject: [PATCH] aopc: the cursor palette gets a white fill
+
+The platform's vector pointer icons are painted from a theme attribute, and
+the fill palette had no white in it: black, green, red, pink, blue, purple.
+Every device the platform shipped on has a light pointer, so the missing
+colour never showed up.
+
+This port is a desktop, and a desktop switches its theme. The cursor is
+drawn on the DRM hardware cursor plane, so it is the platform's own pointer
+icon, and on the dark shell the black arrow is a cursor you cannot see.
+
+So the palette gets the colour it was missing, and the shell picks between
+the two with the platform's own pointer_fill_style and pointer_stroke_style
+settings -- the mechanism the platform already has for exactly this, and the
+one that reloads the icons when the answer changes.
+
+The new value sits at the end of the range, so the settings provider's
+validator (which reads FILL_END) accepts it without a change of its own.
+
+The style also has to be in the private symbol table
+(core/res/res/values/symbols.xml): that table is what puts a resource into
+com.android.internal.R, and every sibling style in the palette is listed
+there. Without the entry the style exists and the platform's own code
+cannot see it -- "cannot find symbol: PointerIconVectorStyleFillWhite" in
+PointerIcon.java, and the framework does not compile.
+
+Change-Id: I1f2e2fa6a90377d7a49a0e2152dd91865c4f6310
+---
+ core/java/android/view/PointerIcon.java | 14 ++++++++++++--
+ core/res/res/values/styles.xml          |  6 ++++++
+ core/res/res/values/symbols.xml         |  1 +
+ 3 files changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/core/java/android/view/PointerIcon.java b/core/java/android/view/PointerIcon.java
+index eef9993c0ed26..0517264ad3d6b 100644
+--- a/core/java/android/view/PointerIcon.java
++++ b/core/java/android/view/PointerIcon.java
+@@ -192,7 +192,8 @@ public final class PointerIcon implements Parcelable {
+             POINTER_ICON_VECTOR_STYLE_FILL_RED,
+             POINTER_ICON_VECTOR_STYLE_FILL_PINK,
+             POINTER_ICON_VECTOR_STYLE_FILL_BLUE,
+-            POINTER_ICON_VECTOR_STYLE_FILL_PURPLE
++            POINTER_ICON_VECTOR_STYLE_FILL_PURPLE,
++            POINTER_ICON_VECTOR_STYLE_FILL_WHITE
+     })
+     @Retention(RetentionPolicy.SOURCE)
+     public @interface PointerIconVectorStyleFill {}
+@@ -209,13 +210,20 @@ public final class PointerIcon implements Parcelable {
+ 
+     @Hide public static final int POINTER_ICON_VECTOR_STYLE_FILL_PURPLE = 5;
+ 
++    // AOPC: the platform had no white fill. Every device the platform shipped on has a
++    // light pointer, so the palette never needed one -- but this port is a desktop, and
++    // a desktop switches its theme. A black cursor on a dark desktop is a cursor you
++    // cannot see, so the palette gets the missing colour and the shell picks between
++    // the two with the platform's own pointer_fill_style setting.
++    @Hide public static final int POINTER_ICON_VECTOR_STYLE_FILL_WHITE = 6;
++
+     // If adding a PointerIconVectorStyleFill, update END value for {@link SystemSettingsValidators}
+ 
+     @Hide public static final int POINTER_ICON_VECTOR_STYLE_FILL_BEGIN =
+             POINTER_ICON_VECTOR_STYLE_FILL_BLACK;
+ 
+     @Hide public static final int POINTER_ICON_VECTOR_STYLE_FILL_END =
+-            POINTER_ICON_VECTOR_STYLE_FILL_PURPLE;
++            POINTER_ICON_VECTOR_STYLE_FILL_WHITE;
+ 
+     @Hide
+     @IntDef(prefix = {"POINTER_ICON_VECTOR_STYLE_STROKE_"}, value = {
+@@ -752,6 +760,8 @@ public final class PointerIcon implements Parcelable {
+                     com.android.internal.R.style.PointerIconVectorStyleFillBlue;
+             case POINTER_ICON_VECTOR_STYLE_FILL_PURPLE ->
+                     com.android.internal.R.style.PointerIconVectorStyleFillPurple;
++            case POINTER_ICON_VECTOR_STYLE_FILL_WHITE ->
++                    com.android.internal.R.style.PointerIconVectorStyleFillWhite;
+             default -> com.android.internal.R.style.PointerIconVectorStyleFillBlack;
+         };
+     }
+diff --git a/core/res/res/values/styles.xml b/core/res/res/values/styles.xml
+index be81b55485d11..8dfda246f0d4e 100644
+--- a/core/res/res/values/styles.xml
++++ b/core/res/res/values/styles.xml
+@@ -1533,6 +1533,12 @@ please see styles_device_defaults.xml.
+         <item name="pointerIconVectorFillInverse">#AD72FF</item>
+     </style>
+ 
++    <!-- @hide -->
++    <style name="PointerIconVectorStyleFillWhite">
++        <item name="pointerIconVectorFill">@color/white</item>
++        <item name="pointerIconVectorFillInverse">@color/black</item>
++    </style>
++
+     <!-- @hide -->
+     <style name="PointerIconVectorStyleStrokeWhite">
+         <item name="pointerIconVectorStroke">@color/white</item>
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index d5696a31d2391..8c3850a40314d 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -1863,6 +1863,7 @@
+   <java-symbol type="style" name="PointerIconVectorStyleFillPink" />
+   <java-symbol type="style" name="PointerIconVectorStyleFillBlue" />
+   <java-symbol type="style" name="PointerIconVectorStyleFillPurple" />
++  <java-symbol type="style" name="PointerIconVectorStyleFillWhite" />
+   <java-symbol type="attr" name="pointerIconVectorFill" />
+   <java-symbol type="attr" name="pointerIconVectorFillInverse" />
+   <java-symbol type="style" name="PointerIconVectorStyleStrokeWhite" />

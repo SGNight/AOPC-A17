@@ -1,0 +1,60 @@
+From b85bc7ca816471ff0c98676580ca48cd8befc5a1 Mon Sep 17 00:00:00 2001
+From: camoufox <camoufox@local>
+Date: Tue, 8 Dec 2026 03:42:35 +0530
+Subject: [PATCH] aopc: the platform's Widevine label gives way to the vendor's
+
+The platform labels widevine.liboemcrypto.path as drm_config_prop, a
+system property that only vendor_init may write.  The vendor's own
+property contexts label the same property widevine_config_prop, a
+vendor property that the Widevine CDM reads.
+
+Both files end up in the same place, and the same property name in it
+twice is a duplicate exact match.  The build's property_info_checker
+merges the platform's plat contexts and the vendor's own contexts into
+one file and stops with
+
+    Unable to serialize property contexts: Duplicate exact match
+    detected for 'widevine.liboemcrypto.path'
+
+and init's own property area fails the same way, because
+CreateSerializedPropertyInfo() (system/core/init/property_service.cpp)
+loads the plat, system_ext, vendor, product and odm contexts into ONE
+vector and builds ONE trie out of them.  So this is not only a build
+error: the port would come up without a property area.
+
+The platform's label is the one that goes.  This device ships Google's
+CDM -- the fetched widevine-prebuilt -- and no module in the tree builds
+AOSP's own android.hardware.drm-service.widevine.system, so nothing in
+the platform reads the property through drm_config_prop.  The reader is
+the vendor's CDM, and it reads the property through the vendor's own
+get_prop(hal_drm_default, widevine_config_prop).
+
+Nothing else moves.  The property keeps its name -- the CDM reads it by
+that name -- and its value still comes from /vendor/build.prop, which
+init loads itself (PropertyLoadBootDefaults) with the blanket allow
+init has on property_service set, so the value lands whatever the
+property's type is.
+
+The name is still not vendor-prefixed, so the port keeps
+BUILD_BROKEN_VENDOR_PROPERTY_NAMESPACE: that check is about the NAME,
+and the label was never what it was about.
+
+Change-Id: I2c6f9de780764c6cecb30ca4b904d491b895da64
+---
+ private/property_contexts | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/private/property_contexts b/private/property_contexts
+index 0bd43ef9d..45cd2a720 100644
+--- a/private/property_contexts
++++ b/private/property_contexts
+@@ -1918,9 +1918,6 @@ trusty.security_vm.keymint.enabled u:object_r:trusty_security_vm_sys_vendor_prop
+ # Properties that allows vendors to enable Trusty widevine VM features
+ # Enable Widevine VM
+ trusty.widevine_vm.enabled           u:object_r:drm_config_prop:s0 exact bool
+-# Sets the path used by Widevine HALs to find correct library for the widevine
+-# service provider location
+-widevine.liboemcrypto.path          u:object_r:drm_config_prop:s0 exact string
+ # Indicates that content decryption will be done on the VM
+ trusty.widevine_vm_with_decrypt.enabled u:object_r:drm_config_prop:s0 exact bool
+ 

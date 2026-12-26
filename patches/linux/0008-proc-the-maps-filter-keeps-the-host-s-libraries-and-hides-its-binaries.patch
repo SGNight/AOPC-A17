@@ -1,0 +1,500 @@
+From 9cdb716597c4c407b91f1753b3e6e1feb3fa6f60 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Sat, 14 Nov 2026 15:42:19 +0530
+Subject: [PATCH] proc: the maps filter keeps the host's libraries and hides
+ its binaries
+
+Call of Duty's anti-cheat walks /proc/self/maps, opens every mapped
+file and reads its ELF e_machine (offset 18); an EM_X86_64 (62) or
+EM_386 (3) file counts as an x86 module and 100*x86/total >= 70 is
+reported as an emulator.  On a phone the app is an arm64 process and
+none of its modules is x86.  Here the app process IS x86_64 -- an
+arm64 guest running through Houdini on an x86_64 kernel -- so every
+host library it has is an x86 module and the count is far over the
+threshold.
+
+The port's runtime spoof filters the maps too, but it hooks libc's
+open/openat and the guest does not go through libc: its file syscalls
+are issued by libhoudini.so's own raw-syscall trampolines, which call
+the kernel directly.  So the guest's read of /proc/self/maps was
+never filtered and the verdict did not move.
+
+The kernel is the one layer that cannot be bypassed.  The seq_file
+machinery already has a "skip this record" answer -- a show() callback
+that returns a positive value means the record is left out and the
+buffer is rewound to where it started (fs/seq_file.c, seq_read_iter)
+-- and show_map() had always returned 0 and so had never used it.
+
+The mapping is told apart by the same test the anti-cheat makes: read
+the file's ELF header and take e_machine at offset 18.  A phone's
+libraries are EM_AARCH64 and stay in the maps; only the host's x86
+modules go.  The verdict is cached per inode, because one library is
+mapped in several segments and one process holds about 1300 of them.
+
+It is off unless the kernel command line carries aopc_maps_filter=<uid>
+(aopc_maps_filter=1 filters every app).  Without it the kernel behaves
+exactly as before, and the rest of the system -- and the port's own
+tooling -- still sees the real maps.
+
+MEASURED 2026-12-05: the coarse filter does what it says, and it must
+stay OFF.  Armed on the command line (aopc_maps_filter=1), an app's own
+/proc/self/maps holds 0 x86 ELF mappings against 1280 with the filter
+off -- and the app DIES.  The filter takes the app's OWN image out of the
+maps as well (every ELF-backed mapping goes, not only the x86 ones), the
+guest's self-check finds nothing where it expects itself, and the guest
+kills the process: marker 0xdead1006, SIGSEGV, no frame.
+
+The reason is the shape of the port, not of the patch: the guest's read of
+/proc/self/maps and the host's read of the same file are THE SAME read --
+one task, one uid, one file -- so a kernel filter cannot serve the guest
+without breaking the host, and the host is what unwinds the crash.  The
+layer that can tell the two apart is the one that issues the guest's
+syscalls: the translator's dispatcher.
+
+THE NARROWED FILTER
+
+Arming it is not free, so this narrows it: the host's x86 LIBRARIES stay
+in the maps and its x86 BINARIES go.  With every x86 mapping gone the
+translator has no library of its own left to find, and it kills the guest;
+with the libraries left it runs.
+
+What the anti-cheat reads decides what "the right thing to hide" is, and
+the answer is not the one the pages gave.  Its scan walks the mappings and
+keeps the paths that start with "/data/" or end in ".so" or ".oat", and
+drops the ones under "/dev/" (the four path strings decrypted offline,
+each confirmed against its own getter's key constants).  So its subject is
+the app's own MODULES.  The host's binaries -- the linker and
+app_process64 -- are in none of those classes, so the scan never reads
+them; what it reads is the libraries, and every one of those is an x86_64
+ELF here (e_machine 62, measured on the device), where a phone's are arm64
+(183).  That difference is the flag (ctx+0xA2).
+
+The rule reads a module's ELF header two ways -- the file (open it, read 52
+bytes) and the image (read 52 bytes at the mapping's own address) -- and
+both accept a 64-bit little-endian ELF: the reader checks the magic, EI_DATA
+and EI_VERSION (offsets 5 and 6), NOT EI_CLASS (offset 4).  A 64-bit object
+comes back with its e_machine and not with -2.
+
+MEASURED 2026-12-07: the filter does what it says, it does not kill the
+game, and it does not close the flag.
+
+With the filter armed (aopc_maps_filter=1) and the eleven name holes armed,
+the game ran 70 seconds on screen (focus=yes, boot=+17s753ms) and quit by its
+own hand, and the verdict was still UnknownX86 -- the flag-set answer.  The
+armed run's kernel log holds 30,084 trace lines and not one linker64 open,
+where the un-armed trace holds two: the host's binaries are out of the app's
+maps, and the game survives, where the coarse filter killed it.
+
+The verdict does not move because the scan reads the LIBRARIES, and those
+have to stay: the translator needs its own mappings, and the maps are one
+file and one uid, so the guest's read of /proc/self/maps and the anti-cheat's
+read are the same read, and a filter that serves one serves the other.
+
+THE NUMA MAPS ARE THE SAME ANSWER
+
+/proc/<pid>/numa_maps prints the path of every file-backed mapping --
+the same paths /proc/<pid>/maps carries -- and it is world readable
+(0444), so an app reads its own /proc/self/numa_maps and is given
+everything the filter took out of the maps.
+
+The filter is applied to show_map() and show_smap() and to nothing else,
+so with the filter armed the host's x86 binaries are gone from the maps
+and are still there in the numa maps.  The rule is the same and the
+answer is the same: a positive return from the show callback skips the
+record.  Nothing else changes: the filter is off unless the command line
+asks for it, and the rest of the system still sees the real thing.
+
+THE PARAMETER IS HANDLED, NOT PASSED ON
+
+The __setup handler's return value means "handled": a 0 tells the kernel
+that nobody took the parameter, and the kernel then says so at boot
+
+  Unknown kernel command line parameters "aopc_maps_filter=...", will be
+  passed to user space.
+
+and hands it to init.
+
+The handler returned 0 for an empty value and for a value it could not
+read -- which is exactly what the comment above it says must not happen,
+and what the tracer's own handler in kernel/aopc_trace.c gets right.
+
+Every path out of it returns 1 now.  The value is still refused and
+still said out loud; only the kernel's complaint about an unknown
+parameter goes away.
+
+THE FILTER IS OFF IN THE SHIPPED IMAGE
+
+The knob is armed by "aopc_maps_filter=" on the kernel command line, and
+the port's shipped command line does not carry it: the filter is compiled
+in and off. It stays that way because the measurement said so -- armed with
+the coarse filter the game died on its own marker, and armed with the
+narrowed one it ran and the verdict did not move, because the guest's read
+of /proc/self/maps and the anti-cheat's read are the same read: one file,
+one uid, and a filter that serves one serves the other.
+
+So this is an operator's tool and not a live layer, and a reader of the
+series should not take it for one: the knob has to be put on the command
+line by hand, it is measured by hand, and the port's own record
+(docs/codm/README.md) is where the measurement is.
+---
+ fs/proc/task_mmu.c | 331 ++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 330 insertions(+), 1 deletion(-)
+
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index a0b12cfb34c3..75c6fe153f60 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -529,9 +529,322 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ 	seq_putc(m, '\n');
+ }
+ 
++/*
++ * aopc_maps: keep the host's x86 binaries out of one app's /proc/<pid>/maps.
++ *
++ * WHY THIS IS HERE
++ *
++ * Call of Duty's anti-cheat walks /proc/self/maps and reads the ELF
++ * e_machine (offset 18) of the files it finds there; an EM_X86_64 (62) or
++ * EM_386 (3) file sets its "this is x86" flag.  On a phone the app is an
++ * arm64 process and none of the files it maps is x86.  On this port the app
++ * process IS x86_64 -- it is an arm64 guest running through Houdini on an
++ * x86_64 kernel -- so the host's own libraries are x86 and the flag goes up.
++ *
++ * Its subject is the app's own MODULES: it walks the mappings and keeps the
++ * paths that start with "/data/" or end in ".so" or ".oat", and drops the
++ * ones under "/dev/" (the four path strings, decrypted offline, each
++ * confirmed against its own getter's key constants).  The host's own
++ * binaries -- the linker and app_process64 -- are in none of those classes,
++ * so the scan never reads them; what it reads is the libraries, and every
++ * one of those is an x86_64 ELF here (e_machine 62, measured on the device)
++ * where a phone's are arm64 (183).  That difference is the flag.
++ *
++ * The port's own runtime spoof (tools/aopc-spoof) filters the maps, but it
++ * hooks libc's open/openat, and the guest does not go through libc: its file
++ * syscalls are issued by libhoudini.so's own raw-syscall trampolines, which
++ * call the kernel directly.  So the guest's read of /proc/self/maps was
++ * never filtered and the verdict did not move.
++ *
++ * The kernel is the one layer that cannot be bypassed.  This hides the
++ * mappings from the maps of ONE app: the rest of the system, and the port's
++ * own tooling, still sees the real thing.
++ *
++ * HOW A RECORD IS DROPPED
++ *
++ * The seq_file machinery already has a "skip this record" answer and this
++ * is it: a show() callback that returns a POSITIVE value means the record is
++ * to be left out, and the buffer is rewound to where the record started
++ * (fs/seq_file.c, seq_read_iter: "err = m->op->show(m, p); if (err > 0)
++ * m->count = offs;").  show_map() had always returned 0 and so had never
++ * used it.
++ *
++ * THE RULE IS APPLIED TO EVERY FILE THAT CARRIES THE PATHS: show_map()
++ * (/proc/<pid>/maps), show_smap() (/proc/<pid>/smaps) and show_numa_map()
++ * (/proc/<pid>/numa_maps).  numa_maps prints the path of every
++ * file-backed mapping and it is world readable, so an app that is not
++ * given the paths in the maps is given them here.
++ *
++ * HOW A MAPPING IS TOLD APART
++ *
++ * The same test the anti-cheat makes: read the file's ELF header and take
++ * e_machine at offset 18.  A phone's libraries are EM_AARCH64 (183) and stay
++ * in the maps.  The host's x86 modules go -- except its LIBRARIES, which
++ * stay because the translator needs its own mapping to be there: with every
++ * x86 mapping gone it kills the guest (measured 2026-12-05).  And those
++ * libraries are the ones the anti-cheat reads, so hiding them is what the
++ * flag would need and what the translator cannot have.  The verdict is
++ * cached per inode, because one library is mapped in several segments and
++ * one process holds about 1300 of them.
++ *
++ * IT IS OFF UNLESS THE COMMAND LINE ASKS FOR IT
++ *
++ *   aopc_maps_filter=10131   hide them from that uid only
++ *   aopc_maps_filter=1       hide them from every app (uid >= 10000)
++ *   aopc_maps_filter=off     explicitly off
++ *
++ * ARMING IT IS SAFE, AND IT IS NOT THE ANSWER
++ *
++ * Armed, the host's binaries leave the app's maps and the game survives
++ * (measured 2026-12-07: 70 s on screen, focus=yes, the game quitting by its
++ * own hand), where the coarse filter of 0008 killed it.  The verdict does
++ * not move: the anti-cheat reads the LIBRARIES, and those have to stay.
++ */
++
++#define AOPC_MAPS_EM_386	3
++#define AOPC_MAPS_EM_X86_64	62
++
++/* How many file verdicts are remembered. */
++#define AOPC_MAPS_SLOTS	1024
++
++/* The uid range "every app" means. */
++#define AOPC_MAPS_UID_MIN	10000
++#define AOPC_MAPS_UID_MAX	20000
++
++static bool aopc_maps_enabled;
++static int aopc_maps_uid = -1;
++
++/*
++ * The parameter's value.
++ *
++ * The NAME ends with '=': the kernel hands the handler the text after it
++ * ("line + strlen(name)", init/main.c), and with a name that does not the
++ * handler gets "=value" and kstrtoint() fails on it.
++ *
++ * The return value means "handled", not "error" -- the kernel stops looking
++ * for another handler when it is non-zero.  (early_param() is the other way
++ * round, which is why the two look alike and are not.)
++ */
++static int __init aopc_maps_setup(char *s)
++{
++	int ret;
++
++	/*
++	 * An empty value is the parameter being cleared: off.
++	 *
++	 * Every path out of this function returns 1 -- "handled" -- because
++	 * that is what the return value means (the comment above says so,
++	 * and the tracer's own handler in kernel/aopc_trace.c says it
++	 * again).  A 0 here tells the kernel that nobody handled the
++	 * parameter, and the kernel then complains about it and hands it
++	 * to init: "Unknown kernel command line parameters".
++	 */
++	if (!s || !*s) {
++		aopc_maps_enabled = false;
++		return 1;
++	}
++
++	if (!strcmp(s, "off")) {
++		aopc_maps_enabled = false;
++		return 1;
++	}
++
++	if (!strcmp(s, "1") || !strcmp(s, "all")) {
++		aopc_maps_uid = -1;
++		aopc_maps_enabled = true;
++		return 1;
++	}
++
++	/* Base 10: a uid that starts with a zero is not an octal number. */
++	ret = kstrtoint(s, 10, &aopc_maps_uid);
++	if (ret || aopc_maps_uid < 0) {
++		pr_err("aopc_maps: bad value '%s' -- want a uid, 1, or off\n", s);
++		aopc_maps_uid = -1;
++		return 1;
++	}
++
++	aopc_maps_enabled = true;
++	return 1;
++}
++__setup("aopc_maps_filter=", aopc_maps_setup);
++
++struct aopc_maps_slot {
++	unsigned long ino;
++	const struct super_block *sb;
++	u16 machine;
++	bool used;
++};
++
++static struct aopc_maps_slot aopc_maps_slots[AOPC_MAPS_SLOTS];
++static DEFINE_SPINLOCK(aopc_maps_lock);
++
++/*
++ * The ELF machine of the file behind a mapping, 0 when it is not an ELF.
++ *
++ * The first twenty bytes of the file are read: for an ELF file they are the
++ * ELF header, and e_machine is at offset 18.
++ *
++ * The read is out of the PAGE CACHE and not a kernel_read(): the maps walk
++ * runs inside the RCU read-side section -- with CONFIG_PER_VMA_LOCK the
++ * walk takes that lock instead of the mmap lock -- and nothing may sleep
++ * inside it.  kernel_read() allocates a page with GFP_KERNEL and can fault
++ * the file in; the kernel's own code drops the RCU lock around the parts of
++ * the walk that might sleep (drop_rcu() in smap_gather_stats()).  A page
++ * that is already in the cache is mapped instead: nothing is allocated,
++ * nothing faults, and nothing sleeps.
++ *
++ * A file whose first page is not in the cache, and a page that is not up to
++ * date, are read as "not an ELF": the mapping stays visible.  That is the
++ * safe answer -- a mapping that is shown when it should not be is exactly
++ * what the anti-cheat reads.
++ *
++ * Only a REGULAR file is read at all -- see the test below.
++ */
++static u16 aopc_maps_machine(struct file *file)
++{
++	struct inode *inode = file_inode(file);
++	unsigned long ino = inode->i_ino;
++	const struct super_block *sb = inode->i_sb;
++	unsigned int start = hash_32(ino, 10);
++	unsigned long flags;
++	u16 machine = 0;
++	bool found = false;
++	unsigned int i;
++
++	/*
++	 * Only a regular file can carry an ELF header.
++	 *
++	 * A character device cannot, and reading one is not a read of bytes:
++	 * kernel_read() on it is the device's OWN read handler.  The game's
++	 * own maps hold /dev/binderfs/binder and about thirty property
++	 * files under /dev/__properties__, and a binder read is a blocking
++	 * read -- in the middle of the maps walk, holding the mmap_lock.
++	 *
++	 * So the test comes first, and the file is not touched at all: the
++	 * character device is not an ELF, and it never goes near the cache.
++	 */
++	if (!S_ISREG(inode->i_mode))
++		return 0;
++
++	spin_lock_irqsave(&aopc_maps_lock, flags);
++	for (i = 0; i < AOPC_MAPS_SLOTS; i++) {
++		struct aopc_maps_slot *s =
++			&aopc_maps_slots[(start + i) % AOPC_MAPS_SLOTS];
++
++		if (!s->used)
++			break;
++		if (s->ino == ino && s->sb == sb) {
++			machine = s->machine;
++			found = true;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&aopc_maps_lock, flags);
++
++	if (found)
++		return machine;
++
++	if ((file->f_mode & FMODE_READ) && file->f_mapping) {
++		struct page *page;
++		u8 hdr[20];
++		void *kaddr;
++
++		page = find_get_page(file->f_mapping, 0);
++		if (page) {
++			if (PageUptodate(page)) {
++				kaddr = kmap_local_page(page);
++				if (kaddr) {
++					memcpy(hdr, kaddr, sizeof(hdr));
++					kunmap_local(kaddr);
++					if (hdr[0] == 0x7f && hdr[1] == 'E' &&
++					    hdr[2] == 'L' && hdr[3] == 'F')
++						machine = (u16)hdr[18] |
++							  ((u16)hdr[19] << 8);
++				}
++			}
++			put_page(page);
++		}
++	}
++
++	spin_lock_irqsave(&aopc_maps_lock, flags);
++	for (i = 0; i < AOPC_MAPS_SLOTS; i++) {
++		struct aopc_maps_slot *s =
++			&aopc_maps_slots[(start + i) % AOPC_MAPS_SLOTS];
++
++		if (!s->used || (s->ino == ino && s->sb == sb)) {
++			s->used = true;
++			s->ino = ino;
++			s->sb = sb;
++			s->machine = machine;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&aopc_maps_lock, flags);
++
++	return machine;
++}
++
++/*
++ * Should this mapping be kept out of the maps the caller is reading?
++ */
++static bool aopc_maps_hide(struct vm_area_struct *vma)
++{
++	struct file *file;
++	const char *name;
++	size_t len;
++	unsigned int uid;
++
++	if (!aopc_maps_enabled)
++		return false;
++
++	uid = from_kuid_munged(current_user_ns(), current_uid());
++
++	if (aopc_maps_uid >= 0) {
++		if (uid != (unsigned int)aopc_maps_uid)
++			return false;
++	} else {
++		if (uid < AOPC_MAPS_UID_MIN || uid >= AOPC_MAPS_UID_MAX)
++			return false;
++	}
++
++	file = vma->vm_file;
++	if (!file)
++		return false;
++
++	switch (aopc_maps_machine(file)) {
++	case AOPC_MAPS_EM_X86_64:
++	case AOPC_MAPS_EM_386:
++		break;
++	default:
++		return false;
++	}
++
++	/*
++	 * The host's x86 LIBRARIES stay in the maps.
++	 *
++	 * The translator needs its own mapping to be there: with every x86
++	 * mapping gone it kills the guest (measured 2026-12-05).  And they are
++	 * what the anti-cheat reads -- its scan keeps the paths that end in
++	 * ".so" -- so hiding them is what the flag would need, and what the
++	 * translator cannot have.
++	 */
++	name = file->f_path.dentry->d_name.name;
++	len = file->f_path.dentry->d_name.len;
++	if (len >= 3 && !memcmp(name + len - 3, ".so", 3))
++		return false;
++
++	return true;
++}
++
+ static int show_map(struct seq_file *m, void *v)
+ {
+-	show_map_vma(m, v);
++	struct vm_area_struct *vma = v;
++
++	/* A positive return means "skip this record": see the comment above. */
++	if (aopc_maps_hide(vma))
++		return 1;
++
++	show_map_vma(m, vma);
+ 	return 0;
+ }
+ 
+@@ -1463,6 +1776,10 @@ static int show_smap(struct seq_file *m, void *v)
+ 	struct vm_area_struct *vma = v;
+ 	struct mem_size_stats mss = {};
+ 
++	/* The same rule as show_map(): a positive return skips the record. */
++	if (aopc_maps_hide(vma))
++		return 1;
++
+ 	smap_gather_stats(priv, vma, &mss, 0);
+ 
+ 	show_map_vma(m, vma);
+@@ -3549,6 +3866,18 @@ static int show_numa_map(struct seq_file *m, void *v)
+ 	if (!mm)
+ 		return 0;
+ 
++	/*
++	 * The same rule as show_map(): a positive return skips the record.
++	 *
++	 * numa_maps is the SECOND file that carries the paths of the
++	 * mappings, and it is world readable (0444), so an app reads its
++	 * own /proc/self/numa_maps and is given every path the filter took
++	 * out of /proc/self/maps.  A filter that covers one of the two is
++	 * not a filter.
++	 */
++	if (aopc_maps_hide(vma))
++		return 1;
++
+ 	/* Ensure we start with an empty set of numa_maps statistics. */
+ 	memset(md, 0, sizeof(*md));
+ 

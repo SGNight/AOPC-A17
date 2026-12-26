@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The weather widget.
+
+  updatePeriodMillis is 30 minutes because the platform clamps anything shorter to 30
+  minutes anyway: a widget cannot ask for more often than that.
+
+  Four hours in the strip plus the display temperature need ~220dp of width and ~150dp of
+  height; below that the hour labels ellipsize into nothing.
+
+  One cell wide and two cells tall: the strip needs the height, and one cell is the
+  narrowest card the four hour labels read in.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/aopc_widget_weather_description"
+    android:initialLayout="@layout/widget_aopc_shell"
+    android:minHeight="75dp"
+    android:minResizeHeight="150dp"
+    android:minResizeWidth="220dp"
+    android:minWidth="110dp"
+    android:previewLayout="@layout/widget_aopc_weather_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
+    android:targetCellWidth="1"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

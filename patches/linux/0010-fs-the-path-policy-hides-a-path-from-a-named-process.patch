@@ -1,0 +1,1100 @@
+From 277e093e150c6f5873f6ce361c12c36a54cea2fe Mon Sep 17 00:00:00 2001
+From: camoufox <camoufox@local>
+Date: Sun, 6 Dec 2026 20:34:36 +0530
+Subject: [PATCH] fs: the path policy hides a path from a named process
+
+An emulator's brand is a list of files.  The anti-cheat's rule sets hold
+paths, and a brand fires when one of its records passes: every check in
+that record is there at once.  On this port the paths that named it were
+the port's own -- the PCMCIA trees under /sys/module, the Intel firmware
+under /vendor/firmware/intel, the x86 oat of one framework jar, and a
+few driver trees that a PC has and a phone does not.
+
+The image owns the properties and bionic owns the properties a process
+reads; the file surface is the kernel's, because the guest's file
+syscalls are issued by the translator's own trampolines and never cross
+the host's libc.  A hook in the host's libc never sees them.
+
+A rule is "<package> <path>".  The package is the process's own command
+line -- the name the app answers to -- and not a uid: a uid is assigned
+at install time, while the name is what both sides already know.  The
+path matches the path itself and everything under it, and the answer is
+ENOENT and not EACCES: the path must not exist, and a permission error
+would be a different thing.
+
+The name is read out of the task's own address space every time it is
+used, and that is not a detail but the whole thing: Android renames an
+app after the fork, by rewriting argv[0] in place over the zygote's own
+argv block, so a name that was read once is the zygote's name for the
+rest of the process's life.  Measured 2026-12-07: the app's own reads
+went through 90 000 checks and hid nothing, while the rule written for
+the name the kernel had cached armed the app and moved the anti-cheat's
+verdict.
+
+The hook is fs/namei.c's filename_lookup(), where every path resolution
+ends: the open, the stat, the access and the readlink all resolve their
+path there.
+
+The policy is a table in the kernel's memory, and /proc/aopc/policy is
+the knob: written, it replaces the table; read, it dumps it.  Nothing is
+hidden until it is written, so a kernel with this patch in it behaves
+exactly like a kernel without it, and the table is empty after a reboot
+until something writes it again.
+
+THE OPEN AND THE LISTING
+
+The policy had one hook, in filename_lookup(), and it covers the stat,
+the access and the readlink -- but not the open, whose last component is
+looked up by lookup_one_qstr_excl() and not by filename_lookup().  A
+path that is not there could still be opened.
+
+And a path that is not there is not there in a listing either: the
+entry that would carry it is not reported.  iterate_dir() is where a
+listing is made, so the policy wraps the caller's context there and
+decides which entries reach it.
+
+The work is behind a cheap gate: a task caches whether the table names
+it, and the cache carries the generation of the table it was made for,
+because the table is replaced at runtime and a cache made for the old
+table would be wrong.
+
+The cache carries the NAME the answer was made for as well, because the
+name is what the answer is about: Android renames an app in place after
+the fork, so the name a task answers to changes while the task runs,
+and a cache made for the old name would be wrong in the same way.
+
+The listing compares the path of the entry itself (the directory's path
+and the name), and the lookup compares the path the kernel resolved.  The
+listing does NOT follow a symlink, and it used to: the entry was found
+with d_lookup() and its link read with vfs_get_link(), which is not safe
+outside a path lookup.  vfs_get_link() calls the inode's get_link
+operation, and for a "special" symlink -- /proc/<pid>/fd/N is one -- that operation resolves the link through nd_jump_link(), which reads the
+current task's nameidata.  A listing is not a path lookup, so there is
+none: the call dereferences a NULL pointer and the KERNEL PANICS
+(measured 2026-12-08: kernel #75, "Kernel panic - not syncing: Fatal
+exception" at nd_jump_link+0x19, CR2 0x38, the listing was a getdents64
+of a /proc/<pid>/fd directory).  The kernel says so itself, on
+vfs_get_link(): "Does not work on special symlinks like /proc/$$/fd/N".
+
+The readlink operation would be safe -- it does not go through
+nd_jump_link() -- but it copies the target into a USER buffer, which a
+kernel caller cannot hand it.  So the target of a special symlink cannot
+be read from inside the kernel at all, outside a path lookup, and the
+listing compares the entry's own path only.  What is given up: a rule
+written for a symlink's TARGET hides the file and not the name in the
+listing.  The port's own rules need nothing more -- none of the eleven
+measured paths is a symlink (measured 2026-12-07), and the entry of a
+directory that IS a rule's path is hidden by the entry's own path.
+
+The name of the process is read ONCE per listing and not once per entry:
+the entries of a listing are all for the same process, and the name used
+to be read again for every one of them.
+
+THE OTHER ROUTES IN
+
+The policy is asked in filename_lookup() and in the open's own lookup, and
+those two cover the stat, the access, the readlink and the open. They do
+not cover O_PATH and O_TMPFILE: do_o_path() and do_tmpfile() resolve
+through path_lookupat(), which never calls filename_lookup().
+
+An O_PATH descriptor is enough to stat a directory and to read its entries
+-- which is what the policy exists to deny -- and a path that must not
+exist for this process would exist in an O_PATH descriptor and in a
+tmpfile. So the policy is asked in those two routes as well.
+
+The port's own tool asks three questions -- stat, open and listing -- and
+neither of these was one of them.
+
+THE TABLE'S SIZE
+
+The table's size is part of this patch, because the port publishes it.  A
+rule is a "<package> <path>" line, and the port publishes one rule per
+(package, path) pair: the image's own paths, for every package on the
+port's app list.  Eight packages and eleven paths are eighty-eight rules
+and about seven kilobytes, and the limits here were 128 rules and a 4 KB
+write -- which is short of both, and a write that does not fit is refused
+WHOLE (-E2BIG).  The port would have been left with no policy at all, and
+with its own x86 marks visible to the game.  So the table holds 256 rules
+and the write 32 KB.
+
+A later patch in this series raises the table again: the port's own list
+of paths grew, and the number of rules the port publishes is now a
+hundred and forty times what it was here.
+---
+ fs/Makefile           |   2 +
+ fs/aopc_path_policy.c | 748 ++++++++++++++++++++++++++++++++++++++++++
+ fs/aopc_path_policy.h |  30 ++
+ fs/namei.c            |  52 ++-
+ fs/proc/root.c        |   2 +
+ fs/readdir.c          |   9 +-
+ include/linux/sched.h |  14 +
+ 7 files changed, 855 insertions(+), 2 deletions(-)
+ create mode 100644 fs/aopc_path_policy.c
+ create mode 100644 fs/aopc_path_policy.h
+
+diff --git a/fs/Makefile b/fs/Makefile
+index 055dfc23d82b..a35457c2c715 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -18,6 +18,8 @@ obj-y :=	open.o read_write.o file_table.o super.o \
+ 		kernel_read_file.o mnt_idmapping.o remap_range.o pidfs.o \
+ 		file_attr.o fserror.o nullfs.o failfs.o
+ 
++obj-y			+= aopc_path_policy.o
++
+ obj-$(CONFIG_BUFFER_HEAD)	+= buffer.o mpage.o
+ obj-$(CONFIG_PROC_FS)		+= proc_namespace.o
+ obj-$(CONFIG_LEGACY_DIRECT_IO)	+= direct-io.o
+diff --git a/fs/aopc_path_policy.c b/fs/aopc_path_policy.c
+new file mode 100644
+index 000000000000..5013a5babe45
+--- /dev/null
++++ b/fs/aopc_path_policy.c
+@@ -0,0 +1,748 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * aopc: the path policy -- the file surface of the identity.
++ *
++ * WHY THIS IS HERE
++ *
++ * An emulator's brand is a list of files.  The anti-cheat's rule sets hold
++ * paths, and a brand fires when one of its records passes: every check in
++ * that record is there at once.  The paths that named this port were the
++ * port's own -- the PCMCIA trees under /sys/module, the Intel firmware
++ * under /vendor/firmware/intel, the x86 oat of one framework jar, and a
++ * few driver trees that a PC has and a phone does not.
++ *
++ * The image owns the properties and bionic owns the properties a process
++ * reads; the file surface is the kernel's, because the guest's file
++ * syscalls are issued by the translator's own trampolines and never cross
++ * the host's libc.  A hook in the host's libc never sees them.
++ *
++ * WHAT A RULE IS
++ *
++ *	<package> <path>
++ *
++ * The package is the process's own command line -- the name the zygote
++ * gave the app -- and not a uid: a uid is assigned at install time, while
++ * the name is what both sides already know.  The path matches the path
++ * itself and everything under it.  A rule says: to a process with that
++ * name, that path is not there.  The answer is ENOENT and not EACCES: the
++ * path must not exist, and a permission error would be a different thing.
++ *
++ * THE PATH IS THE RESOLVED ONE
++ *
++ * The rule is compared against the path the kernel resolved, not against
++ * the string the process asked for: a path that crosses a symlink is
++ * compared by where it lands.  /sys/devices/system/cpu/cpu10 is a symlink
++ * into the PCI tree, so a rule for it has to be written for the PCI path
++ * (measured 2026-12-06).  A rule written in the terms the process uses
++ * matches nothing, and the knob's counters say so: the checks count and
++ * the hits do not move.
++ *
++ * WHERE THE HOOKS ARE
++ *
++ * There are three, because there are three ways to ask about a path:
++ *
++ *   fs/namei.c's filename_lookup() is where the stat, the access and the
++ *   readlink resolve their path.  One hook covers them all.
++ *
++ *   fs/namei.c's do_open() is where an OPEN resolves its path: the last
++ *   component of an open is looked up by lookup_one_qstr_excl() and not by
++ *   filename_lookup(), so the hook above never sees it.  The open of a path
++ *   that is not there has to be stopped here.
++ *
++ *   fs/readdir.c's iterate_dir() is where a LISTING is made.  A path that
++ *   is not there is not there in a listing either: the entry that would
++ *   carry it is not reported.
++ *
++ * THE KNOB
++ *
++ * /proc/aopc/policy is the policy: written, it replaces the table; read, it
++ * dumps it.  Nothing is hidden until it is written, so a kernel with this
++ * patch in it behaves exactly like a kernel without it.
++ */
++
++#include <linux/build_bug.h>
++#include <linux/errno.h>
++#include <linux/fs.h>
++#include <linux/kernel.h>
++#include <linux/mm.h>
++#include <linux/path.h>
++#include <linux/proc_fs.h>
++#include <linux/sched.h>
++#include <linux/seq_file.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++
++#include "aopc_path_policy.h"
++
++/*
++ * The table's size.
++ *
++ * A rule is a "<package> <path>" line, and the port publishes one rule per
++ * (package, path) pair: the image's own paths, for every package on the
++ * port's app list.  The list has eight packages and the paths eleven, so
++ * the table has to hold eighty-eight rules and the write has to carry
++ * about seven kilobytes.  The old limits (128 rules, a 4 KB write) did
++ * not fit that, and a write that does not fit is refused WHOLE (-E2BIG):
++ * the port would be left with no policy at all, and with the port's own
++ * x86 marks visible to the game.
++ */
++#define AOPC_POLICY_MAX_RULES	256
++#define AOPC_POLICY_MAX_PKG	96
++#define AOPC_POLICY_MAX_PATH	192
++#define AOPC_POLICY_PATH_MAX	512
++#define AOPC_POLICY_INPUT_MAX	32768
++#define AOPC_POLICY_CMDLINE_MAX	128
++
++/* The stack buffer the command line is read into and the cache it is
++ * copied to have to be the same size: the copy is bounded by the smaller
++ * of the two, and a mismatch would silently truncate the name. */
++static_assert(sizeof(((struct task_struct *)0)->aopc_policy_cmdline) ==
++	      AOPC_POLICY_CMDLINE_MAX,
++	      "the command line cache and the stack buffer must be the same size");
++
++struct aopc_policy_rule {
++	char	pkg[AOPC_POLICY_MAX_PKG];
++	char	path[AOPC_POLICY_MAX_PATH];
++};
++
++static struct aopc_policy_rule aopc_policy_rules[AOPC_POLICY_MAX_RULES];
++static unsigned int aopc_policy_count;
++/* How many paths were checked, how many of them were hidden and how many
++ * directory entries were looked at.  The counters are a diagnostic, not a
++ * lock: a lost update costs nothing. */
++static unsigned int aopc_policy_checks;
++static unsigned int aopc_policy_hits;
++static unsigned int aopc_policy_entries;
++static DEFINE_MUTEX(aopc_policy_lock);
++
++/*
++ * The generation of the table.
++ *
++ * The table is replaced at runtime -- the knob writes it -- and every task
++ * caches whether the table names it.  A cache made for the old table is
++ * wrong, so the table carries a number and the cache carries the number it
++ * was made for: the cache is used only when the two are the same.
++ */
++static unsigned int aopc_policy_generation;
++
++/*
++ * The command line of the current task, read out of its own address space.
++ *
++ * The command line is the area of the mm between arg_start and arg_end, and
++ * the name the process answers to is the first string in it.  It is read
++ * with strncpy_from_user(): the kernel's own reader for a string that lives
++ * in user space.  Not access_remote_vm(), which is the API for ANOTHER
++ * task's address space -- it pins the page and takes the mmap lock, and it
++ * is what fs/proc/base.c uses to read somebody else's command line.
++ *
++ * The string lands in a STACK buffer and not in the cache: the hardened
++ * usercopy check rejects a copy whose destination is a slab object that
++ * declares no usercopy region, and the task struct is exactly such an
++ * object.  The first version of this read into the cache panicked the port
++ * in usercopy_abort() (measured 2026-12-06).
++ */
++static int aopc_policy_read_cmdline(char *buf, size_t size)
++{
++	char tmp[AOPC_POLICY_CMDLINE_MAX];
++	struct mm_struct *mm = current->mm;
++	unsigned long arg_start, arg_end;
++	size_t count;
++	long len;
++
++	if (!mm || size < 2)
++		return 0;
++
++	arg_start = mm->arg_start;
++	arg_end = mm->arg_end;
++	if (!arg_start || arg_end <= arg_start)
++		return 0;
++
++	/* the command line is not longer than the area it lives in */
++	count = arg_end - arg_start;
++	if (count > size - 1)
++		count = size - 1;
++	if (count > sizeof(tmp) - 1)
++		count = sizeof(tmp) - 1;
++
++	len = strncpy_from_user(tmp, (const char __user *)arg_start, count);
++	if (len < 0)
++		return 0;
++	if ((size_t)len >= count)
++		len = count - 1;	/* truncated: the string stays whole */
++	tmp[len] = '\0';
++
++	/* into the caller's buffer, with the size it has */
++	if (strscpy(buf, tmp, size) < 0)
++		return 0;
++	return (int)strlen(buf);
++}
++
++/*
++ * The command line of the task, kept in the task itself.
++ *
++ * It is read out of the task's own address space every time it is used
++ * (Android renames an app in place, after the fork), and the ANSWER that
++ * goes with it is cached here, against the name the answer was made for.
++ */
++/* Does a rule's package name name this process? */
++static bool aopc_policy_pkg_matches(const char *pkg, const char *cmd)
++{
++	size_t n = strlen(pkg);
++
++	/* a process with no name is named by no rule */
++	if (!cmd[0])
++		return false;
++	/*
++	 * There is no wildcard here, and there cannot be one: a rule for
++	 * every process is refused when the table is written, because it
++	 * would hide the port's own firmware from the kernel's own loader.
++	 */
++	if (strncmp(cmd, pkg, n))
++		return false;
++	/* the app itself, or one of its services ("pkg:service") */
++	return cmd[n] == '\0' || cmd[n] == ':';
++}
++
++/*
++ * Does any rule name this process?
++ *
++ * The answer is a property of the process and of the table, and both can
++ * change, so it is made together with the generation of the table it was
++ * made for.  The generation is read under the lock, so the answer and the
++ * number always describe the same table.
++ */
++static bool aopc_policy_compute_armed(const char *cmd, unsigned int *gen)
++{
++	unsigned int i;
++	bool armed = false;
++
++	mutex_lock(&aopc_policy_lock);
++	for (i = 0; i < aopc_policy_count; i++) {
++		if (aopc_policy_pkg_matches(aopc_policy_rules[i].pkg, cmd)) {
++			armed = true;
++			break;
++		}
++	}
++	*gen = aopc_policy_generation;
++	mutex_unlock(&aopc_policy_lock);
++	return armed;
++}
++
++static const char *aopc_policy_task_cmdline(void)
++{
++	char tmp[AOPC_POLICY_CMDLINE_MAX];
++	struct task_struct *t = current;
++	unsigned int gen = 0;
++	int len;
++
++	/* the name is read live: Android renames the app in place */
++	len = aopc_policy_read_cmdline(tmp, sizeof(tmp));
++	if (len < 0)
++		len = 0;
++	tmp[len] = '\0';
++
++	/*
++	 * The answer is a property of the NAME and of the table, and both
++	 * can change: the name changes when the framework renames the
++	 * process, and the table changes when the knob is written.  So the
++	 * answer is made again when either is not the one the answer was
++	 * made for.  The generation is published last, so a reader that
++	 * sees the new generation also sees the name and the answer that
++	 * go with it.
++	 */
++	if (smp_load_acquire(&t->aopc_policy_gen) ==
++	    READ_ONCE(aopc_policy_generation) &&
++	    strcmp(t->aopc_policy_cmdline, tmp) == 0)
++		return t->aopc_policy_cmdline;
++
++	t->aopc_policy_armed =
++		aopc_policy_compute_armed(tmp, &gen) ? 1 : 0;
++	strscpy(t->aopc_policy_cmdline, tmp, sizeof(t->aopc_policy_cmdline));
++	smp_store_release(&t->aopc_policy_gen, gen);
++	return t->aopc_policy_cmdline;
++}
++
++
++bool aopc_path_policy_active(void)
++{
++	return READ_ONCE(aopc_policy_count) != 0;
++}
++
++/*
++ * Does a rule's path cover this path?
++ *
++ * The rule covers the path itself and everything under it.
++ */
++static bool aopc_policy_path_covers(const char *rule, const char *path)
++{
++	size_t len = strlen(rule);
++
++	if (strncmp(path, rule, len))
++		return false;
++	/* the path itself, or something under it */
++	return path[len] == '\0' || path[len] == '/';
++}
++
++/*
++ * Does a rule cover this path, for this process?
++ *
++ * The rule covers the path itself and everything under it, and the rule
++ * belongs to a package: the process has to be one the rule names.
++ */
++static bool aopc_policy_path_hidden(const char *cmd, const char *path)
++{
++	unsigned int i;
++	bool hidden = false;
++
++	mutex_lock(&aopc_policy_lock);
++	for (i = 0; i < aopc_policy_count; i++) {
++		const struct aopc_policy_rule *r = &aopc_policy_rules[i];
++
++		if (!aopc_policy_pkg_matches(r->pkg, cmd))
++			continue;
++		if (!aopc_policy_path_covers(r->path, path))
++			continue;
++		hidden = true;
++		break;
++	}
++	mutex_unlock(&aopc_policy_lock);
++	return hidden;
++}
++
++/*
++ * The path of the thing that was resolved, built only for a process the
++ * policy names: d_path() walks the dentry tree, and every path resolution
++ * on the machine would pay for it otherwise.
++ *
++ * The pointer d_path() RETURNS is the string: it builds the path from the
++ * end of the buffer backwards, so the string sits at the end of it and the
++ * start of the buffer is empty (measured 2026-12-06: the rules were
++ * compared against the empty start of the buffer, and nothing was ever
++ * hidden).
++ *
++ * A path that does not fit the buffer is not one of the rules' paths: the
++ * rules are short, and a path under one of them that is longer than this
++ * buffer is a path nobody hides.
++ */
++static const char *aopc_policy_resolved_path(const struct path *path, char *buf,
++					      size_t len)
++{
++	const char *p = d_path(path, buf, len);
++
++	if (IS_ERR(p))
++		return NULL;
++	return p;
++}
++
++int aopc_path_policy_check(const struct path *path)
++{
++	char buf[AOPC_POLICY_PATH_MAX];
++	const char *cmd, *p;
++
++	if (!aopc_path_policy_active())
++		return 0;
++
++	aopc_policy_checks++;
++
++	/*
++	 * The name is read here, and the answer refreshed with it: a
++	 * process no rule names pays nothing beyond this.
++	 */
++	cmd = aopc_policy_task_cmdline();
++	if (!current->aopc_policy_armed)
++		return 0;
++
++	p = aopc_policy_resolved_path(path, buf, sizeof(buf));
++	if (!p)
++		return 0;
++
++	if (!aopc_policy_path_hidden(cmd, p))
++		return 0;
++
++	aopc_policy_hits++;
++	return -ENOENT;
++}
++
++/*
++ * There is no hook for the path the process ASKED for.
++ *
++ * The lookup compares the path the kernel RESOLVED, and so does the
++ * listing: both compare the path of the entry itself.  A rule for a
++ * symlink's target hides the file and not the name in the listing -- the
++ * listing cannot follow a symlink, and the note above
++ * aopc_path_policy_hide_entry() says why.
++ *
++ * The path as the process WROTE it cannot be compared here: it is only
++ * known while the name is being walked, and the walk runs inside the RCU
++ * read-side section of the fast path, where nothing may sleep -- and
++ * reading the process's name is a read of its own address space, which can
++ * fault and sleep.
++ */
++
++/*
++ * The path of an entry: the directory's path and the name in it.
++ *
++ * The root is the one case where the two are not joined with a slash: the
++ * root's path is "/", so joining it would give "//name", and no rule is
++ * written that way.
++ */
++static const char *aopc_policy_join(char *buf, size_t len, const char *dirpath,
++				    const char *name, size_t namelen)
++{
++	size_t dirlen = strlen(dirpath);
++
++	if (dirlen + 1 + namelen + 1 > len)
++		return NULL;
++
++	memcpy(buf, dirpath, dirlen);
++	if (dirlen != 1 || dirpath[0] != '/')
++		buf[dirlen++] = '/';
++	memcpy(buf + dirlen, name, namelen);
++	buf[dirlen + namelen] = '\0';
++	return buf;
++}
++
++/*
++ * The listing does NOT follow a symlink.
++ *
++ * It used to.  The entry was found with d_lookup() and its link was read
++ * with vfs_get_link(), and that call is not safe here.  vfs_get_link() calls
++ * the inode's get_link operation, and for a "special" symlink --
++ * /proc/<pid>/fd/N is one -- that operation resolves the link through
++ * nd_jump_link(), which reads the current task's nameidata.  A listing is
++ * not a path lookup, so there is no nameidata: the call dereferences a NULL
++ * pointer and the KERNEL PANICS (measured 2026-12-08: kernel #75, "Kernel
++ * panic - not syncing: Fatal exception" at nd_jump_link+0x19, CR2 0x38, the
++ * listing was a getdents64 of a /proc/<pid>/fd directory).  The kernel says
++ * so itself, on vfs_get_link(): "Does not work on special symlinks like
++ * /proc/$$/fd/N".
++ *
++ * The readlink operation would be safe -- it does not go through
++ * nd_jump_link() -- but it copies the target into a USER buffer, which a
++ * kernel caller cannot hand it.  So the target of a special symlink cannot
++ * be read from inside the kernel at all, outside a path lookup.
++ *
++ * So the listing compares the path of the entry itself, and the LOOKUP is
++ * what hides the file: it compares the resolved path, so a path that is not
++ * there is not there to open either.  What is given up: a rule written for a
++ * symlink's TARGET hides the file and not the name in the listing.  The
++ * port's own rules need nothing more -- none of the eleven measured paths is
++ * a symlink (measured 2026-12-07), and the entry of a directory that IS a
++ * rule's path is hidden by the entry's own path.
++ */
++/*
++ * The listing.
++ *
++ * A path that is not there is not there in a listing either: the entry
++ * that would carry it is not reported.  "dirpath" is the resolved path of
++ * the directory being listed and "name" is the entry's own name, so a rule
++ * written for a path hides the entry of that path in its parent.
++ *
++ * Only the entry's OWN path is compared -- the directory's path and the
++ * name.  The listing cannot follow a symlink, and the note above says why:
++ * the call that follows one panics the kernel (measured 2026-12-08).
++ */
++static bool aopc_path_policy_hide_entry(const char *dirpath, struct dentry *dir,
++					const char *name, int namelen,
++					const char *cmd)
++{
++	char buf[AOPC_POLICY_PATH_MAX];
++	bool hidden = false;
++
++	if (namelen <= 0)
++		return false;
++
++	/* the path of the entry itself */
++	if (!aopc_policy_join(buf, sizeof(buf), dirpath, name, namelen))
++		return false;
++
++	aopc_policy_entries++;
++
++	if (aopc_policy_path_hidden(cmd, buf))
++		hidden = true;
++
++	if (hidden)
++		aopc_policy_hits++;
++	return hidden;
++}
++/*
++ * The wrapper around the caller's context.
++ *
++ * The filesystem fills the context it is given, so the wrapper is what the
++ * filesystem sees, and the wrapper's actor decides which entries reach the
++ * caller.
++ */
++struct aopc_policy_dir {
++	struct dir_context	ctx;	/* FIRST: the context is cast from it */
++	struct dir_context *orig;	/* the caller's own context */
++	struct dentry	*dir;	/* the directory being listed */
++	const char	*dirpath;	/* the resolved path: a pointer INTO dirbuf */
++	const char	*cmd;	/* the name of the process reading it */
++	char		dirbuf[AOPC_POLICY_PATH_MAX];
++};
++
++static bool aopc_policy_dir_actor(struct dir_context *ctx, const char *name,
++				  int namlen, loff_t offset, u64 ino,
++				  unsigned int d_type)
++{
++	struct aopc_policy_dir *dir =
++		container_of(ctx, struct aopc_policy_dir, ctx);
++
++	/*
++	 * The entry is not reported.  The answer is "true" -- the entry was
++	 * dealt with -- because "false" means "the listing is over": the
++	 * buffer is full or something went wrong.
++	 */
++	if (aopc_path_policy_hide_entry(dir->dirpath, dir->dir, name, namlen,
++					dir->cmd))
++		return true;
++
++	if (!dir->orig->actor)
++		return true;
++
++	return dir->orig->actor(dir->orig, name, namlen, offset, ino, d_type);
++}
++
++/*
++ * List a directory with the policy applied.
++ *
++ * The filesystem moves the cursor (ctx->pos) on the context it is given,
++ * so the cursor of the caller's context is copied back afterwards: the
++ * next listing continues where this one stopped.
++ */
++int aopc_path_policy_iterate(struct file *file, struct dir_context *ctx)
++{
++	struct aopc_policy_dir dir;
++	char *p;
++	int res;
++
++	if (!aopc_path_policy_active())
++		return file->f_op->iterate_shared(file, ctx);
++
++	/*
++	 * The name is read ONCE, here, and the answer refreshed with it:
++	 * the entries of the listing are all for the same process, and
++	 * the name used to be read again for every one of them.
++	 */
++	dir.cmd = aopc_policy_task_cmdline();
++	if (!current->aopc_policy_armed)
++		return file->f_op->iterate_shared(file, ctx);
++
++	/*
++	 * The resolved path of the directory being listed.
++	 *
++	 * The pointer d_path() RETURNS is the string: it builds the path
++	 * from the end of the buffer backwards, so the string sits at the
++	 * end of it and the start of the buffer is empty.  The pointer is
++	 * what the rules are compared against (measured 2026-12-07: the
++	 * buffer's start was compared, and no entry was ever hidden).
++	 */
++	p = d_path(&file->f_path, dir.dirbuf, sizeof(dir.dirbuf));
++	if (IS_ERR(p))
++		return file->f_op->iterate_shared(file, ctx);
++
++	dir.dirpath = p;
++	dir.dir = file->f_path.dentry;
++	dir.orig = ctx;
++	dir.ctx = *ctx;
++	dir.ctx.actor = aopc_policy_dir_actor;
++
++	res = file->f_op->iterate_shared(file, &dir.ctx);
++
++	ctx->pos = dir.ctx.pos;
++	return res;
++}
++
++/*
++ * One line of the policy: a package name and a path.
++ *
++ * The answer says what the line is:
++ *
++ *	 1	a rule, and the rule is in "rule"
++ *	 0	not a rule: a comment, or an empty line
++ *	<0	a rule that does not fit, and the error says how
++ *
++ * The last one is the point.  A rule that is dropped is a rule that is NOT
++ * in the table, and nothing would say so: the table would look complete and
++ * would not cover the rule that was dropped.  So the write is refused
++ * WHOLE instead -- the table the port had stays, and the port is told why.
++ */
++static int aopc_policy_parse_line(char *line, struct aopc_policy_rule *rule)
++{
++	char *pkg = line, *path, *end;
++
++	while (*pkg == ' ' || *pkg == '\t')
++		pkg++;
++	if (*pkg == '#' || *pkg == '\0' || *pkg == '\r')
++		return 0;
++
++	path = pkg;
++	while (*path && *path != ' ' && *path != '\t')
++		path++;
++	if (!*path)
++		return -EINVAL;	/* a rule needs a path */
++	*path++ = '\0';
++	while (*path == ' ' || *path == '\t')
++		path++;
++
++	end = path + strlen(path);
++	while (end > path &&
++	       (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
++		*--end = '\0';
++	/* a trailing slash is the same path */
++	while (end > path + 1 && end[-1] == '/')
++		*--end = '\0';
++
++	if (!pkg[0] || !path[0])
++		return -EINVAL;
++	if (strlen(pkg) >= AOPC_POLICY_MAX_PKG ||
++	    strlen(path) >= AOPC_POLICY_MAX_PATH)
++		return -E2BIG;
++
++	/*
++	 * A rule for EVERY process is refused.  One of the paths the port
++	 * hides is the port's own firmware (/vendor/firmware/intel), and a
++	 * rule that hides it from every process hides it from the kernel's
++	 * own firmware loader as well -- which is a port that boots
++	 * without a GPU.
++	 */
++	if (!strcmp(pkg, "*"))
++		return -EINVAL;
++
++	strscpy(rule->pkg, pkg, AOPC_POLICY_MAX_PKG);
++	strscpy(rule->path, path, AOPC_POLICY_MAX_PATH);
++	return 1;
++}
++
++static int aopc_path_policy_show(struct seq_file *m, void *v)
++{
++	unsigned int i;
++
++	mutex_lock(&aopc_policy_lock);
++	seq_puts(m, "# aopc path policy: <package> <path>\n");
++	for (i = 0; i < aopc_policy_count; i++)
++		seq_printf(m, "%s %s\n", aopc_policy_rules[i].pkg,
++			   aopc_policy_rules[i].path);
++	seq_printf(m, "# checked %u, hidden %u, entries %u\n",
++		   READ_ONCE(aopc_policy_checks), READ_ONCE(aopc_policy_hits),
++		   READ_ONCE(aopc_policy_entries));
++	mutex_unlock(&aopc_policy_lock);
++	return 0;
++}
++
++static int aopc_path_policy_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, aopc_path_policy_show, NULL);
++}
++
++static ssize_t aopc_path_policy_write(struct file *file, const char __user *ubuf,
++				      size_t len, loff_t *ppos)
++{
++	char *buf, *line, *next;
++	struct aopc_policy_rule *rules;
++	unsigned int n = 0;
++	int err = 0;
++
++	if (len > AOPC_POLICY_INPUT_MAX)
++		return -E2BIG;
++
++	buf = kmalloc(len + 1, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	if (copy_from_user(buf, ubuf, len)) {
++		kfree(buf);
++		return -EFAULT;
++	}
++	buf[len] = '\0';
++
++	/*
++	 * The new table is built in its own memory, and it is published
++	 * only when it is WHOLE: a rule that was dropped would leave a
++	 * table that looks complete and does not cover what was asked for.
++	 */
++	rules = kmalloc_array(AOPC_POLICY_MAX_RULES, sizeof(*rules), GFP_KERNEL);
++	if (!rules) {
++		kfree(buf);
++		return -ENOMEM;
++	}
++
++	line = buf;
++	while (line && *line) {
++		struct aopc_policy_rule rule;
++		int parsed;
++
++		next = strchr(line, '\n');
++		if (next)
++			*next++ = '\0';
++		parsed = aopc_policy_parse_line(line, &rule);
++		if (parsed < 0) {
++			err = parsed;
++			break;
++		}
++		if (parsed > 0) {
++			if (n >= AOPC_POLICY_MAX_RULES) {
++				/* more rules than the table holds */
++				err = -E2BIG;
++				break;
++			}
++			rules[n++] = rule;
++		}
++		line = next;
++	}
++
++	if (err) {
++		/*
++		 * The write is refused WHOLE: the table the port had stays,
++		 * and the port is told that the table it asked for did not
++		 * fit.  A table built from a dropped rule would look
++		 * complete and would not cover the rule that was dropped.
++		 */
++		kfree(rules);
++		kfree(buf);
++		return err;
++	}
++
++	mutex_lock(&aopc_policy_lock);
++	memset(aopc_policy_rules, 0, sizeof(aopc_policy_rules));
++	memcpy(aopc_policy_rules, rules, n * sizeof(*rules));
++	kfree(rules);
++	/* the count is what makes the table visible: it is published last */
++	smp_store_release(&aopc_policy_count, n);
++	/*
++	 * The generation says which table the caches were made for.  It is
++	 * published under the lock, so a task that reads it and then takes
++	 * the lock reads the table it belongs to.
++	 */
++	aopc_policy_generation++;
++	smp_store_release(&aopc_policy_generation, aopc_policy_generation);
++	mutex_unlock(&aopc_policy_lock);
++
++	kfree(buf);
++	return len;
++}
++
++static const struct proc_ops aopc_path_policy_proc_ops = {
++	.proc_open	= aopc_path_policy_open,
++	.proc_read	= seq_read,
++	.proc_write	= aopc_path_policy_write,
++	.proc_lseek	= seq_lseek,
++	.proc_release	= single_release,
++};
++
++/*
++ * The knob.  This is called from proc_root_init(), and it has to be called
++ * from there and not earlier: procfs's own caches (proc_dir_entry_cache) are
++ * made by proc_init_kmemcache(), and a proc_mkdir() before that allocates
++ * from a cache that does not exist yet.
++ */
++void __init aopc_path_policy_init(void)
++{
++	proc_mkdir("aopc", NULL);
++	/*
++	 * 0600, and not 0644: the table is the port's own list of the
++	 * marks it hides, and an app that can read it knows exactly which
++	 * paths the port is hiding from it.  Only root writes it, and only
++	 * root reads it.
++	 */
++	proc_create("aopc/policy", 0600, NULL, &aopc_path_policy_proc_ops);
++}
+diff --git a/fs/aopc_path_policy.h b/fs/aopc_path_policy.h
+new file mode 100644
+index 000000000000..a7e38cfd6bcc
+--- /dev/null
++++ b/fs/aopc_path_policy.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _FS_AOPC_PATH_POLICY_H
++#define _FS_AOPC_PATH_POLICY_H
++
++#include <linux/types.h>
++
++struct dir_context;
++struct file;
++struct path;
++
++/* True when the policy has rules in it: the fast path in the VFS. */
++bool aopc_path_policy_active(void);
++
++/*
++ * The answer for one resolved path: 0 when the path is there, and -ENOENT
++ * when the policy says it is not.  Callers hold the path's references.
++ */
++int aopc_path_policy_check(const struct path *path);
++
++/*
++ * List a directory with the policy applied: the entries the policy hides are
++ * not reported.  It is what iterate_dir() calls instead of the filesystem's
++ * own iterate, and it falls back to it when the policy does not apply.
++ */
++int aopc_path_policy_iterate(struct file *file, struct dir_context *ctx);
++
++/* Creates /proc/aopc/policy.  Called from proc_root_init(). */
++void __init aopc_path_policy_init(void);
++
++#endif /* _FS_AOPC_PATH_POLICY_H */
+diff --git a/fs/namei.c b/fs/namei.c
+index 2f877ed843db..9f3b88e03a45 100644
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -45,6 +45,7 @@
+ 
+ #include "internal.h"
+ #include "mount.h"
++#include "aopc_path_policy.h"
+ 
+ /* [Feb-1997 T. Schoebel-Theuer]
+  * Fundamental changes in the pathname lookup mechanisms (namei)
+@@ -2851,6 +2852,21 @@ int filename_lookup(int dfd, struct filename *name, unsigned flags,
+ 	if (unlikely(retval == -ESTALE))
+ 		retval = path_lookupat(&nd, flags | LOOKUP_REVAL, path);
+ 
++	/*
++	 * aopc: the path policy.  Every path resolution ends here -- the
++	 * open, the stat, the access, the readlink -- so one hook covers
++	 * them all.  The policy says that a path is not there for a
++	 * process with a given name, and the answer is ENOENT.
++	 */
++	if (likely(!retval) && unlikely(aopc_path_policy_active())) {
++		int err = aopc_path_policy_check(path);
++
++		if (unlikely(err)) {
++			path_put(path);
++			retval = err;
++		}
++	}
++
+ 	if (likely(!retval))
+ 		audit_inode(name, path->dentry,
+ 			    flags & LOOKUP_MOUNTPOINT ? AUDIT_INODE_NOEVAL : 0);
+@@ -4805,6 +4821,19 @@ static int do_open(struct nameidata *nd,
+ 		if (error)
+ 			return error;
+ 	}
++	/*
++	 * aopc: the path policy.  The last component of an open is looked
++	 * up by lookup_one_qstr_excl() and not by filename_lookup(), so
++	 * the hook there never sees it: the policy is asked here, on the
++	 * path the open has resolved to.  An open of a path that is not
++	 * there fails with ENOENT, like the stat of it does.
++	 */
++	if (unlikely(aopc_path_policy_active())) {
++		int err = aopc_path_policy_check(&nd->path);
++
++		if (unlikely(err))
++			return err;
++	}
+ 	if (!(file->f_mode & FMODE_CREATED))
+ 		audit_inode(nd->name, nd->path.dentry, 0);
+ 	idmap = mnt_idmap(nd->path.mnt);
+@@ -4956,6 +4985,17 @@ static int do_tmpfile(struct nameidata *nd, unsigned flags,
+ 
+ 	if (unlikely(error))
+ 		return error;
++	/*
++	 * aopc: the path policy.  do_tmpfile() resolves through
++	 * path_lookupat() and not through filename_lookup(), so the hook there
++	 * never sees this route: a path that must not exist for this process
++	 * would be created in it.  So the policy is asked here as well.
++	 */
++	if (unlikely(aopc_path_policy_active())) {
++		error = aopc_path_policy_check(&path);
++		if (unlikely(error))
++			goto out;
++	}
+ 	error = mnt_want_write(path.mnt);
+ 	if (unlikely(error))
+ 		goto out;
+@@ -4976,7 +5016,17 @@ static int do_o_path(struct nameidata *nd, unsigned flags, struct file *file)
+ 	int error = path_lookupat(nd, flags, &path);
+ 	if (!error) {
+ 		audit_inode(nd->name, path.dentry, 0);
+-		error = vfs_open(&path, file);
++		/*
++		 * aopc: the path policy.  An O_PATH descriptor resolves the path
++		 * without going through filename_lookup(), so the hook there never
++		 * sees it -- and an O_PATH descriptor is enough to stat the
++		 * directory and to read its entries, which is what the policy
++		 * exists to deny.  So the policy is asked here as well.
++		 */
++		if (unlikely(aopc_path_policy_active()))
++			error = aopc_path_policy_check(&path);
++		if (!error)
++			error = vfs_open(&path, file);
+ 		path_put(&path);
+ 	}
+ 	return error;
+diff --git a/fs/proc/root.c b/fs/proc/root.c
+index 99adddfeb4a4..2f83d0841b80 100644
+--- a/fs/proc/root.c
++++ b/fs/proc/root.c
+@@ -25,6 +25,7 @@
+ #include <linux/slab.h>
+ 
+ #include "internal.h"
++#include "../aopc_path_policy.h"
+ 
+ struct proc_fs_context {
+ 	struct pid_namespace	*pid_ns;
+@@ -399,6 +400,7 @@ void __init proc_root_init(void)
+ 	 * to open /proc files exist at this point but register last
+ 	 * anyway.
+ 	 */
++	aopc_path_policy_init();
+ 	register_filesystem(&proc_fs_type);
+ }
+ 
+diff --git a/fs/readdir.c b/fs/readdir.c
+index f2288841337a..3bb7e6ceca18 100644
+--- a/fs/readdir.c
++++ b/fs/readdir.c
+@@ -22,6 +22,8 @@
+ #include <linux/compat.h>
+ #include <linux/uaccess.h>
+ 
++#include "aopc_path_policy.h"
++
+ #define dirent_size(dirent, len) offsetof(typeof(*(dirent)), d_name[len])
+ 
+ /*
+@@ -111,7 +113,12 @@ int iterate_dir(struct file *file, struct dir_context *ctx)
+ 	res = -ENOENT;
+ 	if (!IS_DEADDIR(inode)) {
+ 		ctx->pos = file->f_pos;
+-		res = file->f_op->iterate_shared(file, ctx);
++		/*
++		 * aopc: the path policy.  A path that is not there is not
++		 * there in a listing either: the entries the policy hides
++		 * are not reported to the process the policy names.
++		 */
++		res = aopc_path_policy_iterate(file, ctx);
+ 		file->f_pos = ctx->pos;
+ 		fsnotify_access(file);
+ 		file_accessed(file);
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index bdfd662e2c37..8f76a7a02b7a 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1685,6 +1685,20 @@ struct task_struct {
+ 	/* CPU-specific state of this task: */
+ 	struct thread_struct		thread;
+ 
++	/*
++	 * aopc: the path policy's per-task cache (fs/aopc_path_policy.c).
++	 * The command line is read out of the task's own address space
++	 * every time it is used, and it is kept here.
++	 */
++	char			aopc_policy_cmdline[128];
++	/*
++	 * The generation of the policy table the answer below was made
++	 * for, and the answer itself: does any rule of that table name
++	 * this process?
++	 */
++	unsigned int		aopc_policy_gen;
++	unsigned int		aopc_policy_armed;
++
+ 	/*
+ 	 * New fields for task_struct should be added above here, so that
+ 	 * they are included in the randomized portion of task_struct.

@@ -1,0 +1,133 @@
+# The Adreno extension list the port may advertise, and the rule behind it.
+#
+# Captured 2026-11-28 on a real mobile device (Android 16,
+# ro.hardware.egl=adreno) whose driver answers "Adreno (TM) 725".
+# The capture itself is docs/games-debugging/data/phone-gl-capture.txt; the
+# filter is tools/gl-extension-safety.py, and the loader it checks is the port's
+# own /system/lib64/libGLESv2.so.
+#
+# Four of the capture's 104 names are DROPPED.  The platform loader on this port
+# exports no entry point for them, so a game that looked one up would call a
+# NULL -- and advertising GL_ARM_shader_framebuffer_fetch gave Free Fire Max a
+# NULL and a guest that jumped to pc 0x4 (2026-11-21, three runs out of three).
+# A dropped name is a record, not a silent deletion, so each one is kept here:
+# GL_QCOM_motion_estimation the loader exports no glTexEstimateMotionQCOM
+# GL_QCOM_validate_shader_binary the loader exports no entry point the tool knows to check
+# GL_QCOM_shading_rate the loader exports no glShadingRateQCOM
+# GL_QCOM_frame_extrapolation the loader exports no glExtrapolateTex2DQCOM
+#
+# Two names of the capture were dropped for the same reason and are answerable
+# again since the loader patch 0034, which adds the ARM and OVR entry points:
+# GL_ARM_shader_framebuffer_fetch_depth_stencil the loader exports glShaderFramebufferFetchDepthStencilARM
+# GL_OVR_multiview the loader exports glNamedFramebufferTextureMultiviewOVR
+#
+# The names below the header do NOT change: this list is a capture of a real
+# driver's list, and the capture did not change.  The names the loader answers
+# now are the ones the Mali profiles use.
+#
+# Every name below is SAFE: the loader exports every entry point it defines, so
+# the name resolves to a real pointer.  This list is the value the drirc's
+# force_gl_extensions option carries, one space between names, in this order.
+#
+# The drirc carries this list ONCE PER GAME, because Mesa's drirc parser has
+# no profile and no include to share one.  So the copies are checked against
+# this file by tools/check-dric-extensions.py, which the precheck runs: one
+# game edited and five left behind is a fault, not a difference.
+GL_OES_EGL_image
+GL_OES_EGL_image_external
+GL_OES_EGL_sync
+GL_OES_vertex_half_float
+GL_OES_framebuffer_object
+GL_OES_rgb8_rgba8
+GL_OES_compressed_ETC1_RGB8_texture
+GL_AMD_compressed_ATC_texture
+GL_KHR_texture_compression_astc_ldr
+GL_KHR_texture_compression_astc_hdr
+GL_OES_texture_compression_astc
+GL_OES_texture_npot
+GL_EXT_texture_filter_anisotropic
+GL_EXT_texture_format_BGRA8888
+GL_EXT_read_format_bgra
+GL_OES_texture_3D
+GL_EXT_color_buffer_float
+GL_EXT_color_buffer_half_float
+GL_QCOM_alpha_test
+GL_OES_depth24
+GL_OES_packed_depth_stencil
+GL_OES_depth_texture
+GL_OES_depth_texture_cube_map
+GL_EXT_sRGB
+GL_OES_texture_float
+GL_OES_texture_float_linear
+GL_OES_texture_half_float
+GL_OES_texture_half_float_linear
+GL_EXT_texture_type_2_10_10_10_REV
+GL_EXT_texture_sRGB_decode
+GL_EXT_texture_format_sRGB_override
+GL_OES_element_index_uint
+GL_EXT_copy_image
+GL_EXT_geometry_shader
+GL_EXT_tessellation_shader
+GL_OES_texture_stencil8
+GL_EXT_shader_io_blocks
+GL_OES_shader_image_atomic
+GL_OES_sample_variables
+GL_EXT_texture_border_clamp
+GL_EXT_EGL_image_external_wrap_modes
+GL_EXT_multisampled_render_to_texture
+GL_EXT_multisampled_render_to_texture2
+GL_OES_shader_multisample_interpolation
+GL_EXT_texture_cube_map_array
+GL_EXT_draw_buffers_indexed
+GL_EXT_gpu_shader5
+GL_EXT_robustness
+GL_EXT_texture_buffer
+GL_EXT_shader_framebuffer_fetch
+GL_OES_texture_storage_multisample_2d_array
+GL_OES_sample_shading
+GL_OES_get_program_binary
+GL_EXT_debug_label
+GL_KHR_blend_equation_advanced
+GL_KHR_blend_equation_advanced_coherent
+GL_QCOM_tiled_rendering
+GL_ANDROID_extension_pack_es31a
+GL_EXT_primitive_bounding_box
+GL_OES_standard_derivatives
+GL_OES_vertex_array_object
+GL_EXT_disjoint_timer_query
+GL_KHR_debug
+GL_EXT_YUV_target
+GL_EXT_sRGB_write_control
+GL_EXT_texture_norm16
+GL_EXT_discard_framebuffer
+GL_OES_surfaceless_context
+GL_OVR_multiview2
+GL_EXT_texture_sRGB_R8
+GL_KHR_no_error
+GL_EXT_debug_marker
+GL_OES_EGL_image_external_essl3
+GL_OVR_multiview_multisampled_render_to_texture
+GL_EXT_buffer_storage
+GL_EXT_external_buffer
+GL_EXT_blit_framebuffer_params
+GL_EXT_clip_cull_distance
+GL_EXT_protected_textures
+GL_EXT_shader_non_constant_global_initializers
+GL_QCOM_texture_foveated
+GL_QCOM_texture_foveated2
+GL_QCOM_texture_foveated_subsampled_layout
+GL_QCOM_shader_framebuffer_fetch_noncoherent
+GL_QCOM_shader_framebuffer_fetch_rate
+GL_EXT_memory_object
+GL_EXT_memory_object_fd
+GL_EXT_EGL_image_array
+GL_NV_shader_noperspective_interpolation
+GL_KHR_robust_buffer_access_behavior
+GL_EXT_EGL_image_storage
+GL_EXT_blend_func_extended
+GL_EXT_clip_control
+GL_OES_texture_view
+GL_EXT_fragment_invocation_density
+GL_QCOM_YUV_texture_gather
+GL_IMG_texture_filter_cubic
+GL_QCOM_render_shared_exponent

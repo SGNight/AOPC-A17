@@ -1,0 +1,115 @@
+From a00fcf10573fa1b3dbde883ffb3759c5dc8b88df Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Sat, 31 Oct 2026 17:15:16 +0530
+Subject: [PATCH] proc: keep kallsyms, iomem, ioports and misc out of an app's
+ reach
+
+A phone denies all four to apps through SELinux, so an app there never
+sees the kernel's symbol table or its view of the memory map.  A PC has
+no such policy and served them world readable.
+
+That is a fingerprint, not just information leakage: a game's device
+profiling SDK greps /proc/kallsyms for virtual machine symbols and
+reports what it finds.  This kernel exports ohci_quirk_qemu,
+setup_nox2apic and 188 kvm_* symbols, so the SDK read 'vm info qemu'
+and 'vm info kvm' here and could not read the file at all on the phone.
+
+Make the four root only.  Root can still read them, which is what the
+port's own tooling needs.
+---
+ drivers/char/misc.c |  9 ++++++++-
+ kernel/kallsyms.c   | 33 ++++++++++++++++++++++++++++++++-
+ kernel/resource.c   | 15 +++++++++++++--
+ 3 files changed, 53 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/char/misc.c b/drivers/char/misc.c
+index 726516fb0a3b..1468899b87ad 100644
+--- a/drivers/char/misc.c
++++ b/drivers/char/misc.c
+@@ -298,7 +298,14 @@ static int __init misc_init(void)
+ 	int err;
+ 	struct proc_dir_entry *misc_proc_file;
+ 
+-	misc_proc_file = proc_create_seq("misc", 0, NULL, &misc_seq_ops);
++	/*
++	 * Root-only, for the same reason as /proc/kallsyms: a phone's SELinux
++	 * policy denies /proc/misc to apps ("/proc/misc: open failed: EACCES"),
++	 * while on a PC it was world readable and listed every registered misc
++	 * device -- on a phone that list is where a GPU shows up
++	 * (/dev/kgsl-3d0 on a Qualcomm phone), and on this port it does not.
++	 */
++	misc_proc_file = proc_create_seq("misc", 0400, NULL, &misc_seq_ops);
+ 	err = class_register(&misc_class);
+ 	if (err)
+ 		goto fail_remove;
+diff --git a/kernel/kallsyms.c b/kernel/kallsyms.c
+index aec2f06858af..e837f04e642a 100644
+--- a/kernel/kallsyms.c
++++ b/kernel/kallsyms.c
+@@ -931,7 +931,38 @@ static const struct proc_ops kallsyms_proc_ops = {
+ 
+ static int __init kallsyms_init(void)
+ {
+-	proc_create("kallsyms", 0444, NULL, &kallsyms_proc_ops);
++	/*
++	 * Root-only.
++	 *
++	 * On a phone this file is not reachable by an app at all: Android's
++	 * SELinux policy denies { getattr open read } on proc_kallsyms to
++	 * untrusted_app, and the stock policy's own log line is
++	 *
++	 *   /proc/kallsyms: open failed: EACCES (Permission denied)
++	 *
++	 * A PC has no such policy, so the file was world readable and an app
++	 * could read the whole symbol table.  That is not just information
++	 * leakage, it is a fingerprint: a game's device-profiling SDK greps
++	 * /proc/kallsyms for virtual-machine symbols and reports what it
++	 * finds as the device's "VM INFO".
++	 *
++	 * This kernel exports symbols that name a VM:
++	 *
++	 *   ohci_quirk_qemu          drivers/usb/host/ohci-pci.c
++	 *   setup_nox2apic           arch/x86/kernel/setup.c (KVM paravirt)
++	 *   188 kvm_* symbols        arch/x86/kernel/kvm.c
++	 *   mellanox_check_broken_intx_masking   (contains "nox")
++	 *
++	 * Measured on a real mobile device (Android 16, Adreno 725) and on this
++	 * port, same game, same version: the phone's SDK could not open the file
++	 * at all, this port's SDK read it and logged "vm info qemu" and "vm info
++	 * kvm".
++	 *
++	 * 0400 keeps the file readable for root, which is what the port's own
++	 * tooling needs (tools/frida/frida.sh resolves kernel frame addresses from
++	 * it, tools/test-vm.sh greps it for the KernelSU driver).
++	 */
++	proc_create("kallsyms", 0400, NULL, &kallsyms_proc_ops);
+ 	return 0;
+ }
+ device_initcall(kallsyms_init);
+diff --git a/kernel/resource.c b/kernel/resource.c
+index a98fd2b29cea..269efb4a5b58 100644
+--- a/kernel/resource.c
++++ b/kernel/resource.c
+@@ -159,9 +159,20 @@ static const struct seq_operations resource_op = {
+ 
+ static int __init ioresources_init(void)
+ {
+-	proc_create_seq_data("ioports", 0, NULL, &resource_op,
++	/*
++	 * Root-only, for the same reason as /proc/kallsyms: a phone's SELinux
++	 * policy denies these to apps (the stock policy logs "/proc/iomem: open
++	 * failed: EACCES"), while on a PC they were world readable and handed
++	 * an app the kernel's view of the memory map and the PCI bus.  A
++	 * device-profiling SDK reads them to work out what the hardware is,
++	 * and on this port that view says "Intel integrated graphics on a PC"
++	 * rather than the phone the game is meant to believe it is running on.
++	 *
++	 * Root can still read them.
++	 */
++	proc_create_seq_data("ioports", 0400, NULL, &resource_op,
+ 			&ioport_resource);
+-	proc_create_seq_data("iomem", 0, NULL, &resource_op, &iomem_resource);
++	proc_create_seq_data("iomem", 0400, NULL, &resource_op, &iomem_resource);
+ 	return 0;
+ }
+ __initcall(ioresources_init);

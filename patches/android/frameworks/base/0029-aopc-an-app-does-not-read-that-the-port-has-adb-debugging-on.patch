@@ -1,0 +1,96 @@
+From ba28fdb0ce48854936a5b67338133a296e97af32 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:19:07 +0530
+Subject: [PATCH] aopc: an app does not read that the port has adb debugging on
+
+The port's adb is the port's own door: the owner drives the port over it
+and the port keeps it.  But a phone with no debugging on answers "0" for
+Settings.Global.ADB_ENABLED, and the key is world readable -- an app
+that asks about it learns that the port has adb debugging on.
+
+Measured on the port on 2026-12-24: adb_enabled is 1, and any app can
+read it.
+
+So the answer to an app is the phone's answer, and the port's own side
+keeps the truth: root, the system and the shell read the key as it is,
+because the framework's own services own the state machine behind it --
+they start adbd and they stop it -- and the port's own tools have to be
+able to see what the port is doing.
+
+The provider is the one place every read goes through: an app's own
+Settings.Global.getInt() is a call() here, so this is the whole
+surface and not one path into it.
+
+The key is not written here.  The framework writes it at boot
+(AdbService.systemReady) and watches it (AdbSettingsObserver), and that
+is the port's own state machine and not this patch's business: writing
+the key from the port's side would stop adbd, and adbd is the port's
+only way in (docs/40).
+
+Change-Id: Id0b190a490b53b922b82041b00afb52ba7426b32
+---
+ .../providers/settings/SettingsProvider.java  | 41 ++++++++++++++++++-
+ 1 file changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+index 4d656039d4ae1..367704dfbffd3 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+@@ -481,8 +481,12 @@ public class SettingsProvider extends ContentProvider {
+                 Setting setting = getGlobalSetting(name);
+                 // Global settings are applicable only for the default device, hence pass
+                 // Context.DEVICE_ID_DEFAULT as the deviceId.
+-                return packageValueForCallResult(SETTINGS_TYPE_GLOBAL, name, requestingUserId,
+-                        Context.DEVICE_ID_DEFAULT, setting, isTrackingGeneration(args));
++                Bundle result = packageValueForCallResult(SETTINGS_TYPE_GLOBAL, name,
++                        requestingUserId, Context.DEVICE_ID_DEFAULT, setting,
++                        isTrackingGeneration(args));
++                // The port's adb debugging is not an app's business.
++                aopcHideAdbFromApps(name, result);
++                return result;
+             }
+             case Settings.CALL_METHOD_GET_SECURE -> {
+                 Setting setting = getSecureSetting(name, requestingUserId, callingDeviceId);
+@@ -1605,6 +1609,39 @@ public class SettingsProvider extends ContentProvider {
+         }
+     }
+ 
++    /**
++     * The port's adb debugging, and the app that asks about it.
++     *
++     * The port's adb is the port's own door: the owner drives the port over
++     * it and the port keeps it.  But a phone with no debugging on answers
++     * "0" for the key, and the key is world readable -- an app that asks
++     * about it learns that the port has adb debugging on.
++     *
++     * So the answer to an app is the phone's answer, and the port's own
++     * side keeps the truth: root, the system and the shell read the key as
++     * it is, because the framework's own services own the state machine
++     * behind it -- they start adbd and they stop it -- and the port's own
++     * tools have to be able to see what the port is doing.
++     */
++    private static void aopcHideAdbFromApps(String name, Bundle result) {
++        if (!Settings.Global.ADB_ENABLED.equals(name)) {
++            return;
++        }
++
++        final int uid = Binder.getCallingUid();
++        if (uid == ROOT_UID || uid == SYSTEM_UID || uid == SHELL_UID) {
++            return;
++        }
++
++        // The bundle that says "there is no value" is the provider's own and
++        // is shared: it is not touched.
++        if (result.getString(Settings.NameValueTable.VALUE) == null) {
++            return;
++        }
++
++        result.putString(Settings.NameValueTable.VALUE, "0");
++    }
++
+     private Setting getGlobalSetting(String name) {
+         if (DEBUG) {
+             Slog.v(LOG_TAG, "getGlobalSetting(" + name + ")");
+-- 
+2.56.1
+

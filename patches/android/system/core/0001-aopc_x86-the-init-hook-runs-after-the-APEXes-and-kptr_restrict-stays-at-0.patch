@@ -1,0 +1,119 @@
+From b45ae617d030052a692301f7a7de9565703752bb Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 3 Nov 2026 00:54:12 +0530
+Subject: [PATCH] aopc_x86: the init hook runs after the APEXes, and kptr_restrict stays at 0
+
+Two lines of the port's own init: the dev-config hook runs after the APEXes
+and not before, and kptr_restrict stays at 0 -- the port's kernel command
+line already sets it, and this write at boot raised it back to 2, hiding
+the real addresses in /proc/kallsyms from every tool that walks a kernel
+backtrace.
+
+--- aopc_x86: the init_dev_config hook runs after the APEXes, not before
+
+The hook failed on every boot since 2026-10-26:
+
+    E/init: cannot execv('/vendor/bin/aopc_noop.sh'). ... No such file or directory
+    init_dev_config: exited with status 127
+
+The file was there, 0755, labelled init_dev_config_exec, with a valid
+interpreter, and the same service run by hand after boot exited 0 -- which is
+what made it look like a missing file rather than a missing linker.
+
+It is a missing linker. /system/bin/sh is a dynamically linked binary whose
+PT_INTERP is /system/bin/linker64, and on this device that is a symlink into
+the runtime APEX:
+
+    /system/bin/linker64 -> /apex/com.android.runtime/bin/linker64
+
+The runtime APEX is mounted in on post-fs-data, so at early-init the kernel
+cannot load the interpreter and the exec fails with ENOENT. Upstream's own
+contract is that this path "must point to a binary built with bootstrap
+bionic": the bootstrap linker is in the ramdisk, so it is there when
+early-init runs. A script cannot be that, because its interpreter is behind
+an APEX.
+
+So the exec moves to on post-fs-data, after wait_for_prop apexd.status
+activated. The hook still runs, and it now runs at a point where a shell can
+actually start. Moving it rather than dropping it keeps the vendor extension
+point alive: the port's hook is a no-op today, but the service and the
+property stay where upstream put them.
+
+Change-Id: I8b5d121e8adc51faf3fa05f418c75b14cfad5a3b
+
+--- aopc_x86: keep kptr_restrict at 0
+
+The port's kernel command line already sets kptr_restrict=0, but this
+write at boot raised it back to 2, hiding the real addresses in
+/proc/kallsyms. That makes kernel stack frames resolve as
+[kernel.kallsyms] in Frida and in any other tool that walks a kernel
+backtrace on this device. The port is permissive (dmesg_restrict=0 is
+already set here too), so leave it at 0.
+
+Change-Id: I1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4
+---
+ rootdir/init.rc | 38 +++++++++++++++++++++++++++++++++++---
+ 1 file changed, 35 insertions(+), 3 deletions(-)
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index a1b1c5fb0b..8050ed922e 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -79,8 +79,8 @@ on early-init
+     # Mount tracefs (with GID=AID_READTRACEFS)
+     mount tracefs tracefs /sys/kernel/tracing gid=3012
+ 
+-    # Run the init_dev_config service to configure the device.
+-    exec_start init_dev_config
++    # aopc_x86: the init_dev_config service is NOT run here. See the note on the
++    # exec_start in on post-fs-data below.
+ 
+     # Fix permissions before apexd reads /metadata
+     restorecon /metadata
+@@ -293,7 +293,11 @@ on init
+     write /proc/sys/kernel/sched_child_runs_first 0
+ 
+     write /proc/sys/kernel/randomize_va_space 2
+-    write /proc/sys/kernel/kptr_restrict 2
++    # The port is permissive and already asks for kptr_restrict=0 on the
++    # kernel command line; keep it at 0 so kernel stack frames resolve in
++    # /proc/kallsyms instead of [kernel.kallsyms] (needed by Frida and
++    # by any tool that walks a kernel backtrace on this device).
++    write /proc/sys/kernel/kptr_restrict 0
+     write /proc/sys/vm/mmap_min_addr 32768
+     write /proc/sys/net/ipv4/ping_group_range "0 2147483647"
+     write /proc/sys/net/unix/max_dgram_qlen 2400
+@@ -997,6 +1001,34 @@ on post-fs-data
+     wait_for_prop keystore.module_hash.sent true
+     perform_apex_config
+ 
++    # aopc_x86: the init_dev_config service runs HERE, not in on early-init.
++    #
++    # Upstream runs it in early-init so a vendor can configure the device before
++    # apexd activates the APEXes. On this device the hook is a shell script, and
++    # a shell script cannot run at that point:
++    #
++    #   /system/bin/sh is a dynamically linked binary whose PT_INTERP is
++    #   /system/bin/linker64, and on this device that is a SYMLINK into the runtime
++    #   APEX (/system/bin/linker64 -> /apex/com.android.runtime/bin/linker64).
++    #   The APEX is mounted in on post-fs-data, long after early-init, so the
++    #   kernel cannot load the interpreter and the exec fails with ENOENT:
++    #
++    #     E/init: cannot execv('/vendor/bin/aopc_noop.sh'). ... No such file or directory
++    #     init_dev_config: exited with status 127
++    #
++    # on every boot since 2026-10-26. The file, its mode and its label were all
++    # correct, and the same service run by hand after boot exits 0 -- which is
++    # what made it look like a missing file rather than a missing linker.
++    #
++    # Upstream's own contract is that this path "must point to a binary built with
++    # bootstrap bionic": the bootstrap linker is in the ramdisk, so it is there
++    # when early-init runs. A script cannot be that, because its interpreter is
++    # behind an APEX.
++    #
++    # Moving the exec after the APEXes are up is the fix that needs no new native
++    # code: the hook still runs, and it now runs when a shell can actually start.
++    exec_start init_dev_config
++
+     start system_aconfigd_socket_service
+     exec_start mainline_aconfigd_init
+     start mainline_aconfigd_socket_service

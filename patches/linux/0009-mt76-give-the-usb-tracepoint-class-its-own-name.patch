@@ -1,0 +1,76 @@
+From 54012847ba70b679d9a8b1d805d28081f70a26f9 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Wed, 2 Dec 2026 18:41:14 +0530
+Subject: [PATCH] mt76: give the usb tracepoint class its own name
+
+The mt76 driver declares two tracepoint event classes with the same name:
+"dev_reg_evt" in mt76/trace.h (the mmio register accesses of the core
+driver) and "dev_reg_evt" in mt76/usb_trace.h (the register accesses of
+the usb transport). Each class generates its own BPF dispatcher, so the
+kernel ends up with two BTF functions and two BTF id entries that all
+carry that one name:
+
+    __bpf_trace_dev_reg_evt              (mt76/trace.o)
+    __bpf_trace_dev_reg_evt              (mt76/usb_trace.o)
+    __BTF_ID__func____bpf_trace_dev_reg_evt__100142
+    __BTF_ID__func____bpf_trace_dev_reg_evt__100247
+
+resolve_btfids matches the id entries to the BTF types by name, one to
+one, so the second entry can never be matched: the id list keeps a zero
+and the tool reports "unresolved symbol __bpf_trace_dev_reg_evt".
+
+That warning used to be harmless. scripts/Makefile.btf passes
+--fatal_warnings when CONFIG_WERROR is set, but the stable fix for
+resolve_btfids' exit status (201a454df948, in v7.3.7 as 2fea91a12497)
+is what makes the tool actually exit non-zero once it has reported a
+warning. Before that fix a successful sub-operation overwrote the
+error status, so the warning was printed and ignored: v7.3.5 built this
+kernel with the duplicate in it and said nothing.
+
+Measured on this port (2026-12-02), the v7.3.7 build stops at the last
+step with:
+
+    WARN: resolve_btfids: unresolved symbol __bpf_trace_dev_reg_evt
+    Failed to generate BTF for vmlinux
+    Try to disable CONFIG_DEBUG_INFO_BTF
+
+Rename the usb class to "usb_dev_reg_evt", which no other class in the
+tree uses, and point its two events at it. The tracepoints are not
+renamed: an event is named after its own name and its trace system, so
+they are still mt76_usb:usb_reg_rr and mt76_usb:usb_reg_wr. Only the
+internal class name changes, and with it the name of the BPF dispatcher.
+
+The class is declared and used in that one header, so the rename is
+three lines and touches nothing else.
+---
+ drivers/net/wireless/mediatek/mt76/usb_trace.h | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/usb_trace.h b/drivers/net/wireless/mediatek/mt76/usb_trace.h
+index 93bb69c65a4f..073c2bc5efbd 100644
+--- a/drivers/net/wireless/mediatek/mt76/usb_trace.h
++++ b/drivers/net/wireless/mediatek/mt76/usb_trace.h
+@@ -24,7 +24,7 @@
+ #define REG_PR_FMT	"reg:0x%04x=0x%08x"
+ #define REG_PR_ARG	__entry->reg, __entry->val
+ 
+-DECLARE_EVENT_CLASS(dev_reg_evt,
++DECLARE_EVENT_CLASS(usb_dev_reg_evt,
+ 	TP_PROTO(struct mt76_dev *dev, u32 reg, u32 val),
+ 	TP_ARGS(dev, reg, val),
+ 	TP_STRUCT__entry(
+@@ -41,12 +41,12 @@ DECLARE_EVENT_CLASS(dev_reg_evt,
+ 	)
+ );
+ 
+-DEFINE_EVENT(dev_reg_evt, usb_reg_rr,
++DEFINE_EVENT(usb_dev_reg_evt, usb_reg_rr,
+ 	TP_PROTO(struct mt76_dev *dev, u32 reg, u32 val),
+ 	TP_ARGS(dev, reg, val)
+ );
+ 
+-DEFINE_EVENT(dev_reg_evt, usb_reg_wr,
++DEFINE_EVENT(usb_dev_reg_evt, usb_reg_wr,
+ 	TP_PROTO(struct mt76_dev *dev, u32 reg, u32 val),
+ 	TP_ARGS(dev, reg, val)
+ );

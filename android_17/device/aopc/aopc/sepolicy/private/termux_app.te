@@ -1,0 +1,19 @@
+# Dedicated domain for Termux (a USER app since 2026-11-14, installed by
+# aopc_preload.sh from /vendor/etc/preload, mapped in
+# sepolicy/private/seapp_contexts, which feeds system_ext_seapp_contexts --
+# vendor seapp_contexts may not label platform apps, treble_labeling_tests).
+# The stock platform_app domain cannot exec files under app_data_file since
+# the Android 10 W^X policy, and exec is exactly what Termux's bootstrap
+# second stage and login shell need -- without it the app installs but can
+# never start a shell (termux/termux-app#2445: "denied { execute_no_trans }"
+# on .../files/usr/bin/login). A dedicated domain keeps the exemption on
+# com.termux instead of opening platform_app for every platform-signed app.
+# The entry matches on the package name alone now: Termux carries its own
+# upstream signature (it is a user app, not a platform-signed system app), so
+# seinfo=platform would not match it.
+# coredomain is REQUIRED, not decoration: every platform seapp entry
+# (system_ext included) must resolve to a coredomain type or the same Treble
+# test fails the other way.
+type termux_app, domain, coredomain;
+app_domain(termux_app)
+allow termux_app app_data_file:file { execute execute_no_trans };

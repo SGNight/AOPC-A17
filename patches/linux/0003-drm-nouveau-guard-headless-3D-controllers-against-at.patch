@@ -1,0 +1,64 @@
+From dc6f02ac222a2c0658a7176507f6f5303a9ce070 Mon Sep 17 00:00:00 2001
+From: Somalapuram Amaranath <somalapuram@gmail.com>
+Date: Tue, 6 Oct 2026 23:09:19 +0530
+Subject: [PATCH] drm/nouveau: guard headless 3D controllers against atomic
+ fbdev oops
+
+---
+ drivers/gpu/drm/nouveau/nouveau_drm.c | 43 ++++++++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 6424d0fa1f39..5d724a2b7e36 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -907,7 +907,48 @@ static int nouveau_drm_probe(struct pci_dev *pdev,
+ 	else
+ 		format = NULL;
+ 
+-	drm_client_setup(drm->dev, format);
++	/* Drop DRIVER_ATOMIC on a card that installed no atomic_commit.
++	 *
++	 * nouveau.atomic=1 ORs the flag into the shared driver_pci struct
++	 * before any device exists, so it lands on every nouveau card in the
++	 * machine. Only nv04/nv50 display install atomic funcs; a headless
++	 * 3D controller (PCI class 030200, no *_DISP class, -ENODEV from
++	 * nvif_disp_ctor) keeps nouveau_mode_config_funcs, which has
++	 * .fb_create and nothing else. drm_drv_uses_atomic_modeset() then
++	 * returns true on the feature flag alone and drm_atomic_commit()
++	 * calls straight through a NULL pointer (RIP: 0x0 during probe).
++	 *
++	 * This must live HERE, not in nouveau_display_create(): the headless
++	 * exit is `goto disp_create_err`, which jumps over anything placed
++	 * later in that function. A clear placed there compiles in and is
++	 * never reached on this hardware (confirmed by disassembly on 7.2-rc).
++	 *
++	 * driver_features is a per-device mask ANDed with the driver's, so
++	 * this disables atomic for the headless card alone; a
++	 * display-capable nouveau card -- where drm_hwcomposer genuinely
++	 * needs DRM_CLIENT_CAP_ATOMIC -- keeps it. Also closes the userspace
++	 * route: drm_mode_atomic_ioctl() and DRM_CLIENT_CAP_ATOMIC gate on
++	 * the flag alone, and hwcomposer opens every /dev/dri/cardN.
++	 */
++	if (!drm->dev->mode_config.funcs ||
++	    !drm->dev->mode_config.funcs->atomic_commit) {
++		drm->dev->driver_features &= ~DRIVER_ATOMIC;
++		NV_INFO(drm, "no atomic_commit; DRIVER_ATOMIC cleared for this card\n");
++	}
++
++	/* An fbdev console needs somewhere to scan out. A card with no CRTCs
++	 * has nowhere: earlier boots of the hybrid laptop said so plainly --
++	 * "No compatible format found" / "Cannot find any crtc or sizes" --
++	 * and with nouveau.atomic=1 that path turns from useless to fatal
++	 * (atomic branch into the NULL commit above). Skip it; there is no
++	 * console to lose on a card with no CRTC. Independent of the flag
++	 * clear: this closes the in-kernel caller even if the bit is wrong.
++	 */
++	if (drm->dev->mode_config.num_crtc) {
++		drm_client_setup(drm->dev, format);
++	} else {
++		NV_INFO(drm, "no CRTCs; skipping fbdev client setup\n");
++	}
+ 
+ 	quirk_broken_nv_runpm(pdev);
+ 	return 0;

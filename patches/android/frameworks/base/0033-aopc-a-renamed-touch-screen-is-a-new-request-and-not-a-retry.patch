@@ -1,0 +1,65 @@
+From af69e1369777b5b5c3bd4cc1b3c6ec388057c22e Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:31:04 +0530
+Subject: [PATCH] aopc: a renamed touch screen is a new request and not a retry
+
+The port's touch screen carries a name, and the name can be changed on a
+running port:
+
+    setprop persist.aopc.touchscreen_name "Some Touchscreen"
+
+The retry gate -- thirty seconds between two attempts, so a device that
+cannot be made is not made over and over -- was above the name check. So
+a rename that landed inside the gate's window was dropped: the function
+returned without touching the device, and the new name was not applied
+until the gate expired and the next poll came round.
+
+The case: the port boots, the touch screen is made, and the user renames
+it a second later. The name is not applied for up to thirty seconds, and
+dumpsys input still shows the old one. The promise in the port's own
+comment is that the name can be changed on a running port.
+
+A new name is a new request now: the gate is about the last try, and a
+name that was never tried has no last try. The name that was tried and
+failed is remembered, so a name that cannot be made is still not made
+over and over.
+
+Change-Id: I9d4c1b8e7a3502f6b3e9c7d15a08f42e6b9c835
+---
+ .../server/input/InputManagerService.java        | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/services/core/java/com/android/server/input/InputManagerService.java b/services/core/java/com/android/server/input/InputManagerService.java
+index c60f6a7ac0f8c..8c7b127755f24 100644
+--- a/services/core/java/com/android/server/input/InputManagerService.java
++++ b/services/core/java/com/android/server/input/InputManagerService.java
+@@ -776,6 +776,14 @@ public class InputManagerService extends IInputManager.Stub
+     // All three are only touched on the touch screen's own thread.
+     private IVirtualTouchscreen mAopcTouchscreen;
+     private String mAopcTouchscreenName;
++    /**
++     * The name the last attempt was made with.
++     *
++     * <p>The name of the device that is there and the name that was last tried are two
++     * different facts: a name that could not be made is not the name of a device, and a
++     * name that was tried and failed must not be tried again and again.
++     */
++    private String mAopcTouchscreenAttemptedName;
+     private long mAopcTouchscreenLastAttempt;
+ 
+     /**
+@@ -798,6 +806,14 @@ public class InputManagerService extends IInputManager.Stub
+             return;
+         }
+         final long now = System.currentTimeMillis();
++        if (!name.equals(mAopcTouchscreenAttemptedName)) {
++            // A new name is a new request: the retry gate is about the last try, not
++            // about this name. The name can be changed on a running port, and a change
++            // that landed inside the gate's window was dropped and did not come back
++            // until the gate expired.
++            mAopcTouchscreenLastAttempt = 0;
++        }
++        mAopcTouchscreenAttemptedName = name;
+         if (now - mAopcTouchscreenLastAttempt < AOPC_TOUCHSCREEN_RETRY_MILLIS) {
+             // The last try did not work. Do not spin on it.
+             return;

@@ -1,0 +1,154 @@
+From 4edf8173ca07efe8792d892472b4eb5857225bba Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 20:06:58 +0530
+Subject: [PATCH] aopc: the mapper is told which package is in front outside
+ the dispatcher's lock
+
+The focus change told the mapper which package was in front while the
+dispatcher held its own lock, and the mapper set its flag without its
+own: the flag had to go up outside the lock the timer thread waits
+under, because the mapper's own lock is taken by the injection, and the
+injection takes the dispatcher's lock.
+
+A flag that goes up outside the lock can have its notification lost --
+the timer thread is between reading the predicate and waiting -- and
+the thread would then sleep until its next backstop, with a finger
+still down in a game that is no longer in front.
+
+So the flag goes up under the lock the timer thread waits under, and
+the dispatcher hands the package over outside its own lock: the
+dispatcher leaves the package where the focus change found it, and
+publishGameKeyMapperFocus() passes it on once the lock is gone.
+
+Change-Id: Ic603691981e1bad154a715a9ab5b15606d2fd450
+---
+ .../dispatcher/InputDispatcher.cpp            | 51 +++++++++++++++++--
+ .../inputflinger/dispatcher/InputDispatcher.h | 13 +++++
+ 2 files changed, 61 insertions(+), 3 deletions(-)
+
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index 24abd99311f..b99321c18bc 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -7953,6 +7953,9 @@ void InputDispatcher::setFocusedWindow(const FocusRequest& request) {
+             onFocusChangedLocked(changes, traceContext.getTracker());
+         }
+     } // release lock
++    // The mapper is told which package is in front outside the lock, on purpose: it may be
++    // injecting while it holds its own lock, and the injection takes this lock.
++    publishGameKeyMapperFocus();
+     // Wake up poll loop since it may need to make new input dispatching choices.
+     mLooper->wake();
+ }
+@@ -8002,21 +8005,55 @@ void InputDispatcher::onFocusChangedLocked(
+         // The package is only updated when the focus actually moved. A focus cycle without a new
+         // focus -- a window that gained the focus it already had, say -- says nothing about what
+         // is in front, and clearing the package there would disarm the mapper for no reason.
++        std::string focusedPackage;
++        bool hasFocus = false;
+         if (changes.newFocus) {
+-            std::string focusedPackage;
++            hasFocus = true;
+             const sp<WindowInfoHandle> handle =
+                     mWindowInfos.findWindowHandle(changes.newFocus, changes.displayId);
+             if (handle != nullptr) {
+                 focusedPackage = handle->getInfo()->packageName;
+             }
+-            mGameKeyMapper->setFocusedPackage(focusedPackage);
+         } else if (changes.oldFocus) {
+             // The focus was lost and nothing took it: nobody is in front.
+-            mGameKeyMapper->setFocusedPackage("");
++            hasFocus = true;
++        }
++        if (hasFocus) {
++            // The mapper is told outside the lock, and not from here: it may be injecting
++            // while it holds its own lock, and the injection takes this lock. Two locks
++            // taken in opposite orders would deadlock. The package is left here, and
++            // publishGameKeyMapperFocus() hands it over once the lock is gone.
++            mGameKeyMapperFocus = focusedPackage;
++            mGameKeyMapperFocusDirty = true;
+         }
+     }
+ }
+ 
++/**
++ * Tells the game key mapper which package is in front.
++ *
++ * <p>The mapper is told outside the dispatcher's lock: it may be injecting while it holds
++ * its own lock, and the injection takes the dispatcher's lock, so the two locks taken in
++ * opposite orders would deadlock. The mapper's own call needs its lock as well -- it has to
++ * set its flag under the lock its timer thread waits under, or the notification that goes
++ * with the flag can be lost and a finger stays down in a game that is no longer in front.
++ */
++void InputDispatcher::publishGameKeyMapperFocus() {
++    if (mGameKeyMapper == nullptr) {
++        return;
++    }
++    std::string focusedPackage;
++    {
++        std::scoped_lock _l(mLock);
++        if (!mGameKeyMapperFocusDirty) {
++            return;
++        }
++        focusedPackage = mGameKeyMapperFocus;
++        mGameKeyMapperFocusDirty = false;
++    }
++    mGameKeyMapper->setFocusedPackage(focusedPackage);
++}
++
+ void InputDispatcher::disablePointerCaptureForcedLocked() {
+     if (!mCurrentPointerCaptureRequest.isEnable() && !mWindowTokenWithPointerCapture) {
+         return;
+@@ -8083,6 +8120,10 @@ void InputDispatcher::displayRemoved(ui::LogicalDisplayId displayId) {
+         mInteractionConnectionTokensByDisplay.erase(displayId);
+     } // release lock
+ 
++    // The mapper is told which package is in front outside the lock, on purpose: it may be
++    // injecting while it holds its own lock, and the injection takes this lock.
++    publishGameKeyMapperFocus();
++
+     // Wake up poll loop since it may need to make new input dispatching choices.
+     mLooper->wake();
+ }
+@@ -8137,6 +8178,10 @@ void InputDispatcher::onWindowInfosChanged(const gui::WindowInfosUpdate& update)
+         }
+     }
+ 
++    // The mapper is told which package is in front outside the lock, on purpose: it may be
++    // injecting while it holds its own lock, and the injection takes this lock.
++    publishGameKeyMapperFocus();
++
+     // Wake up poll loop since it may need to make new input dispatching choices.
+     mLooper->wake();
+ }
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+index 97ab644dbae..c3d49f375bd 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -779,6 +779,11 @@ private:
+      */
+     std::unique_ptr<GameKeyMapper> mGameKeyMapper;
+ 
++    // The package that is in front, for the mapper, and whether it has to be told. The
++    // focus moves under the dispatcher's lock, and the mapper is told outside it.
++    std::string mGameKeyMapperFocus GUARDED_BY(mLock);
++    bool mGameKeyMapperFocusDirty GUARDED_BY(mLock) = false;
++
+     // AOPC: the port's own touch screen -- the tablet's panel. The tap that a mouse's click
+     // becomes is injected under it, so the app sees the tap from the device it believes it
+     // has. The id is the framework's own device id, and the device is made again when the
+@@ -1086,6 +1091,14 @@ private:
+                               const std::unique_ptr<trace::EventTrackerInterface>& traceTracker,
+                               const sp<gui::WindowInfoHandle> removedFocusedWindowHandle = nullptr)
+             REQUIRES(mLock);
++    /**
++     * Tells the game key mapper which package is in front.
++     *
++     * <p>It is called with the dispatcher's lock released: the mapper may be injecting while
++     * it holds its own lock, and the injection takes the dispatcher's lock, so the two locks
++     * taken in opposite orders would deadlock.
++     */
++    void publishGameKeyMapperFocus();
+     void sendFocusChangedCommandLocked(const sp<IBinder>& oldToken, const sp<IBinder>& newToken)
+             REQUIRES(mLock);
+     void sendDropWindowCommandLocked(const sp<IBinder>& token, vec2 location, vec2 rawLocation,

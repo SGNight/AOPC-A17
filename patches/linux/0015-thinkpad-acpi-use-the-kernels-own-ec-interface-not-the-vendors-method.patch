@@ -1,0 +1,242 @@
+From 0e0bc768bdb52ed4e767cbbbddfbf09f33679ef8 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 08:24:55 +0530
+Subject: [PATCH] thinkpad-acpi: use the kernel's own EC interface, not the
+ vendor's method
+
+The driver's EC access goes through the firmware's ECRD and ECWR methods
+when the firmware has them, and through the kernel's own EC interface
+otherwise.  The vendor's methods are a firmware-specific way to reach
+the EC and their calling convention is not the same everywhere: the
+method takes the register offset as its argument, but some firmware
+dereferences that argument instead of using it as one.
+
+On the port's machine (a Lenovo Yoga Slim 6 14IRP8, 82WV) the method
+does exactly that:
+
+  Method (ECRD, 1, Serialized)
+  {
+      Local0 = Acquire (ECMT, 0x03E8)
+      If ((Local0 == Zero))
+      {
+          If (ECAV)
+          {
+              Local1 = DerefOf (Arg0)
+
+so every call the driver makes -- an integer offset -- aborts the
+method in the interpreter:
+
+  ACPI Error: Unknown class in reference(0000000078cd3731) - 0x00
+  ACPI Error: Aborting method \_SB.PC00.LPCB.H_EC.ECRD due to previous
+    error (AE_TYPE)
+  thinkpad_acpi: acpi_evalf((null), dd, ...) failed: AE_TYPE
+  thinkpad_acpi: ThinkPad ACPI EC access misbehaving, fan status and
+    control unavailable
+
+The driver cannot tell the two conventions apart without calling, and
+the call is what produces the error.  So the kernel's own EC interface
+is tried first: it is the one the ACPI specification defines, it needs
+nothing from the firmware, and it is what the other laptop drivers use.
+The vendor's method stays as the fallback for the machines where the
+standard interface does not answer, so nothing changes there.
+
+Three details the choice depends on:
+
+  - The choice is made ONCE, on the first access, and it is made on a
+    probe: a read of the EC's own version register (0xef).  That is a
+    register the driver reads anyway, and reading it has no effect on
+    the machine -- unlike a read of the register a caller wants to
+    WRITE, which can clear a flag and can fail for a reason that has
+    nothing to do with the write.
+
+  - The standard interface gets three tries, because a transaction that
+    fails for a moment -- another user of the EC holding it -- must not
+    decide the interface for the rest of the machine's life.
+
+  - If the EC driver has not registered yet, the standard interface is
+    not answering but it is not there either, and nothing is decided:
+    the access fails and a later one decides.  Deciding then would hold
+    for the rest of the machine's life, and it would hold the wrong
+    way round -- the vendor's method, which is the broken one.
+
+The vendor's path keeps upstream's formats ("dd" and "vdd"), so a
+failure through it is visible; only the probe is quiet.
+---
+ drivers/platform/x86/lenovo/thinkpad_acpi.c | 142 ++++++++++++++++++--
+ 1 file changed, 130 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/platform/x86/lenovo/thinkpad_acpi.c b/drivers/platform/x86/lenovo/thinkpad_acpi.c
+index 1661f070c571..18343ce22e14 100644
+--- a/drivers/platform/x86/lenovo/thinkpad_acpi.c
++++ b/drivers/platform/x86/lenovo/thinkpad_acpi.c
+@@ -599,6 +599,31 @@ static acpi_handle ec_handle;
+ TPACPI_HANDLE(ecrd, ec, "ECRD");	/* 570 */
+ TPACPI_HANDLE(ecwr, ec, "ECWR");	/* 570 */
+ 
++/*
++ * How this machine's EC is reached.
++ *
++ * The vendor's ECRD and ECWR methods are a firmware-specific way to reach
++ * the EC, and their calling convention is not the same on every firmware
++ * that has them: the method takes the register OFFSET as its argument, but
++ * some firmware dereferences that argument instead of using it as one (a
++ * DerefOf of the argument).  The driver cannot tell the two apart without
++ * calling, and a call with the wrong convention makes the interpreter
++ * abort the method.
++ *
++ * The kernel's own EC interface is tried first: it is the one the ACPI
++ * specification defines, it needs nothing from the firmware, and it is
++ * what the other laptop drivers use.  The vendor's method is the fallback
++ * for the machines where the standard interface does not answer.
++ */
++enum tpacpi_ec_access {
++	EC_ACCESS_UNKNOWN,	/* not tried yet */
++	EC_ACCESS_STANDARD,	/* the kernel's own EC interface */
++	EC_ACCESS_VENDOR,	/* the vendor's ECRD/ECWR method */
++	EC_ACCESS_NONE,		/* neither interface answers */
++};
++
++static enum tpacpi_ec_access ec_access = EC_ACCESS_UNKNOWN;
++
+ TPACPI_HANDLE(cmos, root, "\\UCMS",	/* R50, R50e, R50p, R51, */
+ 					/* T4x, X31, X40 */
+ 	   "\\CMOS",		/* A3x, G4x, R32, T23, T30, X22-24, X30 */
+@@ -695,33 +720,126 @@ static int acpi_evalf(acpi_handle handle,
+ 	return success;
+ }
+ 
++/*
++ * The register the interface is decided on: the EC's own firmware version
++ * (TP_EC_FUNCREV, 0xef, defined with the rest of the register map below).
++ * The driver reads it anyway, and -- unlike a read of the register a
++ * caller wants to WRITE -- reading it has no effect on the machine.
++ */
++#define TPACPI_EC_PROBE 0xef
++
++/*
++ * tpacpi_ec_choose -- decide how this machine's EC is reached, once.
++ *
++ * The decision is made on the first access, and not at init, because the
++ * EC driver has to have registered before the standard interface can
++ * answer at all.
++ */
++static void tpacpi_ec_choose(void)
++{
++	u8 val;
++	int v;
++	int err = -ENODEV;
++	int attempt;
++
++	/*
++	 * A transaction can fail for a moment -- another user of the EC can
++	 * hold it -- and that must not decide the interface for the rest of
++	 * the machine's life, so the standard interface gets a few tries.
++	 */
++	for (attempt = 0; attempt < 3; attempt++) {
++		err = ec_read(TPACPI_EC_PROBE, &val);
++		if (!err) {
++			ec_access = EC_ACCESS_STANDARD;
++			pr_info("ThinkPad ACPI EC: using the standard EC interface\n");
++			return;
++		}
++
++		/*
++		 * The EC driver has not registered (yet).  That is not the
++		 * interface failing to answer -- it is the interface not being
++		 * there -- and a decision made now would hold for the rest of
++		 * the machine's life, so nothing is decided here.
++		 */
++		if (err == -ENODEV)
++			break;
++	}
++
++	/* The standard interface does not answer: the vendor's method. */
++	if (ecrd_handle &&
++	    acpi_evalf(ecrd_handle, &v, NULL, "qdd", TPACPI_EC_PROBE)) {
++		ec_access = EC_ACCESS_VENDOR;
++		pr_info("ThinkPad ACPI EC: the standard EC interface does not "
++			"answer, using the vendor's method\n");
++		return;
++	}
++
++	if (err == -ENODEV) {
++		/* The EC driver is not there (yet): decide on a later access. */
++		return;
++	}
++
++	ec_access = EC_ACCESS_NONE;
++	pr_err("ThinkPad ACPI EC: no usable EC interface\n");
++}
++
++/*
++ * acpi_ec_read -- read one EC register.
++ *
++ * The interface is the one the first access decided.
++ */
+ static int acpi_ec_read(int i, u8 *p)
+ {
+ 	int v;
+ 
+-	if (ecrd_handle) {
++	if (ec_access == EC_ACCESS_UNKNOWN)
++		tpacpi_ec_choose();
++
++	switch (ec_access) {
++
++	case EC_ACCESS_STANDARD:
++		return ec_read(i, p) == 0;
++
++	case EC_ACCESS_VENDOR:
+ 		if (!acpi_evalf(ecrd_handle, &v, NULL, "dd", i))
+ 			return 0;
+ 		*p = v;
+-	} else {
+-		if (ec_read(i, p) < 0)
+-			return 0;
+-	}
++		return 1;
+ 
+-	return 1;
++	default:
++		/* not decided yet, or no interface at all */
++		return 0;
++	}
+ }
+ 
++/*
++ * acpi_ec_write -- write one EC register.
++ *
++ * The interface is the one the first access decided -- and a write can
++ * come first, so the decision is made here too, on the same probe.
++ */
+ static int acpi_ec_write(int i, u8 v)
+ {
+-	if (ecwr_handle) {
+-		if (!acpi_evalf(ecwr_handle, NULL, NULL, "vdd", i, v))
+-			return 0;
+-	} else {
++	if (ec_access == EC_ACCESS_UNKNOWN)
++		tpacpi_ec_choose();
++
++	switch (ec_access) {
++
++	case EC_ACCESS_STANDARD:
+ 		if (ec_write(i, v) < 0)
+ 			return 0;
+-	}
++		return 1;
+ 
+-	return 1;
++	case EC_ACCESS_VENDOR:
++		/* No ECWR method: there is no way to write on this machine. */
++		if (!ecwr_handle)
++			return 0;
++		return acpi_evalf(ecwr_handle, NULL, NULL, "vdd", i, v);
++
++	default:
++		/* not decided yet, or no interface at all */
++		return 0;
++	}
+ }
+ 
+ static int issue_thinkpad_cmos_command(int cmos_cmd)

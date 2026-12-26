@@ -1,0 +1,51 @@
+From 5c91ddb9baefd61a4fa0e88ea2444e41e11400e2 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:30:33 +0530
+Subject: [PATCH] aopc_x86: the shade window is sized by the state, and not by
+ the mediator
+
+The window was sized twice, and the two answers were not the same
+question. The attach path asked the keyguard mediator, and the runtime
+path asked the state: "is the lock screen on this window".
+
+On this port the mediator is the wrong signal, and the port's own code
+says so: it reports "showing" for the whole life of the process, because
+the scene container never tells it that the lock screen went away. So the
+attach path asked a question whose answer is always yes.
+
+The case: SystemUI starts, attach() runs, and the window is created with
+the lock screen's size -- MATCH_PARENT by MATCH_PARENT -- whatever was on
+the screen. The panel's own size arrived only with the next apply(), so
+the first frame of the shade was a full-screen window over a desktop that
+was meant to stay visible under a panel.
+
+The state is the signal, and it is the same signal the runtime path uses:
+applyShadeSize() asks isLockScreenOnScreen(state), which is keyguardShowing
+or dozing.
+
+Change-Id: I5b1c7d4e2a9f0368c1d5e7b9042af63c8d1e05
+---
+ .../shade/NotificationShadeWindowControllerImpl.java   | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java b/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java
+index be62c7a9f95ec..70130627ab4fc 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowControllerImpl.java
+@@ -319,8 +319,14 @@ public class NotificationShadeWindowControllerImpl
+         // AOPC_x86: the shade is a panel of the display, not the whole display, but the
+         // keyguard is drawn in this window and needs the whole display. Size the window
+         // before it is added, so that the first frame is already the right size.
+-        ShadeWindowLayoutParams.applySize(
+-                mLp, mContext, mKeyguardViewMediator.isShowingAndNotOccluded());
++        //
++        // The state is the signal here, and not the mediator: on this port the mediator
++        // reports "showing" for the whole life of the process, because the scene
++        // container never tells it that the lock screen went away (see
++        // isLockScreenOnScreen). Asking it here made the window the whole display
++        // whenever it was attached, whatever was on it, and the panel's own size
++        // arrived only with the next apply().
++        ShadeWindowLayoutParams.applySize(mLp, mContext, isLockScreenOnScreen(mCurrentState));
+         final WindowContext windowContext = asWindowContext(mWindowRootView.getContext());
+         // Attach the notification shade window as the parent window to add attached dialogs.
+         // It's essential because attached dialogs are sub-windows, which require a parent window

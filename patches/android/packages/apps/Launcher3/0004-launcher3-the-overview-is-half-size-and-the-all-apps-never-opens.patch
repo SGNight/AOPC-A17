@@ -1,0 +1,140 @@
+From 0de4c4fadc32454306b0772efeb01363d1c12294 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Fri, 16 Oct 2026 08:27:03 +0530
+Subject: [PATCH] launcher3: the overview is half size, and the all-apps never opens
+
+The desktop overview is scaled to half size, and the all-apps is never
+opened -- not by a swipe and not by a button.
+
+--- launcher3: scale desktop overview to half size
+
+--- aopc: never open Launcher3 all-apps (swipe or button)
+
+The desktop shell owns the app drawer (AOPCUI AllAppsWindow, opened from
+the dock Start button). Launcher3 must never open its own page: not on
+the swipe-up gesture (PortraitStatesTouchController NORMAL -> ALL_APPS
+transition dropped; the close path stays so a visible page can settle
+back), and not from the secondary-display hotseat button (gone, kept so
+R.id lookups keep resolving).
+
+Change-Id: Ib8050bd7ae27580c89edde5503e230919f3ece22
+---
+ .../PortraitStatesTouchController.java             |  4 +-
+ .../com/android/quickstep/views/DesktopTaskView.kt | 47 ++++++++++++++++------
+ res/layout/secondary_launcher.xml                  |  4 ++
+ 3 files changed, 40 insertions(+), 15 deletions(-)
+diff --git a/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/PortraitStatesTouchController.java b/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/PortraitStatesTouchController.java
+index b69bd087861..4ddba701feb 100644
+--- a/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/PortraitStatesTouchController.java
++++ b/quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/PortraitStatesTouchController.java
+@@ -93,9 +93,9 @@ public class PortraitStatesTouchController extends AbstractStateChangeTouchContr
+     protected LauncherState getTargetState(LauncherState fromState, boolean isDragTowardPositive) {
+         if (fromState == ALL_APPS && !isDragTowardPositive) {
+             return NORMAL;
+-        } else if (fromState == NORMAL && shouldOpenAllApps(isDragTowardPositive)) {
+-            return ALL_APPS;
+         }
++        // AOPC: swipe-up must never open Launcher3 all-apps; the AOPCUI
++        // drawer is the only app list on this desktop.
+         return fromState;
+     }
+ 
+diff --git a/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt b/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt
+index 0e6eddaf640..e7bec85ec6c 100644
+--- a/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt
++++ b/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt
+@@ -658,36 +658,54 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
+     }
+ 
+     private fun getDesktopLayoutConfig(): DesktopLayoutConfig {
+-        val (widthScale, heightScale) = getScreenScaleFactors()
+         val res = context.resources
++        // Centered 50% dialog: the view itself stays fullscreen (the pager's page
++        // measurement and the screen->view thumbnail mapping in positionTaskWindows
++        // both assume a fullscreen view), so only the tile layout shrinks. All
++        // dimen-derived values scale by the same factor instead of dividing by the
++        // ~1 screen factors, or full-size margins would eat the half-size dialog.
++        val screen = getScreenRect()
++        val insetX = (screen.width() * (1 - DESKTOP_OVERVIEW_SCALE) / 2).toInt()
++        val insetY = (screen.height() * (1 - DESKTOP_OVERVIEW_SCALE) / 2).toInt()
++        val dialogBounds =
++            Rect(
++                screen.left + insetX, screen.top + insetY,
++                screen.right - insetX, screen.bottom - insetY,
++            )
+         return DesktopLayoutConfig(
+-            desktopBounds = getScreenRect(),
++            desktopBounds = dialogBounds,
+             topBottomMarginOneRow =
+-                (res.getDimensionPixelSize(R.dimen.desktop_top_bottom_margin_one_row) / heightScale)
++                (res.getDimensionPixelSize(R.dimen.desktop_top_bottom_margin_one_row) *
++                    DESKTOP_OVERVIEW_SCALE)
+                     .toInt(),
+             topMarginMultiRows =
+-                (res.getDimensionPixelSize(R.dimen.desktop_top_margin_multi_rows) / heightScale)
++                (res.getDimensionPixelSize(R.dimen.desktop_top_margin_multi_rows) *
++                    DESKTOP_OVERVIEW_SCALE)
+                     .toInt(),
+             bottomMarginMultiRows =
+-                (res.getDimensionPixelSize(R.dimen.desktop_bottom_margin_multi_rows) / heightScale)
++                (res.getDimensionPixelSize(R.dimen.desktop_bottom_margin_multi_rows) *
++                    DESKTOP_OVERVIEW_SCALE)
+                     .toInt(),
+             leftRightMarginOneRow =
+-                (res.getDimensionPixelSize(R.dimen.desktop_left_right_margin_one_row) / widthScale)
++                (res.getDimensionPixelSize(R.dimen.desktop_left_right_margin_one_row) *
++                    DESKTOP_OVERVIEW_SCALE)
+                     .toInt(),
+             leftRightMarginMultiRows =
+-                (res.getDimensionPixelSize(R.dimen.desktop_left_right_margin_multi_rows) /
+-                        widthScale)
++                (res.getDimensionPixelSize(R.dimen.desktop_left_right_margin_multi_rows) *
++                    DESKTOP_OVERVIEW_SCALE)
+                     .toInt(),
+             horizontalPaddingBetweenTasks =
+-                (res.getDimensionPixelSize(R.dimen.desktop_horizontal_padding_between_tasks) /
+-                        widthScale)
++                (res.getDimensionPixelSize(R.dimen.desktop_horizontal_padding_between_tasks) *
++                    DESKTOP_OVERVIEW_SCALE)
+                     .toInt(),
+             verticalPaddingBetweenTasks =
+-                (res.getDimensionPixelSize(R.dimen.desktop_vertical_padding_between_tasks) /
+-                        heightScale)
++                (res.getDimensionPixelSize(R.dimen.desktop_vertical_padding_between_tasks) *
++                    DESKTOP_OVERVIEW_SCALE)
+                     .toInt(),
+             minTaskWidth =
+-                (res.getDimensionPixelSize(R.dimen.desktop_min_task_width) / widthScale).toInt(),
++                (res.getDimensionPixelSize(R.dimen.desktop_min_task_width) *
++                    DESKTOP_OVERVIEW_SCALE)
++                    .toInt(),
+             maxRows = res.getInteger(R.integer.desktop_layout_max_rows),
+         )
+     }
+@@ -803,6 +821,9 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
+         private const val DEBUG = false
+         private const val VIEW_POOL_MAX_SIZE = 5
+ 
++        /** Overview dialog scale: tiles lay out in a centered rect this fraction of the screen. */
++        const val DESKTOP_OVERVIEW_SCALE = 0.5f
++
+         // As DesktopTaskView is inflated in background, use initialSize=0 to avoid initPool.
+         private const val VIEW_POOL_INITIAL_SIZE = 0
+ 
+diff --git a/res/layout/secondary_launcher.xml b/res/layout/secondary_launcher.xml
+index f48f3c0aa42..3af86478bb6 100644
+--- a/res/layout/secondary_launcher.xml
++++ b/res/layout/secondary_launcher.xml
+@@ -30,8 +30,12 @@
+         android:layout_margin="@dimen/dynamic_grid_edge_margin"
+         android:id="@+id/workspace_grid" />
+ 
++    <!-- AOPC: no second app drawer on external displays; the AOPCUI drawer
++         is the only app list. Button kept (not deleted) so R.id lookups
++         elsewhere keep resolving. -->
+     <ImageButton
+         android:id="@+id/all_apps_button"
++        android:visibility="gone"
+         android:layout_width="wrap_content"
+         android:layout_height="wrap_content"
+         android:layout_gravity="bottom|end"

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AOPC Setup Wizard</string>
+
+    <!-- The first screen: the language. -->
+    <string name="welcome_title">Welcome to AOPC</string>
+    <string name="welcome_subtitle">Choose the language this device will use.</string>
+    <string name="language_search">Search for a language</string>
+    <string name="current_setting">The device is on %1$s</string>
+    <string name="language_search_clear">Clear the search</string>
+
+    <!-- The second screen: the name of the device. -->
+    <string name="name_title">Name this device</string>
+    <string name="name_subtitle">The name shows up in the settings and on the network. Leave it empty to keep the one the device already has.</string>
+    <string name="name_label">Device name</string>
+    <string name="name_hint">For example, AOPC Tablet</string>
+
+    <!-- The third screen: the theme and the wallpaper. -->
+    <string name="theme_title">Choose a theme</string>
+    <string name="theme_subtitle">Light or dark, and the wallpaper that goes with it.</string>
+    <string name="theme_section">Theme</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="accent_section">Accent colour</string>
+    <string name="accent_purple">Purple</string>
+    <string name="accent_blue">Blue</string>
+    <string name="accent_green">Green</string>
+    <string name="accent_amber">Amber</string>
+    <string name="accent_red">Red</string>
+    <string name="wallpaper_section">Wallpaper</string>
+    <string name="wallpaper_one">Wallpaper 1</string>
+    <string name="wallpaper_two">Wallpaper 2</string>
+
+    <!-- The fourth screen: the timezone. -->
+    <string name="region_title">Where are you?</string>
+    <string name="region_subtitle">The timezone the device keeps its clock by.</string>
+    <string name="region_filter">Search for a city or a region</string>
+    <string name="region_filter_clear">Clear the search</string>
+
+    <!-- The fifth screen: the summary and the button that finishes it. -->
+    <string name="finish_title">All set</string>
+    <string name="finish_subtitle">Here is what this device is about to become.</string>
+    <string name="finish_thanks">Thank you for choosing AOPC.</string>
+    <string name="finish_result">What was written</string>
+    <string name="finish_start">Get started</string>
+    <string name="finish_close">Close</string>
+
+    <!-- The summary of the choices. -->
+    <string name="summary_language">Language</string>
+    <string name="summary_name">Device name</string>
+    <string name="summary_name_kept">the one the device already has</string>
+    <string name="summary_theme">Theme</string>
+    <string name="summary_accent">Accent colour</string>
+    <string name="summary_wallpaper">Wallpaper</string>
+    <string name="summary_zone">Timezone</string>
+
+    <!-- The buttons that go from one screen to the next. -->
+    <string name="next">Next</string>
+    <string name="back">Back</string>
+</resources>

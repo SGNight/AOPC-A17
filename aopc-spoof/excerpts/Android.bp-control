@@ -1,0 +1,31 @@
+// The port's control socket. The Games Manager asks it to write the runtime Mesa
+// drirc and to change the device's ro.* properties, because the port's policy
+// gives appdomain read on /data/aopc and no app can write there.
+//
+// It runs in INIT's domain (seclabel u:r:init:s0 in init.aopc.rc), and that is
+// not a style choice -- two neverallows decide it:
+//   * The app is platform_app, a core domain, and a core domain may not connect
+//     to a vendor-domain socket (system/sepolicy/private/domain.te:1015).
+//     A vendor_shell daemon would be unreachable from the app, and the sepolicy
+//     build would fail on the neverallow itself.
+//   * Only init may write /dev/__properties__ (the neverallow on
+//     properties_serial), so init's domain is also the only one from which the
+//     property helper can run.
+//
+// init is allowed to execute vendor files (r_dir_file(init, vendor_file_type)),
+// so the binary can live with the port's other device-tree binaries in /vendor.
+cc_binary {
+    name: "aopc_control",
+    srcs: ["aopc_control.c"],
+    // liblog, and not stdio: the daemon logs under the tag "aopc_control" so its
+    // refusals can be read back with `adb logcat -d -s aopc_control`, and the
+    // linker needs the library for __android_log_print.
+    //
+    // shared_libs, and not libs: this tree's Soong has no `libs` on a cc_binary
+    // (the linker properties are the Static/Shared structs), and the property
+    // that does not exist is a hard error at build-graph time -- the whole
+    // build stops with "unrecognized property" before a single file is compiled.
+    shared_libs: ["liblog"],
+    vendor: true,
+    cflags: ["-Wall", "-Werror"],
+}

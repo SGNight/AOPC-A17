@@ -1,0 +1,66 @@
+From 4508fedf2125e8ce3f177e2da58872c17276b344 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 08:24:50 +0530
+Subject: [PATCH] acpi: deref of a value that is not a reference is a type
+ error
+
+acpi_ex_deref_of() resolves a method local or argument to its value and
+then treats whatever came out as a reference object: it reads the
+reference class out of the object without looking at what the object
+actually is.  When the value is an integer, the byte that the class
+lands on is a byte of the integer, and the interpreter reports a class
+that the object never had, together with a pointer that means nothing.
+
+The port's boot log is the case in point:
+
+  ACPI Error: Unknown class in reference(0000000078cd3731) - 0x00
+    (20260408/exoparg1-1051)
+  ACPI Error: Aborting method \_SB.PC00.LPCB.H_EC.ECRD due to previous
+    error (AE_TYPE) (20260408/psparse-545)
+
+The method aborts because the AML is wrong -- it dereferences an
+argument that holds an integer -- but the report says "unknown class"
+and points at an address, which sends the reader looking for a class
+that does not exist instead of at the argument that has the wrong type.
+
+Check the type of the resolved operand before treating it as a
+reference, and report the type error that it is.  The interpreter in
+the kernel tree and in ACPICA itself read the operand the same way, so
+this is the same change in both places.
+
+Signed-off-by: SGNight <sgnight@users.noreply.github.com>
+---
+ drivers/acpi/acpica/exoparg1.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/acpi/acpica/exoparg1.c b/drivers/acpi/acpica/exoparg1.c
+index 7a6e4c6d9d7b..e6e26f79a58a 100644
+--- a/drivers/acpi/acpica/exoparg1.c
++++ b/drivers/acpi/acpica/exoparg1.c
+@@ -931,8 +931,25 @@ acpi_status acpi_ex_opcode_1A_0T_1R(struct acpi_walk_state *walk_state)
+ 		} else {
+ 			/*
+ 			 * This must be a reference object produced by either the
+-			 * Index() or ref_of() operator
++			 * Index() or ref_of() operator.
++			 *
++			 * The operand may have been replaced above by the VALUE
++			 * of a method local or argument, and that value is not
++			 * necessarily a reference.  DerefOf of something that is
++			 * not a reference is a type error in the AML, so report
++			 * it as one -- reading the object's bytes as a
++			 * reference class reports a class that the object
++			 * never had, and a pointer that means nothing.
+ 			 */
++			if (operand[0]->common.type != ACPI_TYPE_LOCAL_REFERENCE) {
++				ACPI_ERROR((AE_INFO,
++					    "DerefOf target is not a reference (%s)",
++					    acpi_ut_get_object_type_name(operand[0])));
++
++				status = AE_AML_OPERAND_TYPE;
++				goto cleanup;
++			}
++
+ 			switch (operand[0]->reference.class) {
+ 			case ACPI_REFCLASS_INDEX:
+ 				/*

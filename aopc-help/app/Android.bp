@@ -1,0 +1,54 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// The AOPC Help app: the operating system's own guide, in the operating system.
+//
+// A plain android_app, in the port's image, on the pattern of the two apps that are
+// already there (aopc-keymapper and aopc-widgets): the sources live in aopc-help/ at
+// the repo root, OUTSIDE android_17/, so Soong never sees them there. They are copied
+// into vendor/aopc/aopchelp/ by tools/stage-aopchelp.sh before the build, and the
+// PRODUCT_PACKAGES entry lives in aopc-help/aopc-help.mk.
+//
+// It is not privileged and it asks for no permission at all: every page it shows is
+// text that travels inside the APK. That is the point -- a help app that needs a
+// permission is a help app the user has to trust before it can read.
+//
+// The screens are Compose with Material 3, from the TREE'S OWN prebuilts, the same
+// modules the desktop shell and the Games Manager are built from. static_libs and not
+// libs: a lib is linked against and not bundled, and the Compose classes have to travel
+// inside the APK, the way they travel inside SystemUI's.
+//
+// The articles are assets, not resources: they are plain Markdown files under
+// src/main/assets/help/, and the app parses them with its own small reader
+// (Markdown.kt). A resource would mean aapt2 generating an id per file and the
+// article list would have to name every id; an asset is a name in a directory, and
+// the list is one table.
+android_app {
+    name: "AopcHelp",
+
+    srcs: [
+        "src/main/java/**/*.kt",
+    ],
+    resource_dirs: ["src/main/res"],
+    asset_dirs: ["src/main/assets"],
+    manifest: "src/main/AndroidManifest.xml",
+
+    static_libs: [
+        "androidx.activity_activity",
+        "androidx.activity_activity-compose",
+        "androidx.compose.foundation_foundation",
+        "androidx.compose.material_material-icons-core",
+        "androidx.compose.material3_material3",
+        "androidx.compose.runtime_runtime",
+        "androidx.compose.ui_ui",
+        "androidx.core_core-ktx",
+        "androidx.lifecycle_lifecycle-runtime-ktx",
+        "androidx.savedstate_savedstate",
+    ],
+
+    // The platform key: the app is a system app, and the platform key is what the
+    // image's other system apps carry. It asks for nothing that needs it.
+    certificate: "platform",
+    platform_apis: true,
+}

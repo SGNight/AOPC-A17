@@ -1,0 +1,31 @@
+// mpv (is.xyz.mpv) -- media player, native x86_64 build.
+//
+// PROVENANCE. Fetched, not committed: tools/fetch-apps.sh downloads the
+// official 2026-09-17 release below into Mpv.apk and hard-fails unless it
+// hashes to the sha256 listed here. That script holds the canonical pin.
+//     app-default-x86_64-release.apk, versionCode 4048
+//     sha256 347cef5d0c2fe76ec95e19685597ad5d208e5309cc0642d51ae656b125ce1d07
+// Dedicated x86_64 build (lib/x86_64 only, no ARM code at all).
+//
+// USER APP, NOT A SYSTEM APP (changed 2026-11-14). It used to be an
+// android_app_import in product/app -- a system app, so not uninstallable.
+// It is now preload data that aopc_preload.sh pm-installs at boot, and the
+// user can uninstall it like any other app.
+//
+// prebuilt_etc copies the file byte for byte, so the upstream release
+// signature survives and mpv can update itself. The old system install had to
+// repack and re-sign the archive to put it in product/app, which is why the
+// recipe used to need presigned+preprocessed.
+//
+// Its native libs are extracted by PackageManager at install time now (a user
+// app gets them extracted; a system app does not, which is why the old recipe
+// needed the libs copied out by hand). Nothing else is needed: no privapp
+// allowlist, and no runtime grants -- the app asks for no dangerous
+// permission it is meant to hold.
+prebuilt_etc {
+    name: "Mpv.preload",
+    src: "Mpv.apk",
+    filename: "Mpv.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}

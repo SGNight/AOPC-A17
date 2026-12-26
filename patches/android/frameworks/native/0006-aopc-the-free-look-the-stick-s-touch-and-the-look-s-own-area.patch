@@ -1,0 +1,1357 @@
+From 166582a908d37e0f5e34ade1d5ade86daab64e86 Mon Sep 17 00:00:00 2001
+From: aopc <aopc@local>
+Date: Mon, 16 Nov 2026 14:22:50 +0530
+Subject: [PATCH] aopc: the free look, the stick's touch and the look's own area
+
+The look, in one piece.
+
+The free look is a TOGGLE: one press hides the cursor and brings the view
+on, and the next press gives it back -- the view keeps following the mouse
+with nothing held down, which is what a shooter wants. It was a hold for a
+while, and a hold is the wrong shape for a shooting mode: the player who
+let go of the button was still looking around. The latch is flipped once
+per press and not once per binding, so a key with two free looks in it is
+still one toggle.
+
+The stick's touch is a cross and it lets go, the look pans inside the area
+the player set, the tap is as long as the record says, and the aim waits
+for a key that can be let go.
+
+--- aopc: the free look is a hold, not a toggle
+
+The lock -- now the free look -- was a toggle: one press engaged the look
+and the next let it go. That is a shooting mode: the view kept following
+the mouse with nothing held down, and a player who let go of the button
+was still looking around. A button called "free look" is a hold: the view
+follows the mouse while the button is down and stops when it is released.
+
+The wire number does not change, so a layout that predates this still
+parses, and the middle mouse button is still the button that does it.
+What changes is the engine: the held codes are a set rather than a
+toggle, so two free looks in a layout are two holds of the same view and
+letting go of one of them does not end the other's.
+
+The tests: the ones that measured the toggle are rewritten for the hold,
+and the middle button's own test now proves that the view comes up while
+the button is down and goes down again when it comes up. 68 tests, 0
+failed.
+
+Change-Id: I6ecd53b3a17358b4e47b6adb3ce6aa021f015a66
+
+--- aopc: the stick's touch is a cross, and it lets go
+
+The movement control is one pointer that the four direction keys move, and the
+pointer used to be placed a radius away from the centre in whatever direction
+the keys said. Three things were wrong with that.
+
+The radius was a number of its own, and it did not have to agree with the
+circle the stick is drawn as: a stick that was drawn small pushed its touch far
+outside itself, into whatever the player had put next to it. The radius is the
+drawn radius now, on both sides of the wire.
+
+And the engine multiplied that radius by the width for the sideways push and by
+the height for the up and down one, so the push was an ellipse: on a 16:9
+screen the left and right pushes reached 192 pixels while the up and down ones
+reached 108, and the touch left the stick sideways. The radius is a fraction of
+the screen's short side now, the way the app has always computed it -- a key is
+a circle on the screen and not an ellipse -- and the push is the same distance
+in every direction.
+
+And the direction was an accumulator: a press counted twice, or a release
+counted once too few, left a direction behind that no key was holding, and the
+stick kept running with it. The keys that are down are kept, and the direction
+is read off them every time, so a key that is let go of is gone from it.
+
+The touch area is a cross as well: four arms along the axes and a dead zone in
+the middle. A single direction lands on the tip of its arm, on the edge of the
+stick where the key is drawn, and a combination of two directions lands on the
+corner of the cross, inside the stick. The touch is never in the dead zone:
+the middle of a stick is not a direction, and a stick with one direction used
+to push its touch into exactly that middle, where it moved nothing.
+
+The joystick had no test at all. There are nine now: the direction of the
+push, the same distance every way, the release, the release after the key is
+let go of, the combination, the dead zone, the one-key stick, and the two
+directions that cancel.
+
+Change-Id: I419e98421526124074cb6839b38fb2c20ff06fdb
+
+--- aopc: the free look is a toggle, and the release is not the way out
+
+The free look was a hold: the middle mouse button looked around for as long as
+it was down, and the view stopped when the button came up. That was a decision
+of the port's own (0022), and it is the wrong shape for a shooting mode.
+
+Panda's free look is a toggle: one press hides the cursor and brings the view
+on, and the next press gives it back. The view keeps following the mouse with
+nothing held down, which is what a shooter wants -- the player lets go of the
+button and keeps looking around.
+
+So the free look is a latch now, and the release of the button does nothing.
+The latch is a bool and not a count of the keys that are down: the button that
+turns the look off is a press, and the release of that press must not turn it
+on again.
+
+The latch is flipped once per press, and not once per binding: the engine
+fires every binding a code owns, so a key with two free looks in it would
+toggle the latch twice and leave the view exactly as it was -- a free look
+that never comes on, and nothing to say why. The latch is the view's, and one
+press is one press.
+
+The cursor goes with it, as it did for the hold: it hides when the look comes
+on and comes back when the look goes.
+
+And a toggle has to show itself: the free look's control reads as held for as
+long as the latch is on, and not only for as long as the button is down, or the
+overlay would show a free look that is working and not lit.
+
+The app's own text says the same thing, and the engine tests now measure the
+toggle: the release keeps the view down, the next press lifts it, two free
+looks on one key are still one toggle, and the control is lit while the look
+is on.
+
+Change-Id: I214d7d792d958cce62ffee0a4ab7627ab5a0cfca
+
+--- aopc: the look pans inside the area the player set
+
+The look's pan area was the engine's own: the largest box around the
+anchor that still fits on the screen, so a look in the middle of the
+screen could pan the whole screen and a look at 0.62 could pan 0.38 of
+it. Panda's is a fixed rectangle -- the anchor plus or minus 0.2 across
+and 0.1 to 0.9 up -- and the player can set it.
+
+So the rectangle is in the record now: four edges, in fractions of the
+screen, and the engine clamps the look to them. The app's own native
+library works the edges out from the anchor and the area the player
+chose, so the two sides cannot disagree about where the area is.
+
+The record is nineteen fields and the header says so: AOPCKEYMAP5. The
+engine still reads the older versions, so a layout written by an older
+app still works -- the rectangle is the whole screen there, which is
+what the engine used anyway, and the automatic box is exactly the room
+the whole screen gives.
+
+A rectangle that does not hold the anchor, or that is not a rectangle at
+all, is not used: the automatic box is the safe answer, and a look that
+pans nowhere is worse than a look that pans too far. A hand-edited file
+must not be able to make the look useless.
+
+The area is published as well, because a clamp that nobody can read is
+a clamp that nobody can check: the four edges the engine read and the
+room it holds the look to are in the counters. The room comes out of the
+same function the clamp uses, so the number that is published is the
+number the look is held to and not a second opinion about it.
+
+Change-Id: Ic190b90cbb8764f6824d205754da10249d4480c1
+
+--- aopc: the tap is as long as the record says
+
+The tap was a fixed 40 ms: the finger went down and came up 40 ms
+later, whatever the layout said. The record has carried the interval
+for every binding since the start -- the rapid's gap and the swipe's
+length both come from it -- and the tap simply did not read it.
+
+So the tap reads it now. A tap is a touch of its own length, and the
+player sets that length the way they set the rapid's gap: it is the
+same number in the same field, and the parser raises anything under
+the engine's own tick, so the number is a length and not a zero.
+
+Change-Id: If702821cf19ea6fc026e44aeefd7d272262959c6
+
+--- aopc: the aim waits for a key that can be let go
+
+The comment promised that the aim follows the mouse when the mouse
+movement itself is bound to it. The code never did that, and it must
+not: the movement is a key that never comes up, so an aim bound to it
+would take the mouse for good and the cursor would never move again.
+
+The aim moves while its key is held, and that is what the comment says
+now.
+
+Change-Id: I3c24b1bfb319ae4ab2ff03e29778224e982dc519
+---
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 267 +++++++++---
+ services/inputflinger/dispatcher/GameKeyMapper.h   |  69 ++-
+ services/inputflinger/tests/GameKeyMapper_test.cpp | 482 +++++++++++++++++++--
+ 3 files changed, 716 insertions(+), 102 deletions(-)
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index ee726aea3c2..d58c3e1687c 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -61,7 +61,6 @@ constexpr int32_t KEY_MOUSE_FORWARD = -8;
+  */
+ constexpr int32_t KEY_AXIS_BASE = -1000;
+ 
+-constexpr int32_t TAP_MS = 40;
+ constexpr int32_t RAPID_DOWN_MS = 20;
+ constexpr int32_t TICK_MS = 16;
+ /** How long the mouse stays still before the aim pointer is re-seated at its anchor. */
+@@ -91,6 +90,14 @@ constexpr int32_t MAPPER_DEVICE_ID = -3;
+ constexpr int32_t MAX_DEVICE_GENERATIONS = 16;
+ 
+ constexpr const char* SPEC_MAGIC = "AOPCKEYMAP4";
++/**
++ * The version that carries the look's pan rectangle.
++ *
++ * <p>Four edges more than the version before, and the record is nineteen fields. The engine
++ * keeps reading the older versions, so a layout written by an older app still works -- the
++ * rectangle is simply the whole screen, which is what the engine used anyway.
++ */
++constexpr const char* SPEC_MAGIC_PAN = "AOPCKEYMAP5";
+ /**
+  * The version before the control id.
+  *
+@@ -220,11 +227,17 @@ enum class BindingType : int32_t {
+      * The shoot button: the finger on the fire.
+      *
+      * <p>It is exactly the hold type. It used to hold the view down with it, which made
+-     * the fire a second way into the look; the lock is the only way in now. The wire
++     * the fire a second way into the look; the free look is the only way in now. The wire
+      * number stays, so an old layout still parses.
+      */
+     Shoot = 8,
+-    /** The lock: a key that keeps the POV down without being held. */
++    /**
++     * The free look: a key that latches the POV down.
++     *
++     * <p>It is a toggle: one press hides the cursor and brings the view on, and the next press
++     * gives it back. That is the shooting mode -- the view keeps following the mouse with
++     * nothing held down, and the player lets it go with one more press.
++     */
+     Lock = 9,
+     /**
+      * The zoom: the right mouse button taps a zoom control.
+@@ -276,6 +289,22 @@ struct GameKeyMapper::Binding {
+      * use for is in no control either.
+      */
+     int32_t controlId = 0;
++    /**
++     * The area the look may pan inside, in fractions of the screen: four edges.
++     *
++     * <p>It is the player's, and it is four edges and not a radius because the area is not
++     * always centred on the anchor -- Panda's own is the anchor plus or minus 0.2 across
++     * and 0.1 to 0.9 up.
++     *
++     * <p>The default is the whole screen, which is the automatic box the engine used before
++     * the rectangle existed: the largest box around the anchor that still fits on the
++     * screen. A rectangle that does not hold the anchor, or that is not a rectangle at all,
++     * is refused and the automatic box is used instead.
++     */
++    float panLeft = 0.f;
++    float panTop = 0.f;
++    float panRight = 1.f;
++    float panBottom = 1.f;
+ };
+ 
+ /**
+@@ -579,12 +608,36 @@ std::string GameKeyMapper::stats() const {
+     const int64_t last = mLastInjectMs;
+     // The look's own offset is in the status line, because the counters alone cannot tell a
+     // look that panned from a look that did not: both of them inject.
++    //
++    // The area the look pans in is in it too: the four edges the player set and the room
++    // the look is held to. The room comes from the same function the clamp uses, so the
++    // number that is published is the number the look is held to and not a second opinion
++    // about it. A layout with no look has no area: "pan" is false and the numbers are
++    // zero, which is the honest answer.
++    const Binding* look = config == nullptr ? nullptr : lookBindingLocked(*config);
++    float panLeft = 0.f;
++    float panTop = 0.f;
++    float panRight = 0.f;
++    float panBottom = 0.f;
++    float roomX = 0.f;
++    float roomY = 0.f;
++    if (look != nullptr) {
++        panLeft = look->panLeft;
++        panTop = look->panTop;
++        panRight = look->panRight;
++        panBottom = look->panBottom;
++        panRoomLocked(*look, &roomX, &roomY);
++    }
+     return StringPrintf("{\"armed\":\"%s\",\"enabled\":%s,\"injected\":%lld,\"dropped\":%lld,"
+-                        "\"lastMs\":%lld,\"look\":%s,\"lookX\":%f,\"lookY\":%f}",
++                        "\"lastMs\":%lld,\"look\":%s,\"lookX\":%f,\"lookY\":%f,"
++                        "\"pan\":%s,\"panLeft\":%f,\"panTop\":%f,\"panRight\":%f,\"panBottom\":%f,"
++                        "\"roomX\":%f,\"roomY\":%f}",
+                         config == nullptr ? "" : config->pkg.c_str(), mEnabled ? "true" : "false",
+                         static_cast<long long>(mInjected), static_cast<long long>(mDropped),
+                         static_cast<long long>(last == 0 ? -1 : std::max<int64_t>(0, nowMs() - last)),
+-                        mPovDown ? "true" : "false", mPovDx, mPovDy);
++                        mPovDown ? "true" : "false", mPovDx, mPovDy,
++                        look != nullptr ? "true" : "false", panLeft, panTop, panRight, panBottom,
++                        roomX, roomY);
+ }
+ 
+ std::vector<GameKeyMapper::ControlState> GameKeyMapper::controlStates() const {
+@@ -629,6 +682,13 @@ std::vector<GameKeyMapper::ControlState> GameKeyMapper::controlStatesLocked(
+             if (!mPendingCancel && mPointers.count(binding->pointerId) != 0) {
+                 held = true;
+             }
++            // The free look is a toggle, so "pressed" is not the same fact as "on": the view
++            // is on after the press and not before it, and it stays on with nothing held
++            // down. The control has to read as held for as long as the latch is on, or the
++            // overlay shows a free look that is working and not lit.
++            if (binding->type == BindingType::Lock && mLookLatched) {
++                held = true;
++            }
+         }
+         ControlState state;
+         state.id = control.id;
+@@ -725,6 +785,8 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+     size_t fieldsPerRecord = 0;
+     if (tokens[0] == SPEC_MAGIC) {
+         fieldsPerRecord = 15;
++    } else if (tokens[0] == SPEC_MAGIC_PAN) {
++        fieldsPerRecord = 19;
+     } else if (tokens[0] == SPEC_MAGIC_LEGACY) {
+         fieldsPerRecord = 12;
+     } else {
+@@ -760,7 +822,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             *error = StringPrintf("binding %d has a malformed field", i);
+             return false;
+         }
+-        if (fieldsPerRecord == 15) {
++        if (fieldsPerRecord >= 15) {
+             // scriptId and paramId are reserved: the macro engine does not exist yet, so
+             // there is no script to point at and no parameter block to carry. They are
+             // still parsed, because a malformed field has to be refused.
+@@ -772,6 +834,19 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+                 return false;
+             }
+         }
++        if (fieldsPerRecord == 19) {
++            // The pan rectangle: the area the look may pan inside, as four edges in
++            // fractions of the screen. A malformed edge is refused here rather than
++            // clamped, because a record that says "the look pans nowhere" is a record
++            // that is wrong, not one that is small.
++            if (!parseFloat(tokens[index + 15], &binding.panLeft) ||
++                    !parseFloat(tokens[index + 16], &binding.panTop) ||
++                    !parseFloat(tokens[index + 17], &binding.panRight) ||
++                    !parseFloat(tokens[index + 18], &binding.panBottom)) {
++                *error = StringPrintf("binding %d has a malformed field", i);
++                return false;
++            }
++        }
+         index += fieldsPerRecord;
+         if (type < 0 || type > static_cast<int32_t>(BindingType::Zoom)) {
+             *error = StringPrintf("binding %d has an unknown type %d", i, type);
+@@ -1102,7 +1177,9 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy,
+         case AMOTION_EVENT_ACTION_MOVE: {
+             const Binding* aim = config->aim;
+             // The POV moves while it is down, whatever the aim is doing; the aim moves while
+-            // its key is held, or while the mouse movement itself is bound to it.
++            // its key is held. The mouse movement is not a key that comes up, so an aim bound
++            // to it would take the mouse for good: the cursor would never move again. The
++            // aim waits for a key that can be let go.
+             const bool povMoves = mPovDown && lookBindingLocked(*config) != nullptr;
+             if (povMoves) {
+                 // A mouse carries only relative axes: the cursor position is not in the event the
+@@ -1293,6 +1370,16 @@ bool GameKeyMapper::onKeyLocked(const Config& config, int32_t code, bool down, i
+             return false;
+         }
+         mDown[code] = true;
++        // The free look is a toggle, and one press toggles it once. The latch is flipped here
++        // and not in the binding, because the engine fires every binding a code owns: a key
++        // with two free looks in it would toggle the latch twice and leave the view exactly
++        // as it was, and the player would have a free look that never comes on.
++        for (size_t i : fired) {
++            if (it->second[i].type == BindingType::Lock) {
++                mLookLatched = !mLookLatched;
++                break;
++            }
++        }
+         // The bindings that actually went down. A refused one did not, so it is not remembered:
+         // the two views of the stream have to agree, or every later event is refused as well and
+         // the mapper is dead for the rest of the game.
+@@ -1373,12 +1460,14 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             }
+             break;
+         case BindingType::Joystick:
++            // The direction keys that are down are kept, and the direction is read off
++            // them. An accumulator would drift: a press counted twice, or a release
++            // counted once too few, would leave a direction that no key is holding, and
++            // the stick would keep running with it.
+             if (down) {
+-                mJoyDx[binding.stick] += binding.dx;
+-                mJoyDy[binding.stick] += binding.dy;
++                mJoyHeld[binding.stick][binding.code] = {binding.dx, binding.dy};
+             } else {
+-                mJoyDx[binding.stick] -= binding.dx;
+-                mJoyDy[binding.stick] -= binding.dy;
++                mJoyHeld[binding.stick].erase(binding.code);
+             }
+             updateJoystickLocked(config, binding);
+             break;
+@@ -1415,21 +1504,18 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             }
+             break;
+         case BindingType::Lock:
+-            // The lock is a toggle: one press engages it, the next lets it go. It is the
+-            // shooting mode -- the view keeps following the mouse with nothing held down. It
+-            // is a look of its own, so it works in a layout that has no POV: the lock's own
+-            // anchor and its own sensitivity are the ones the mouse drives.
+-            if (down) {
+-                // The lock is a toggle, and it is the lock's own key that is toggled: two locks
+-                // in a layout are two looks, not one that both of them share.
+-                const auto it = mLockedCodes.find(binding.code);
+-                if (it == mLockedCodes.end()) {
+-                    mLockedCodes.insert(binding.code);
+-                } else {
+-                    mLockedCodes.erase(it);
+-                }
+-                updatePovLocked(config);
+-            }
++            // The free look is a toggle: the press hides the cursor and brings the view on,
++            // and the next press gives it back. The release is not the way out -- that is the
++            // shooting mode: the view keeps following the mouse with nothing held down, and
++            // the player who let go of the button is still looking around.
++            //
++            // It is a look of its own, so it works in a layout that has no POV: the free
++            // look's own anchor and its own sensitivity are the ones the mouse drives.
++            //
++            // The latch itself is flipped in onKeyLocked, once per press: the latch is the
++            // view's, so a key that owns two free looks is still one press and not two
++            // toggles that cancel each other out.
++            updatePovLocked(config);
+             break;
+         case BindingType::Zoom:
+             // The zoom is a look-mode control: the right mouse button taps it while the view
+@@ -1452,24 +1538,77 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+ }
+ 
+ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& binding) {
+-    float dx = mJoyDx[binding.stick];
+-    float dy = mJoyDy[binding.stick];
++    const int32_t stick = binding.stick;
++    // The direction is the sum of the directions of the keys that are down. It is read
++    // off the keys every time, so a key that is let go of is gone from it and the stick
++    // cannot keep a direction that nothing is holding.
++    float dx = 0.f;
++    float dy = 0.f;
++    for (const auto& held : mJoyHeld[stick]) {
++        dx += held.second.first;
++        dy += held.second.second;
++    }
+     const float len = std::hypot(dx, dy);
+     if (len < 0.01f) {
++        // No direction key is down: the stick lets go of the screen. A finger that stayed
++        // down would keep the character running with nothing held.
+         pointerUpLocked(binding.pointerId);
+         return;
+     }
+-    if (len > 1.f) {
+-        dx /= len;
+-        dy /= len;
+-    }
+-    // The stick is centred where its keys are drawn, and the throw is the radius of the key that
+-    // is held: pressing a key puts the finger on that key.
+-    const bool single = config.stickCount[binding.stick] < 2;
+-    const float centreX = config.stickCentreX[binding.stick];
+-    const float centreY = config.stickCentreY[binding.stick];
+-    const float throwRadius = single ? 0.f : binding.r;
+-    pointerDownLocked(binding.pointerId, centreX + dx * throwRadius, centreY + dy * throwRadius);
++    // The stick is centred where its keys are drawn, and its radius is the radius of the
++    // circle the stick is drawn as: the touch lands inside the control the player can see,
++    // and not in whatever is next to it.
++    const float centreX = config.stickCentreX[stick];
++    const float centreY = config.stickCentreY[stick];
++    const float radius = binding.r;
++    // The touch area of a stick is a cross: four arms along the axes and a dead zone in
++    // the middle. The touch is the point on the cross's outline in the direction of the
++    // keys that are down.
++    //
++    // A single direction lands on the tip of its arm -- on the edge of the stick, where
++    // the key is drawn. A combination of two directions lands on the corner of the cross,
++    // inside the stick: the diagonal is a real direction, and the cross has a place for
++    // it.
++    float ox;
++    float oy;
++    if (std::fabs(dx) >= std::fabs(dy)) {
++        ox = (dx < 0.f ? -1.f : 1.f) * radius;
++        oy = 0.f;
++    } else {
++        ox = 0.f;
++        oy = (dy < 0.f ? -1.f : 1.f) * radius;
++    }
++    if (std::fabs(dx) > 0.01f && std::fabs(dy) > 0.01f) {
++        // Two directions at once: the corner of the cross, which is inside the stick and
++        // outside the dead zone.
++        ox = (dx < 0.f ? -1.f : 1.f) * radius * STICK_ARM;
++        oy = (dy < 0.f ? -1.f : 1.f) * radius * STICK_ARM;
++    }
++    // The dead zone: the middle of the stick is not a direction, so the touch is never
++    // inside it.
++    const float distance = std::hypot(ox, oy);
++    const float floor = radius * STICK_DEAD_ZONE;
++    if (distance < floor) {
++        const float scale = floor / (distance > 0.f ? distance : 1.f);
++        ox *= scale;
++        oy *= scale;
++    }
++    // The radius is a fraction of the screen's **short side**, and the offsets have to be
++    // turned into pixels over the short side and back into the fractions the pointer
++    // takes.
++    //
++    // The engine multiplies a fraction by the width for x and by the height for y, so a
++    // radius that is a fraction of the short side would land further out sideways than
++    // up: on a 16:9 screen the left and right pushes reached almost twice as far as the
++    // up and down ones, and the touch left the stick altogether. The app has always
++    // computed the radius over the short side -- a key is a circle on the screen and not
++    // an ellipse -- so the engine agrees with it now.
++    const float shortSide = static_cast<float>(std::min(mScreenW, mScreenH));
++    const float offsetX = ox * shortSide;
++    const float offsetY = oy * shortSide;
++    const float x = mScreenW > 0 ? centreX + offsetX / static_cast<float>(mScreenW) : centreX;
++    const float y = mScreenH > 0 ? centreY + offsetY / static_cast<float>(mScreenH) : centreY;
++    pointerDownLocked(binding.pointerId, x, y);
+ }
+ 
+ bool GameKeyMapper::tapLocked(const Binding& binding) {
+@@ -1478,7 +1617,11 @@ bool GameKeyMapper::tapLocked(const Binding& binding) {
+         pointerUpLocked(binding.pointerId);
+     }
+     const bool pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
+-    scheduleLocked(TAP_MS, [this, pointerId = binding.pointerId] {
++    // The tap is as long as the record says. The engine used a fixed 40 ms and the record
++    // has carried the interval for every binding since the start; the tap simply did not
++    // read it. The parser raises anything under the engine's own tick, so the number here
++    // is a length and not a zero.
++    scheduleLocked(binding.ms, [this, pointerId = binding.pointerId] {
+         std::lock_guard<std::mutex> injectLock(mInjectMutex);
+         std::lock_guard<std::mutex> lock(mMutex);
+         pointerUpLocked(pointerId);
+@@ -1620,9 +1763,9 @@ void GameKeyMapper::updatePovLocked(const Config& config) {
+     if (look == nullptr) {
+         return;
+     }
+-    // The view is down while its key is held, or while the lock is engaged. The fire
+-    // button does not hold it down: the lock is the only way in.
+-    const bool want = !mPovKeyCodes.empty() || !mLockedCodes.empty();
++    // The view is down while its key is held, or while the free look is latched on. The fire
++    // button does not hold it down: the free look is the only way in.
++    const bool want = !mPovKeyCodes.empty() || mLookLatched;
+     if (want == mPovDown) {
+         return;
+     }
+@@ -1640,6 +1783,29 @@ void GameKeyMapper::updatePovLocked(const Config& config) {
+     }
+ }
+ 
++/**
++ * The room the look has: how far it may travel from the anchor, across and up.
++ *
++ * <p>It is the rectangle the player set, and the automatic box when the rectangle cannot
++ * be used: the largest box around the anchor that still fits on the screen, so an anchor in
++ * the middle of the screen can pan the whole screen.
++ *
++ * <p>The rectangle is four edges and not a radius, because the area is not always centred
++ * on the anchor. A rectangle that does not hold the anchor, or that is not a rectangle at
++ * all, is not used: the automatic box is the safe answer, and a look that pans nowhere is
++ * worse than a look that pans too far.
++ */
++void GameKeyMapper::panRoomLocked(const Binding& pov, float* roomX, float* roomY) const {
++    *roomX = std::min(pov.x, 1.f - pov.x);
++    *roomY = std::min(pov.y, 1.f - pov.y);
++    if (pov.panRight > pov.panLeft && pov.panBottom > pov.panTop &&
++            pov.x >= pov.panLeft && pov.x <= pov.panRight &&
++            pov.y >= pov.panTop && pov.y <= pov.panBottom) {
++        *roomX = std::min(pov.x - pov.panLeft, pov.panRight - pov.x);
++        *roomY = std::min(pov.y - pov.panTop, pov.panBottom - pov.y);
++    }
++}
++
+ /**
+  * The POV: the touch that looks around.
+  *
+@@ -1654,10 +1820,9 @@ void GameKeyMapper::movePovLocked(const Binding& pov, float dxPx, float dyPx) {
+     }
+     const float dx = dxPx * pov.sensX / static_cast<float>(mScreenW);
+     const float dy = dyPx * pov.sensY / static_cast<float>(mScreenH);
+-    // The pan area is the largest box around the anchor that still fits on the screen, so an
+-    // anchor in the middle of the screen can pan the whole screen.
+-    const float roomX = std::min(pov.x, 1.f - pov.x);
+-    const float roomY = std::min(pov.y, 1.f - pov.y);
++    float roomX = 0.f;
++    float roomY = 0.f;
++    panRoomLocked(pov, &roomX, &roomY);
+     const float nextX = mPovDx + dx;
+     const float nextY = mPovDy + dy;
+     if (nextX < -roomX || nextX > roomX || nextY < -roomY || nextY > roomY) {
+@@ -1871,17 +2036,15 @@ void GameKeyMapper::resetStateLocked() {
+     mDown.clear();
+     mFired.clear();
+     mRapidRuns.clear();
+-    mJoyDx[0] = 0.f;
+-    mJoyDy[0] = 0.f;
+-    mJoyDx[1] = 0.f;
+-    mJoyDy[1] = 0.f;
++    mJoyHeld[0].clear();
++    mJoyHeld[1].clear();
+     std::fill(mAxisState.begin(), mAxisState.end(), 0.f);
+     mAimKeyCodes.clear();
+     mOffX = 0.f;
+     mOffY = 0.f;
+     mPovDown = false;
+     mPovKeyCodes.clear();
+-    mLockedCodes.clear();
++    mLookLatched = false;
+     mMouseClickOurs = false;
+     setCursorVisibleLocked(true);
+     mPovDx = 0.f;
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index 90691ddcc8f..9892f15e94b 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -406,11 +406,11 @@ private:
+     /** The touch the mouse moves: the POV, or the lock when the layout has no POV. */
+     const Binding* lookBindingLocked(const Config& config) const;
+     /**
+-     * Whether a code carries the lock.
++     * Whether a code carries the free look.
+      *
+-     * <p>The lock is the middle button, and it is how the look is engaged. A button that
+-     * carries it belongs to the map even while the look is off: it is the one button the
+-     * player has to be able to press to get the look back. Every other button is the
++     * <p>The free look is the middle button, and it is how the look is engaged. A button
++     * that carries it belongs to the map even while the look is off: it is the one button
++     * the player has to be able to press to get the look back. Every other button is the
+      * player's while the look is off, so the click reaches the desktop.
+      */
+     bool carriesLockLocked(const Config& config, int32_t code) const;
+@@ -420,6 +420,17 @@ private:
+     /** Shows or hides the cursor, once per change. */
+     void setCursorVisibleLocked(bool visible);
+     void movePovLocked(const Binding& pov, float dxPx, float dyPx);
++    /**
++     * The room the look has: how far it may travel from the anchor, across and up.
++     *
++     * <p>It is the rectangle the player set, when the rectangle holds the anchor, and the
++     * automatic box when it does not: the largest box around the anchor that still fits on
++     * the screen.
++     *
++     * <p>The clamp and the readout both call this, so the number the player is told is the
++     * number the look is held to.
++     */
++    void panRoomLocked(const Binding& pov, float* roomX, float* roomY) const;
+     void handleJoystickAxesLocked(const Config& config, const MotionEvent& event);
+     bool tapLocked(const Binding& binding);
+     void startRapidLocked(const Binding& binding);
+@@ -430,6 +441,25 @@ private:
+     void scheduleAimIdleLocked(const Binding& binding);
+     void updateJoystickLocked(const Config& config, const Binding& binding);
+ 
++    /**
++     * The dead zone at the centre of a stick, as a fraction of its radius.
++     *
++     * <p>The middle of a stick is not a direction: a touch there is in the middle of
++     * whatever the game has under the stick, and a movement that starts in the middle
++     * moves nothing. The touch is never inside the dead zone.
++     */
++    static constexpr float STICK_DEAD_ZONE = 0.25f;
++
++    /**
++     * The half width of a stick's arm, as a fraction of its radius.
++     *
++     * <p>The touch area of a stick is a cross: four arms along the axes, with the dead
++     * zone in the middle. The arms are wide, so a combination of two directions -- the
++     * WASD diagonal -- lands on the outline of the cross, at its corner, and not in the
++     * corner of the circle beyond it.
++     */
++    static constexpr float STICK_ARM = 0.6f;
++
+     // Pointer bookkeeping.
+     bool pointerDownLocked(int32_t id, float x, float y);
+     void pointerSetLocked(int32_t id, float x, float y);
+@@ -590,9 +620,17 @@ private:
+     /** How many times a refused lift has been tried. */
+     int32_t mRetries = 0;
+ 
+-    /** Joystick accumulators, one per stick. */
+-    float mJoyDx[2] = {0.f, 0.f};
+-    float mJoyDy[2] = {0.f, 0.f};
++    /**
++     * The direction keys that are down, one map per stick: the key code and the direction
++     * it pushes.
++     *
++     * <p>It is a map and not a pair of accumulators because an accumulator drifts: a press
++     * counted twice, or a release counted once too few, leaves a direction behind that no
++     * key is holding -- and the stick keeps running with it. The map says which keys are
++     * down, so the direction is read off the keys every time, and a key that is let go of
++     * is gone from it.
++     */
++    std::map<int32_t, std::pair<float, float>> mJoyHeld[2];
+     /** Gamepad axis edge state, one entry per axis binding. */
+     std::vector<float> mAxisState;
+     /** The mouse anchor, offset while it is used as an aim control. */
+@@ -611,19 +649,16 @@ private:
+      */
+     std::set<int32_t> mPovKeyCodes;
+     /**
+-     * Whether a lock binding is engaged.
++     * Whether the free look is latched on.
+      *
+-     * <p>A lock is a key that keeps the POV down without being held: the middle mouse button
+-     * locks the view and locks it again to let it go. This is the shooting mode, and it
+-     * is what a player wants when the game is played with one hand on the mouse.
+-     */
+-    /**
+-     * The locks that are engaged, by the key that engages them.
++     * <p>The free look is a toggle: one press hides the cursor and brings the view on, and the
++     * next press gives it back. That is the shooting mode -- the view keeps following the mouse
++     * with nothing held down, and the player lets it go with one more press.
+      *
+-     * <p>One flag for all of them was wrong: two locks in a layout fought over it, and the
+-     * second press turned the first one's look off.
++     * <p>It is a latch and not a count of the keys that are down: the release of the button must
++     * not let the view go, and the press that turns it off is a press, not a release.
+      */
+-    std::set<int32_t> mLockedCodes;
++    bool mLookLatched = false;
+     /** Hides or shows the system cursor: the switch the native input manager hands down. */
+     std::function<void(bool)> mCursorSwitch;
+     /** Whether the cursor is hidden right now. */
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index c34878b678f..ed2449c2a7f 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -23,6 +23,7 @@
+ 
+ #include <chrono>
+ #include <atomic>
++#include <cmath>
+ #include <cstring>
+ #include <functional>
+ #include <memory>
+@@ -380,6 +381,34 @@ TEST_F(GameKeyMapperTest, TheTouchIsReleasedAgain) {
+     EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
+ }
+ 
++/** A tap of a second: the interval is the ninth number of the record. */
++static const char* kLongTapSpec =
++        "AOPCKEYMAP5 1\n"
++        "51 0 0.50 0.50 0.07 0 0 1 1000 0 1 0 0 0 1 0.30 0.10 0.70 0.90\n";
++
++/**
++ * The tap is as long as the record says.
++ *
++ * <p>The engine used a fixed 40 ms and the record has carried the interval for every
++ * binding since the start; the tap simply did not read it. A tap of a second is still down
++ * after a third of a second, and it comes up on its own.
++ */
++TEST_F(GameKeyMapperTest, TheTapIsAsLongAsTheRecordSays) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kLongTapSpec));
++    mMapper.setActivePackage(kGame);
++
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++
++    // The finger is still down: the tap is a second long.
++    std::this_thread::sleep_for(std::chrono::milliseconds(300));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // And it comes up on its own, without the key being pressed again.
++    waitForInjections(2);
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++}
++
+ TEST_F(GameKeyMapperTest, NothingIsMappedWhileTheMapperIsOff) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
+     mMapper.setActivePackage(kGame);
+@@ -622,7 +651,8 @@ TEST_F(GameKeyMapperTest, TheMouseIsOnlyTakenWhereTheLayoutBindsIt) {
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_BACK, true), 0.f, 0.f));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f));
+ 
+-    // The lock is engaged now, so the map is driving the mouse and the movement is its.
++    // The free look is latched on now, so the map is driving the mouse and the movement is
++    // its.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseMove(10.f, 0.f), 10.f, 0.f));
+ }
+ 
+@@ -763,9 +793,11 @@ TEST_F(GameKeyMapperTest, TheModifierPressedAfterTheKeyLeavesTheStickAlone) {
+     EXPECT_EQ(1u, mInjected.size());
+ }
+ 
+-TEST_F(GameKeyMapperTest, TheLockKeyKeepsTheViewDownWithNothingHeld) {
+-    // The lock is the shooting mode: the middle mouse button turns the view on, and the next
+-    // press turns it off again. Nothing has to be held down for the view to follow the mouse.
++TEST_F(GameKeyMapperTest, TheFreeLookIsAToggle) {
++    // The free look is a toggle: the middle mouse button hides the cursor and brings the view
++    // on, and the next press gives it back. It is the shooting mode -- the view keeps
++    // following the mouse with nothing held down, and the player lets it go with one more
++    // press.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame,
+             "AOPCKEYMAP3 2\n"
+             "51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n"
+@@ -777,28 +809,216 @@ TEST_F(GameKeyMapperTest, TheLockKeyKeepsTheViewDownWithNothingHeld) {
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     EXPECT_TRUE(mInjected.empty());
+ 
+-    // The lock turns the view on.
++    // The press brings the view on.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
+     ASSERT_EQ(1u, mInjected.size());
+     EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
+ 
+-    // And the mouse moves it, with nothing held down.
++    // And the mouse moves it, with nothing else held down.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     ASSERT_GE(mInjected.size(), 2u);
+     EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+     EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
+ 
+-    // The next press of the lock turns the view off again.
++    // Letting go of the button does not let the view go: that is the difference between a
++    // toggle and a hold.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_UP)));
++    EXPECT_EQ(2u, mInjected.size());
++
++    // The mouse still drives the view, with nothing held down.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 3u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[2].getActionMasked());
++
++    // The next press gives it back: the touch comes up.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(3u, mInjected.size());
++    ASSERT_EQ(4u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[3].getActionMasked());
++
++    // And the mouse is the player's again: the view does not follow it any more.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++}
++
++TEST_F(GameKeyMapperTest, OnePressTogglesTheFreeLookOnceEvenWithTwoOfThem) {
++    // A layout that gives the middle button two free looks is a layout the engine must not
++    // read as two toggles. The latch is the view's, and one press is one press: two toggles
++    // would cancel each other out and the free look would never come on.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 2\n"
++            "-5 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"
++            "-5 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++
++    // And the mouse drives the view, so the latch is on.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++}
++
++/** A v4 spec with a POV under control 1 and a free look under control 2. */
++static const char* kLookAndFreeLookV4Spec =
++        "AOPCKEYMAP4 2\n"
++        "51 7 0.50 0.50 0.08 0 0 1 60 0 1 0 0 0 1\n"  // the POV, under control 1
++        "-5 9 0.50 0.50 0.08 0 0 1 60 0 1 0 0 0 2\n"; // the free look, under control 2
++
++/**
++ * A v5 spec: a POV under control 1, with the pan rectangle the player set.
++ *
++ * <p>The rectangle is 0.30 to 0.70 across and 0.10 to 0.90 up, and the anchor is in the
++ * middle of it: the room is 0.2 across and 0.4 up, where the automatic box would have been
++ * 0.5 and 0.5.
++ */
++static const char* kPovWithPanRectV5Spec =
++        "AOPCKEYMAP5 1\n"
++        "51 7 0.50 0.50 0.08 0 0 1 60 0 1 0 0 0 1 0.30 0.10 0.70 0.90\n";
++
++TEST_F(GameKeyMapperTest, TheLookPansInsideTheRectangleThePlayerSet) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kPovWithPanRectV5Spec));
++    mMapper.setActivePackage(kGame);
++
++    // The POV's key is held, so the view follows the mouse.
++    ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_DOWN)));
++
++    // A small move is inside the rectangle: the touch follows the mouse. 192 raw pixels on
++    // a 1920 wide screen is a tenth of the screen, and the room is 0.2.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++
++    // A move past the rectangle's edge does not: the touch lifts and comes down again at
++    // the anchor, which is how the pan never stops. 480 raw pixels is a quarter of the
++    // screen, and the room across is 0.2.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(480.f, 0.f), 480.f, 0.f));
++    ASSERT_GT(mInjected.size(), 2u);
+     EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
++    EXPECT_FLOAT_EQ(960.f, mInjected[3].getX(0));
++}
++
++/** The same layout without a rectangle: the automatic box, which is the whole screen. */
++static const char* kPovWithoutPanRectV5Spec =
++        "AOPCKEYMAP5 1\n"
++        "51 7 0.50 0.50 0.08 0 0 1 60 0 1 0 0 0 1 0.00 0.00 1.00 1.00\n";
++
++TEST_F(GameKeyMapperTest, TheWholeScreenIsAPanAreaToo) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kPovWithoutPanRectV5Spec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_DOWN)));
++
++    // A quarter of the screen is inside the whole screen, so the touch follows the mouse
++    // and does not lift.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(480.f, 0.f), 480.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1440.f, mInjected[1].getX(0));
++}
++
++/** A rectangle that does not hold the anchor is not used: the automatic box is. */
++static const char* kPovWithBadPanRectV5Spec =
++        "AOPCKEYMAP5 1\n"
++        "51 7 0.50 0.50 0.08 0 0 1 60 0 1 0 0 0 1 0.60 0.10 0.70 0.90\n";
++
++TEST_F(GameKeyMapperTest, ARectangleThatDoesNotHoldTheAnchorIsNotUsed) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kPovWithBadPanRectV5Spec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_DOWN)));
++
++    // A quarter of the screen: the automatic box's room is 0.5, so the touch follows the
++    // mouse. A rectangle that did not hold the anchor would have lifted it.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(480.f, 0.f), 480.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1440.f, mInjected[1].getX(0));
++}
++
++/**
++ * The area the engine publishes is the area it holds the look to.
++ *
++ * <p>The published room comes out of the same function the clamp uses, so this is not a
++ * second opinion about the area: it is the area, read back.
++ */
++TEST_F(GameKeyMapperTest, ThePublishedAreaIsTheAreaTheLookIsHeldTo) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kPovWithPanRectV5Spec));
++    mMapper.setActivePackage(kGame);
++
++    const std::string stats = mMapper.stats();
++    // The rectangle the player set.
++    EXPECT_NE(stats.find("\"pan\":true"), std::string::npos) << stats;
++    EXPECT_NE(stats.find("\"panLeft\":0.300000"), std::string::npos) << stats;
++    EXPECT_NE(stats.find("\"panTop\":0.100000"), std::string::npos) << stats;
++    EXPECT_NE(stats.find("\"panRight\":0.700000"), std::string::npos) << stats;
++    EXPECT_NE(stats.find("\"panBottom\":0.900000"), std::string::npos) << stats;
++    // The room: the anchor is in the middle of the rectangle, so a fifth across and two
++    // fifths up.
++    EXPECT_NE(stats.find("\"roomX\":0.200000"), std::string::npos) << stats;
++    EXPECT_NE(stats.find("\"roomY\":0.400000"), std::string::npos) << stats;
++}
++
++/** A layout with no look has no area, and says so. */
++TEST_F(GameKeyMapperTest, ALayoutWithNoLookHasNoArea) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++
++    const std::string stats = mMapper.stats();
++    EXPECT_NE(stats.find("\"pan\":false"), std::string::npos) << stats;
++    EXPECT_NE(stats.find("\"roomX\":0.000000"), std::string::npos) << stats;
++    EXPECT_NE(stats.find("\"roomY\":0.000000"), std::string::npos) << stats;
++}
++
++/**
++ * A record with a malformed edge is refused, and not clamped.
++ *
++ * <p>A record that says "the look pans nowhere" is a record that is wrong, not one that is
++ * small, so the whole layout is refused and the game keeps the layout it had.
++ */
++TEST_F(GameKeyMapperTest, AMalformedEdgeIsRefused) {
++    EXPECT_FALSE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP5 1\n51 7 0.50 0.50 0.08 0 0 1 60 0 1 0 0 0 1 0.30 0.10 0.70 sideways\n"));
++    // A record with a whole edge missing is refused as well: a v5 record has nineteen
++    // fields, and a shorter one is not a v4 record with a rectangle.
++    EXPECT_FALSE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP5 1\n51 7 0.50 0.50 0.08 0 0 1 60 0 1 0 0 0 1 0.30 0.10 0.70\n"));
++}
++
++TEST_F(GameKeyMapperTest, TheFreeLookReadsAsHeldWhileTheLookIsOn) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndFreeLookV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    // Before the press the free look is not lit.
++    std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++    ASSERT_EQ(2u, controls.size());
++    EXPECT_EQ(2, controls[1].id);
++    EXPECT_EQ(0, controls[1].state);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_UP)));
++
++    // The latch is on and the button is up: the free look reads as held, because the look is
++    // on. A control that only reads "pressed" would be dark while the view is following the
++    // mouse, and the overlay would show a free look that is working and not lit.
++    controls = mMapper.controlStates();
++    ASSERT_EQ(2u, controls.size());
++    EXPECT_EQ(2, controls[1].state);
++
++    // And the next press puts it out again.
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_UP)));
++    controls = mMapper.controlStates();
++    ASSERT_EQ(2u, controls.size());
++    EXPECT_EQ(0, controls[1].state);
+ }
+ 
+-TEST_F(GameKeyMapperTest, TheLockLooksAroundOnItsOwnAndTheSideButtonsFire) {
+-    // A layout with only a lock: the lock is a look of its own, with its own anchor and its
+-    // own sensitivity, so the mouse moves the view with nothing held down and no POV in the
+-    // layout at all.
++TEST_F(GameKeyMapperTest, TheFreeLookLooksAroundOnItsOwn) {
++    // A layout with only a free look: the free look is a look of its own, with its own anchor
++    // and its own sensitivity, so the mouse moves the view while it is latched on and with no
++    // POV in the layout at all.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame,
+             "AOPCKEYMAP3 1\n"
+             "-7 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
+@@ -811,11 +1031,21 @@ TEST_F(GameKeyMapperTest, TheLockLooksAroundOnItsOwnAndTheSideButtonsFire) {
+     ASSERT_EQ(1u, mInjected.size());
+     EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
+ 
+-    // And the mouse moves the view: the lock's own anchor is the one that moves.
++    // And the mouse moves the view: the free look's own anchor is the one that moves.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     ASSERT_GE(mInjected.size(), 2u);
+     EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+     EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++
++    // Letting go of the button does not let the view go.
++    ASSERT_TRUE(mMapper.onKey(makeKey(-7, AKEY_EVENT_ACTION_UP)));
++    EXPECT_EQ(2u, mInjected.size());
++
++    // The next press gives it back, and the mouse is the player's again.
++    ASSERT_TRUE(mMapper.onKey(makeKey(-7, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(3u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+ }
+ 
+ TEST_F(GameKeyMapperTest, TheModifierIsReleasedEvenIfItGoesFirst) {
+@@ -937,13 +1167,13 @@ TEST_F(GameKeyMapperTest, ARefusedCancelIsTriedAgain) {
+ }
+ 
+ /**
+- * A layout with the look on the mouse movement, a lock on the middle button and a zoom on
+- * the right button: the mouse model the port settled on.
++ * A layout with the look on the mouse movement, a free look on the middle button and a zoom
++ * on the right button: the mouse model the port settled on.
+  */
+ static const char* kLookAndZoomSpec =
+         "AOPCKEYMAP3 3\n"
+         "-6 7 0.75 0.5 0.08 0 0 1 60 0 1 0\n"   // the look, on the mouse movement
+-        "-5 9 0.75 0.5 0.08 0 0 1 60 0 1 0\n"   // the lock, on the middle button
++        "-5 9 0.75 0.5 0.08 0 0 1 60 0 1 0\n"   // the free look, on the middle button
+         "-4 10 0.9 0.5 0.07 0 0 1 60 0 1 0\n";  // the zoom, on the right button
+ 
+ TEST_F(GameKeyMapperTest, TheRightButtonIsThePlayersWhileTheLookIsOff) {
+@@ -963,7 +1193,7 @@ TEST_F(GameKeyMapperTest, TheRightButtonTapsTheZoomWhileTheLookIsOn) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
+     mMapper.setActivePackage(kGame);
+ 
+-    // The middle button locks the look.
++    // The middle button is the free look, and it is latched on here.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY,
+                                                   AMOTION_EVENT_ACTION_BUTTON_PRESS,
+                                                   AMOTION_EVENT_BUTTON_TERTIARY),
+@@ -995,11 +1225,11 @@ TEST_F(GameKeyMapperTest, TheCursorMovesWhileTheLookIsOff) {
+     EXPECT_TRUE(mInjected.empty());
+ }
+ 
+-TEST_F(GameKeyMapperTest, TheMouseDrivesTheViewWhileTheLookIsLocked) {
++TEST_F(GameKeyMapperTest, TheMouseDrivesTheViewWhileTheFreeLookIsLatched) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
+     mMapper.setActivePackage(kGame);
+ 
+-    // The middle button locks the look: the cursor goes away and the mouse drives the view.
++    // The middle button is the free look: the cursor goes away and the mouse drives the view.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY,
+                                                   AMOTION_EVENT_ACTION_BUTTON_PRESS,
+                                                   AMOTION_EVENT_BUTTON_TERTIARY),
+@@ -1017,14 +1247,14 @@ TEST_F(GameKeyMapperTest, TheMouseDrivesTheViewWhileTheLookIsLocked) {
+ 
+ /**
+  * The shipped shape: a fire on the left button, a look on the mouse movement, a zoom on the
+- * right button, and the lock on the middle button.
++ * right button, and the free look on the middle button.
+  */
+ static const char* kFireLookZoomSpec =
+         "AOPCKEYMAP3 4\n"
+         "-3 1 0.9 0.72 0.07 0 0 1 60 0 1 0\n"    // the fire, on the left mouse button
+         "-6 7 0.62 0.62 0.08 0 0 1 60 0 1 0\n"   // the look, on the mouse movement
+         "-4 10 0.9 0.55 0.07 0 0 1 60 0 1 0\n"   // the zoom, on the right button
+-        "-5 9 0.62 0.62 0.07 0 0 1 60 0 1 0\n";   // the lock, on the middle button
++        "-5 9 0.62 0.62 0.07 0 0 1 60 0 1 0\n";   // the free look, on the middle button
+ 
+ /** The same, with the fire as a `shoot`: the type that used to hold the look down. */
+ static const char* kShootLookSpec =
+@@ -1050,23 +1280,21 @@ TEST_F(GameKeyMapperTest, TheLeftButtonIsThePlayersWhileTheLookIsOff) {
+     EXPECT_TRUE(mInjected.empty());
+ }
+ 
+-TEST_F(GameKeyMapperTest, TheMiddleButtonEngagesTheLook) {
+-    // One press of the middle button takes the mouse; the next press gives it back.
++TEST_F(GameKeyMapperTest, TheMiddleButtonTogglesTheLook) {
++    // The middle button is the free look, and the free look is a toggle: the mouse drives
++    // the view until the next press gives it back. That is the shooting mode.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
+     mMapper.setActivePackage(kGame);
+ 
+-    // The middle button carries the lock, so it is the map's even while the look is off.
++    // The middle button carries the free look, so it is the map's even while the look is off.
+     //
+     // The release comes before the click's up, because that is the order the framework sends
+     // them: the button release first, then the up. Without the release the mapper still has
+     // the button down, and the next press is taken for a repeat of it -- which would leave the
+-    // lock stuck on and the test would be measuring a click that cannot happen.
++    // free look stuck on and the test would be measuring a click that cannot happen.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_TERTIARY), 0.f, 0.f, kGame));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
+-    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, false),
+-                                  0.f, 0.f, kGame));
+-    EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
+ 
+     // The look is in force now: the mouse drives the view.
+     ASSERT_EQ(1u, mInjected.size());
+@@ -1074,9 +1302,27 @@ TEST_F(GameKeyMapperTest, TheMiddleButtonEngagesTheLook) {
+     ASSERT_GE(mInjected.size(), 2u);
+     EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+ 
+-    // The next press of the middle button gives the mouse back.
++    // Letting go of the button does not give the mouse back: the release is not the way out
++    // of a toggle, and the view's touch stays down.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, false),
++                                  0.f, 0.f, kGame));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
++    EXPECT_EQ(2u, mInjected.size());
++
++    // The mouse still drives the view, with nothing held down.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++    ASSERT_GE(mInjected.size(), 3u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[2].getActionMasked());
++
++    // The next press gives it back: the view's touch comes up.
++    EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_TERTIARY), 0.f, 0.f, kGame));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, false),
++                                  0.f, 0.f, kGame));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
++    ASSERT_EQ(4u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[3].getActionMasked());
+ 
+     // The cursor moves again, and the view does not.
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+@@ -1088,7 +1334,7 @@ TEST_F(GameKeyMapperTest, TheLeftButtonIsTheMapsWhileTheLookIsOn) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
+     mMapper.setActivePackage(kGame);
+ 
+-    // The lock takes the mouse.
++    // The free look takes the mouse.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
+     ASSERT_EQ(1u, mInjected.size());
+@@ -1115,7 +1361,7 @@ TEST_F(GameKeyMapperTest, TheLeftButtonIsTheMapsWhileTheLookIsOn) {
+ 
+ TEST_F(GameKeyMapperTest, TheShootDoesNotHoldTheLookDown) {
+     // The `shoot` type used to hold the look down by itself (mShootCount > 0 in `want`).
+-    // It does not any more: the lock is the only way in.
++    // It does not any more: the free look is the only way in.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kShootLookSpec));
+     mMapper.setActivePackage(kGame);
+ 
+@@ -1129,7 +1375,7 @@ TEST_F(GameKeyMapperTest, TheShootDoesNotHoldTheLookDown) {
+     EXPECT_TRUE(mInjected.empty());
+ }
+ 
+-TEST_F(GameKeyMapperTest, TheLookIsEngagedOnlyByTheLock) {
++TEST_F(GameKeyMapperTest, TheLookIsEngagedOnlyByTheFreeLook) {
+     // The look's own key is the mouse *movement*, and a movement is not a key-down: the
+     // look does not engage itself.
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
+@@ -1139,7 +1385,7 @@ TEST_F(GameKeyMapperTest, TheLookIsEngagedOnlyByTheLock) {
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+     EXPECT_TRUE(mInjected.empty());
+ 
+-    // The lock is the way in.
++    // The free look is the way in.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
+     ASSERT_EQ(1u, mInjected.size());
+@@ -1687,3 +1933,173 @@ TEST_F(GameKeyMapperTest, ATouchpadIsNotTheMouse) {
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+     EXPECT_TRUE(mInjected.empty());
+ }
++
++// -------------------------------------------------------------------------------------------
++// The stick
++// -------------------------------------------------------------------------------------------
++
++/**
++ * A stick of four directions: W, S, A and D, all one control.
++ *
++ * <p>The stick sits at a quarter of the way across and three quarters of the way down, and
++ * its radius is a tenth of the screen's short side: 480 and 810 on a 1920x1080 screen, with
++ * a radius of 108 pixels.
++ */
++const char* kStickSpec =
++        "AOPCKEYMAP4 4\n"
++        "51 4 0.25 0.75 0.1 0 -1 1 60 0 1 0 0 0 1\n"
++        "47 4 0.25 0.75 0.1 0 1 1 60 0 1 0 0 0 1\n"
++        "29 4 0.25 0.75 0.1 -1 0 1 60 0 1 0 0 0 1\n"
++        "32 4 0.25 0.75 0.1 1 0 1 60 0 1 0 0 0 1\n";
++
++/** A stick with one direction: the up. */
++const char* kOneKeyStickSpec =
++        "AOPCKEYMAP4 1\n"
++        "51 4 0.25 0.75 0.1 0 -1 1 60 0 1 0 0 0 1\n";
++
++/** The stick's centre on the test's screen, in pixels. */
++constexpr float kStickCentreX = 480.f;
++constexpr float kStickCentreY = 810.f;
++/**
++ * The stick's radius on the test's screen, in pixels.
++ *
++ * <p>The radius is a fraction of the screen's short side: a tenth of 1080 is 108, on both
++ * axes. A radius that was a tenth of the width would be 192 to the side and 108 up, and the
++ * touch would leave the stick sideways.
++ */
++constexpr float kStickRadius = 108.f;
++
++TEST_F(GameKeyMapperTest, TheStickPushesInTheDirectionOfTheKey) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    // The touch is on the tip of the stick's up arm: on the edge of the stick, where the
++    // key is drawn.
++    EXPECT_FLOAT_EQ(kStickCentreX, mInjected[0].getX(0));
++    EXPECT_FLOAT_EQ(kStickCentreY - kStickRadius, mInjected[0].getY(0));
++}
++
++TEST_F(GameKeyMapperTest, TheStickPushesTheWayTheKeySays) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_FLOAT_EQ(kStickCentreX + kStickRadius, mInjected[0].getX(0));
++    EXPECT_FLOAT_EQ(kStickCentreY, mInjected[0].getY(0));
++}
++
++TEST_F(GameKeyMapperTest, TheSticksTouchIsTheSameDistanceEveryWay) {
++    // The radius is a fraction of the screen's short side, so the push is the same
++    // distance in every direction. It used to be a fraction of the width for the sideways
++    // push: on a 16:9 screen the left and right pushes reached almost twice as far as the
++    // up and down ones, and the touch left the stick altogether -- which is where the
++    // movement was janky, and where it landed on whatever was next to the stick.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    const int32_t keys[] = {AKEYCODE_W, AKEYCODE_S, AKEYCODE_A, AKEYCODE_D};
++    for (int32_t key : keys) {
++        mInjected.clear();
++        ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_DOWN)));
++        ASSERT_EQ(1u, mInjected.size());
++        const float dx = mInjected[0].getX(0) - kStickCentreX;
++        const float dy = mInjected[0].getY(0) - kStickCentreY;
++        EXPECT_FLOAT_EQ(kStickRadius, std::hypot(dx, dy));
++        ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_UP)));
++    }
++}
++
++TEST_F(GameKeyMapperTest, TheStickLetsGoWhenTheKeyIsReleased) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, TheStickDoesNotRunOnAfterTheKeyIsReleased) {
++    // The stick used to count the directions it was given and take them back when a key
++    // was released. A direction that was counted once too often stayed behind, and the
++    // character kept running with nothing held down.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++
++    // The control is idle: the stick owns no finger.
++    const Blob blob = readBlob(mMapper.stateBlob());
++    ASSERT_TRUE(blob.ok);
++    ASSERT_EQ(1u, blob.controls.size());
++    EXPECT_EQ(0, blob.controls[0].state);
++}
++
++TEST_F(GameKeyMapperTest, TheStickCombinesTwoDirections) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    // The second direction moves the touch that is already down.
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    // The touch is on the corner of the cross: inside the stick, and off both axes.
++    EXPECT_GT(mInjected[1].getX(0), kStickCentreX);
++    EXPECT_LT(mInjected[1].getY(0), kStickCentreY);
++    EXPECT_GT(mInjected[1].getX(0) - kStickCentreX, 0.f);
++    EXPECT_GT(kStickCentreY - mInjected[1].getY(0), 0.f);
++}
++
++TEST_F(GameKeyMapperTest, TheStickTouchesNeitherItsDeadZoneNorWhatIsAroundIt) {
++    // The touch area of a stick is a cross: four arms along the axes and a dead zone in
++    // the middle. The touch is never in the dead zone, and never outside the stick.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    const int32_t keys[] = {AKEYCODE_W, AKEYCODE_S, AKEYCODE_A, AKEYCODE_D};
++    for (int32_t key : keys) {
++        mInjected.clear();
++        ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_DOWN)));
++        ASSERT_EQ(1u, mInjected.size());
++        const float dx = mInjected[0].getX(0) - kStickCentreX;
++        const float dy = mInjected[0].getY(0) - kStickCentreY;
++        const float distance = std::hypot(dx, dy);
++        // Outside the dead zone: the middle of a stick is not a direction.
++        EXPECT_GE(distance, kStickRadius * 0.25f);
++        // Inside the stick: the touch does not reach past the control the player can see.
++        EXPECT_LE(distance, kStickRadius);
++        // On an axis: the touch is on an arm and not between two of them.
++        EXPECT_TRUE(std::fabs(dx) < 0.001f || std::fabs(dy) < 0.001f);
++        ASSERT_TRUE(mMapper.onKey(makeKey(key, AKEY_EVENT_ACTION_UP)));
++    }
++}
++
++TEST_F(GameKeyMapperTest, AStickWithOneDirectionStillPushes) {
++    // A stick with one direction used to push its touch into the middle of the screen: a
++    // touch there moves nothing. The dead zone is not a place a direction can be, so the
++    // touch goes out to the arm like any other.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kOneKeyStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_FLOAT_EQ(kStickCentreX, mInjected[0].getX(0));
++    EXPECT_FLOAT_EQ(kStickCentreY - kStickRadius, mInjected[0].getY(0));
++}
++
++TEST_F(GameKeyMapperTest, TwoOppositeDirectionsCancel) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_S, AKEY_EVENT_ACTION_DOWN)));
++    // Up and down cancel: the stick has no direction, so it lets go.
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++}

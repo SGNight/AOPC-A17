@@ -1,0 +1,105 @@
+From 61018072fc9ee40a4e7f905217af85d96243f869 Mon Sep 17 00:00:00 2001
+From: SGNi8 <ni8@local>
+Date: Sat, 17 Oct 2026 04:20:00 +0530
+Subject: [PATCH] input: the PC's mouse: the middle button drags, and a hover does not start an ANR
+
+Two things the PC's mouse needs and a phone's does not: the middle button
+drags the window under the cursor, and a mouse that HOVERS over a window
+must not start the ANR timer -- on a desktop the pointer sits over a
+window all the time, and the app that has the focus is not the app under
+the pointer.
+
+--- pc-x86_64: middle-button drag scrolls in CursorInputMapper
+
+Change-Id: Id493d3cca5a52ef9fdd8e5a4ed97c64aed898411
+
+--- aopc: a mouse hovering over a window must not start an ANR timer
+
+Every input event that is published to a window is registered in
+mAnrTracker and stays in the connection's waitQueue until the app
+acknowledges it; onAnrLocked then blames the oldest unacknowledged entry.
+A PC mouse generates a continuous HOVER_MOVE stream at whatever window is
+under the pointer, and an app has no reason to consume it promptly. Every
+translation game here was tripping the watchdog on a hover -- the logs said
+"Waited 30000ms for MotionEvent ... source=MOUSE action=HOVER_MOVE" -- and
+the resulting ANR took the task down with killProcess=true, which is what
+forced the 4-5 restart loop.
+
+Hover events keep going through the wait queue so delivery and ordering are
+unchanged; they just never arm the ANR timer. Real input (taps, keys,
+scroll) still ANRs at the normal timeout, so a genuinely hung app is still
+caught.
+---
+ .../inputflinger/dispatcher/InputDispatcher.cpp    | 23 +++++++++++++++++++++-
+ .../reader/mapper/CursorInputMapper.cpp            | 18 +++++++++++++++++
+ 2 files changed, 40 insertions(+), 1 deletion(-)
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index 8f2571fc367..6845186625a 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -4189,6 +4189,27 @@ status_t InputDispatcher::publishMotionEvent(Connection& connection,
+                                 usingCoords);
+ }
+ 
++namespace {
++// A mouse on a PC emits a HOVER_MOVE stream to whatever window is under the
++// pointer. An app is never expected to consume those promptly -- it may be
++// blocked translating code -- and upstream has no hover concept at all (no
++// phone has a mouse), so nothing upstream needed to exclude them. Here it
++// matters: every hover event sat unacknowledged in the connection's waitQueue
++// and armed the input-dispatch watchdog, which fired "Waited 30000ms for
++// MotionEvent" on games that were merely busy starting up. Hover still goes
++// through the wait queue, so ordering and delivery are unchanged; it just
++// never starts an ANR timer.
++bool isHoverEvent(const EventEntry& eventEntry) {
++    if (eventEntry.type != EventEntry::Type::MOTION) {
++        return false;
++    }
++    const auto& motionEntry = static_cast<const MotionEntry&>(eventEntry);
++    const int32_t action = MotionEvent::getActionMasked(motionEntry.action);
++    return action == AMOTION_EVENT_ACTION_HOVER_ENTER ||
++            action == AMOTION_EVENT_ACTION_HOVER_MOVE || action == AMOTION_EVENT_ACTION_HOVER_EXIT;
++}
++}  // namespace
++
+ void InputDispatcher::startDispatchCycleLocked(nsecs_t currentTime,
+                                                const std::shared_ptr<Connection>& connection) {
+     ATRACE_NAME_IF(ATRACE_ENABLED(),
+@@ -4330,7 +4351,7 @@ void InputDispatcher::startDispatchCycleLocked(nsecs_t currentTime,
+         connection->waitQueue.emplace_back(std::move(dispatchEntry));
+         connection->outboundQueue.erase(connection->outboundQueue.begin());
+         traceOutboundQueueLength(*connection);
+-        if (connection->responsive) {
++        if (connection->responsive && !isHoverEvent(eventEntry)) {
+             const nsecs_t preAnrTime = timeoutTime - timeout.count() / 2;
+             mAnrTracker.insert(timeoutTime, preAnrTime, connection->getToken());
+         }
+diff --git a/services/inputflinger/reader/mapper/CursorInputMapper.cpp b/services/inputflinger/reader/mapper/CursorInputMapper.cpp
+index c74b135e45d..20b476add8f 100644
+--- a/services/inputflinger/reader/mapper/CursorInputMapper.cpp
++++ b/services/inputflinger/reader/mapper/CursorInputMapper.cpp
+@@ -337,6 +337,24 @@ std::list<NotifyArgs> CursorInputMapper::sync(nsecs_t when, nsecs_t readTime) {
+     float hscroll = mCursorScrollAccumulator.getRelativeHWheel();
+     bool scrolled = vscroll != 0 || hscroll != 0;
+ 
++    // PC-x86_64: ThinkPad-style middle-button scrolling. While BTN_MIDDLE is
++    // held, relative motion becomes wheel scroll instead of pointer motion --
++    // upstream Android has no libinput-style middle emulation, so without this
++    // the middle button is a dead key on a PC. Press/release still pass
++    // through below, so a plain middle-click keeps working.
++    // Sign: pushing the stick up gives deltaY < 0, and AXIS_VSCROLL is
++    // negative-up, so the delta feeds through as-is; horizontal likewise.
++    // MIDDLE_SCROLL_SCALE bridges REL units (a few per sync) to wheel units
++    // (~1 per notch); tune if scrolling feels slow or jumpy.
++    constexpr float MIDDLE_SCROLL_SCALE = 4.0f;
++    if ((currentButtonState & AMOTION_EVENT_BUTTON_TERTIARY) != 0 && moved) {
++        vscroll += deltaY * MIDDLE_SCROLL_SCALE;
++        hscroll += deltaX * MIDDLE_SCROLL_SCALE;
++        deltaX = deltaY = 0;
++        moved = false;
++        scrolled = true;
++    }
++
+     mWheelYVelocityControl.move(when, nullptr, &vscroll);
+     mWheelXVelocityControl.move(when, &hscroll, nullptr);
+ 

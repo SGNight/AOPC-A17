@@ -1,0 +1,279 @@
+From 2c1e8a83c642ff34593bf8f5fc553609ed7e06a9 Mon Sep 17 00:00:00 2001
+From: Somalapuram Amaranath <somalapuram@gmail.com>
+Date: Tue, 27 Oct 2026 15:44:39 +0530
+Subject: [PATCH] egl/android: the PC's EGL: any KMS device, no DRM master, and
+ the GPU that drives the display
+
+Three changes to the Android EGL platform, and all three are about the PC:
+the software rasterizer is used on any KMS device and not only on the one
+the code used to recognise; DRM master is never held, because the port
+composites on the display's own GPU and a master is a lock on the whole
+device; and a process can pick the GPU that drives the display instead of
+the first one the loader finds.
+
+--- egl/android: use kms_swrast on any KMS device, not just vgem/virtio_gpu
+
+droid_load_driver() accepted kms_swrast only for vgem and virtio_gpu and sent
+everything else to `goto error`, on the assumption that software rendering only
+happens under virtualisation. It also happens whenever a card has KMS but no 3D
+engine Mesa can drive.
+
+NVIDIA Ada is exactly that today: nouveau gives it modesetting, a copy engine
+and a display engine, and the kernel has no .gr for AD10x at all
+(nvkm/engine/device/base.c), so nvc0 cannot create a screen no matter what Mesa
+was built with. dri2_initialize_android() then fell through to PURE swrast,
+which sets fd_render_gpu = -1 and holds no DRM device -- and without one it
+cannot import a gralloc buffer:
+
+    skia: ** ERROR ** Could not create EGL image, err = (0x3000)
+    SurfaceFlinger: Failed to create a valid texture. [384,384] format:1
+    libc: Fatal signal 6 (SIGABRT) in tid (RenderEngine)
+
+SurfaceFlinger aborts rather than render slowly, so "slow desktop" became "no
+desktop".
+
+kms_swrast is the same rasteriser with a real DRM fd: it draws into dumb buffers
+on the actual card, so gralloc's buffers import normally. Two changes:
+
+  - stop refusing it by driver name. This branch is only reached on the software
+    pass, after the hardware driver has already been tried and failed, and
+    kms_swrast needs nothing from the kernel beyond dumb-buffer support, which
+    any KMS driver has by definition. Nothing is given up by widening it.
+
+  - actually take that pass. Hardware is attempted with swrast=false against the
+    RENDER node; when it fails and software was not explicitly requested, retry
+    with swrast=true, which opens the PRIMARY node -- what kms_swrast needs. It
+    is a real second attempt, not a repeat of the first.
+
+Vendor-neutral: any GPU with modesetting and no Mesa 3D driver gets a working
+desktop instead of a crash loop.
+
+Change-Id: I0689b9436dce0e9cc3d7791dd9df36613e76d9f3
+
+Rebased onto Mesa 26.3.1: the only difference in the context is that
+upstream renamed the image-loader hook in this function (loader_extensions ->
+loader_funcs), so the hunk moved. The change itself is the same.
+
+--- egl/android: never hold DRM master
+
+The swrast pass opens the PRIMARY node, and opening one makes the opener DRM
+master whenever the device has no master yet (drm_master_open()). EGL is
+initialised inside SurfaceFlinger and inside every app process, so one of them
+wins that race against the compositor, which then cannot get it:
+
+    drmhwc: DRM/KMS master access required
+    drmhwc: No pipelines available. Creating null-display for headless mode
+
+-- a console and no GUI, caused by the one process that had no business being
+master. Observed as soon as kms_swrast started opening the primary node on an
+NVIDIA Ada: every EGLImage failure was gone and the display went headless
+instead.
+
+kms_swrast wants this fd only for dumb buffers, and
+DRM_IOCTL_MODE_CREATE_DUMB is declared with no flags at all (drm_ioctl.c:708),
+so it needs no master. Only the compositor should hold it.
+
+Dropping right after open is a no-op on render nodes and whenever we did not
+become master -- it just returns an error, which is why the result is ignored.
+
+Change-Id: I02b2900b367d0f800f350b877d29b310f90be8ce
+
+--- egl/android: let a process pick the display GPU instead of the offload GPU
+
+droid_open_device() reads drm.gpu.vendor_name, a single global property, so on
+a PRIME render offload machine every EGL client lands on the offload GPU --
+SurfaceFlinger included. That is the inverse of offload on Linux, where the
+compositor stays on the GPU that owns the display and only the offloaded
+application uses the discrete card.
+
+It costs most of the frame rate. Measured on a muxless laptop, WebGL Aquarium:
+
+    clientCompositionFrames == 0      5000 fish    60 fps
+    clientCompositionFrames == all     500 fish    17 fps
+
+MESA_DRM_ROLE=display makes this read drm.gpu.display_vendor_name instead, and
+falls back to drm.gpu.vendor_name when that is absent or empty -- so a tree
+that publishes only the one property behaves exactly as before. The fallback is
+not optional: this function does not try another device once a vendor is named,
+so an unset property would be an EGL init failure rather than a slow path.
+
+Rebased onto Mesa 26.2.5. Upstream replaced the three-argument
+property_get() with the two-argument __system_property_get() here, so the
+role logic had to be re-applied against the new call form; <stdlib.h> and
+<string.h> are added for getenv()/strcmp().
+---
+ src/egl/drivers/dri2/platform_android.c | 125 +++++++++++++++++++++---
+ 1 file changed, 109 insertions(+), 16 deletions(-)
+diff --git a/src/egl/drivers/dri2/platform_android.c b/src/egl/drivers/dri2/platform_android.c
+index 5da2a25..9fb8ff5 100644
+--- a/src/egl/drivers/dri2/platform_android.c
++++ b/src/egl/drivers/dri2/platform_android.c
+@@ -33,6 +33,8 @@
+ #include <fcntl.h>
+ #include <stdbool.h>
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include "util/libdrm.h"
+ #include <sys/system_properties.h>
+ #include <drm-uapi/drm_fourcc.h>
+@@ -1022,28 +1024,40 @@ droid_load_driver(_EGLDisplay *disp, bool swrast)
+       return false;
+ 
+    if (swrast && !disp->Options.Zink) {
+-      /* Use kms swrast only with vgem / virtio_gpu.
+-       * virtio-gpu fallbacks to software rendering when 3D features
+-       * are unavailable since 6c5ab.
++      /* kms_swrast on ANY device that got this far, not just vgem/virtio_gpu.
++       *
++       * This is the software path, and the only thing that distinguishes it
++       * from pure swrast is that it keeps a real DRM fd -- it rasterises into
++       * dumb buffers on the actual card. That is what lets gralloc's buffers be
++       * imported as EGLImages. Pure swrast has fd_render_gpu = -1 and cannot
++       * import anything, so on Android it ends at
++       *
++       *     skia: ** ERROR ** Could not create EGL image
++       *     SurfaceFlinger: Failed to create a valid texture
++       *
++       * and SurfaceFlinger aborts rather than render slowly.
++       *
++       * The old restriction assumed software rendering only ever happens under
++       * virtualisation. It also happens whenever a card has KMS but no 3D
++       * engine Mesa can drive -- NVIDIA Ada is exactly that today: nouveau
++       * gives it modesetting, a copy engine, and the kernel has no .gr for
++       * AD10x at all (nvkm/engine/device/base.c), so nvc0 cannot create a
++       * screen no matter what Mesa was built with. Refusing kms_swrast there
++       * turns "slow desktop" into "no desktop".
++       *
++       * Nothing is given up by widening it: this branch is only reached on the
++       * software pass, after the hardware driver has already been tried and
++       * failed, and kms_swrast needs no more from the kernel than dumb-buffer
++       * support -- which any KMS driver has by definition.
+        */
+-      if (strcmp(dri2_dpy->driver_name, "vgem") == 0 ||
+-          strcmp(dri2_dpy->driver_name, "virtio_gpu") == 0) {
+-         free(dri2_dpy->driver_name);
+-         dri2_dpy->driver_name = strdup("kms_swrast");
+-      } else {
+-         goto error;
+-      }
++      free(dri2_dpy->driver_name);
++      dri2_dpy->driver_name = strdup("kms_swrast");
+    }
+ 
+    dri2_dpy->loader_funcs = &droid_image_loader_funcs;
+    dri2_detect_swrast_kopper(disp);
+ 
+    return true;
+-
+-error:
+-   free(dri2_dpy->driver_name);
+-   dri2_dpy->driver_name = NULL;
+-   return false;
+ }
+ 
+ static void
+@@ -1106,9 +1120,55 @@ droid_open_device(_EGLDisplay *disp, bool swrast)
+    const unsigned node_type = swrast ? DRM_NODE_PRIMARY : DRM_NODE_RENDER;
+ #endif
+ 
+-   if (__system_property_get("drm.gpu.vendor_name", vendor_buf) > 0)
++   /* Which GPU this process should render on.
++    *
++    * drm.gpu.vendor_name is a single global property, so on a PRIME render
++    * offload machine it sends EVERY EGL client to the offload GPU --
++    * SurfaceFlinger included. That is the inverse of how offload works on
++    * Linux, where the compositor stays on the GPU that owns the display and
++    * only the offloaded application uses the discrete card.
++    *
++    * It costs most of the frame rate. Measured on the muxless laptop (i915
++    * panel, nouveau offload), WebGL Aquarium, device-composited vs
++    * client-composited:
++    *
++    *     clientCompositionFrames == 0      5000 fish    60 fps
++    *     clientCompositionFrames == all     500 fish    17 fps
++    *
++    * Ten times the geometry, three and a half times the rate. The difference
++    * is not the application's rendering; it is SurfaceFlinger compositing on
++    * the offload GPU, reading and writing gralloc buffers that live in the
++    * display GPU's memory across PCIe, untiled.
++    *
++    * So let a process opt out of the offload and ask for the display GPU
++    * instead. MESA_DRM_ROLE=display selects drm.gpu.display_vendor_name,
++    * which aopc_select_egl.sh publishes alongside the render one. An
++    * environment variable is the discriminator because init's setenv stores
++    * its value verbatim -- it performs no property expansion -- so the name
++    * itself cannot be plumbed through the service definition, only the
++    * choice of which property to read.
++    *
++    * Falls back to drm.gpu.vendor_name whenever the display property is
++    * absent or empty, so a tree without aopc_select_egl.sh, or a boot where it
++    * found no connected connector, behaves exactly as before. Getting this
++    * wrong is a boot loop -- droid_open_device() does not try another device
++    * once a vendor is named -- so the fallback is not optional.
++    */
++   const char *role = getenv("MESA_DRM_ROLE");
++   const bool want_display = role && !strcmp(role, "display");
++
++   if (want_display &&
++       __system_property_get("drm.gpu.display_vendor_name", vendor_buf) > 0 &&
++       vendor_buf[0])
++      vendor_name = vendor_buf;
++   else if (__system_property_get("drm.gpu.vendor_name", vendor_buf) > 0 &&
++            vendor_buf[0])
+       vendor_name = vendor_buf;
+ 
++   _eglLog(_EGL_INFO, "%s() role=%s vendor=%s", __func__,
++           want_display ? "display" : "render",
++           vendor_name ? vendor_name : "(any)");
++
+    while (dev_list) {
+       if (!_eglDeviceSupports(dev_list, _EGL_DEVICE_DRM))
+          goto next;
+@@ -1126,6 +1186,27 @@ droid_open_device(_EGLDisplay *disp, bool swrast)
+          goto next;
+       }
+ 
++      /* Never hold DRM master.
++       *
++       * The swrast pass opens the PRIMARY node, and opening one makes the
++       * opener master whenever the device has no master yet
++       * (drm_master_open()). EGL is initialised inside SurfaceFlinger and
++       * inside every app, so one of them wins that race against the
++       * compositor, which then cannot get it:
++       *
++       *     drmhwc: DRM/KMS master access required
++       *     drmhwc: No pipelines available. Creating null-display for headless
++       *
++       * -- a console and no GUI, from the one process that had no business
++       * being master. kms_swrast wants this fd only for dumb buffers, which
++       * DRM_IOCTL_MODE_CREATE_DUMB serves with no flags at all and therefore
++       * no master requirement. Only the compositor should hold it.
++       *
++       * A no-op on render nodes and whenever we did not become master, which
++       * is why the result is ignored.
++       */
++      drmDropMaster(dri2_dpy->fd_render_gpu);
++
+       /* If a vendor is explicitly provided, we use only that.
+        * Otherwise we fall-back the first device that is supported.
+        */
+@@ -1184,6 +1265,18 @@ dri2_initialize_android(_EGLDisplay *disp)
+    if (!force_pure_swrast)
+       device_opened = droid_open_device(disp, disp->Options.ForceSoftware);
+ 
++   /* Hardware failed, and software was not what was asked for. Try the KMS
++    * software path before giving up on a DRM fd entirely.
++    *
++    * droid_open_device(swrast=true) opens the PRIMARY node rather than the
++    * render node, which is what kms_swrast needs, so this is a real second
++    * attempt and not a repeat of the first. Without it a card whose kernel
++    * driver does modesetting but offers no 3D engine falls straight to pure
++    * swrast, loses its DRM fd, and cannot import a single gralloc buffer.
++    */
++   if (!device_opened && !disp->Options.ForceSoftware && !force_pure_swrast)
++      device_opened = droid_open_device(disp, true);
++
+    if ((!device_opened && disp->Options.ForceSoftware) ||
+        force_pure_swrast) {
+       dri2_dpy->driver_name = strdup("swrast");

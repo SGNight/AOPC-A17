@@ -1,0 +1,34 @@
+# The sensors HAL reads the kernel's IIO devices out of sysfs.
+#
+# The IIO devices live under /sys/bus/iio/devices/iio:deviceN, and those are
+# symlinks into /sys/devices/..., so the label that matters is the one on the
+# real inode: plain sysfs. A vendor domain may read it -- the neverallow in
+# coredomain.te is about coredomains, and this is a vendor HAL.
+allow hal_sensors_default sysfs:dir r_dir_perms;
+allow hal_sensors_default sysfs:file r_file_perms;
+
+# A PC hangs its IIO devices off the PCI bus, so the device and its
+# attributes carry the PCI subtree's label and not the plain sysfs one --
+# the path is /sys/devices/pci0000:00/.../iio:device0, and the attribute
+# that answers is in_illuminance_raw. Measured 2026-12-20, on the port,
+# with the new kernel and its ACPI ALS device:
+#     avc: denied { search } for name="iio:device0"
+#          scontext=u:r:hal_sensors_default:s0 tcontext=u:object_r:sysfs_pci:s0
+# sysfs_pci is a type the VENDOR policy knows (it is the label the PCI
+# subtree carries), so a vendor domain may be granted it -- the USB HAL
+# already has sysfs_usb in the tree's own private/hal_usb.te.
+allow hal_sensors_default sysfs_pci:dir r_dir_perms;
+allow hal_sensors_default sysfs_pci:file r_file_perms;
+
+# The fast message queue the framework hands over is a memfd, and the memfd
+# carries the label of the process that created it -- the framework, so
+# system_server_tmpfs and not the plain tmpfs. Without this the queue cannot
+# be mapped and the session cannot be set up (measured 2026-12-20, on the
+# port, with the HAL running):
+#     avc: denied { map } path=2F6D656D66643A4D6573736167655175657565202864656C6574656429
+#          scontext=u:r:hal_sensors_default:s0 tcontext=u:object_r:system_server_tmpfs:s0
+# system_server_tmpfs is a PUBLIC type (public/system_server.te), so a vendor
+# domain may be granted it -- the audio HAL already is, in the tree's own
+# private/hal_audio.te. The write is the HAL's own: it puts the events into
+# the queue.
+allow hal_sensors_default system_server_tmpfs:file { getattr map read write };

@@ -1,0 +1,32 @@
+From d7227d24ad2c7bdf6d2f35af6c94ff1551a8f930 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:30:36 +0530
+Subject: [PATCH] aopc_x86: the app-ISA test's lambda does not use this
+
+The lambda that builds an install directory captures "this" and never reads
+it. ART's own build turns an unused lambda capture into an error
+(-Werror=unused-lambda-capture), so the tree does not compile.
+
+The capture is dropped, and nothing else changes.
+
+Change-Id: I2b0790af531757097b611d347145f36c165523cd
+---
+ runtime/oat/oat_file_assistant_test.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/runtime/oat/oat_file_assistant_test.cc b/runtime/oat/oat_file_assistant_test.cc
+index c594b5ba113..c0dc26990da 100644
+--- a/runtime/oat/oat_file_assistant_test.cc
++++ b/runtime/oat/oat_file_assistant_test.cc
+@@ -1711,7 +1711,7 @@ TEST_F(OatFileAssistantBaseTest, DexLocationToOdexFilenameAppIsa) {
+ 
+   // Creates the install directory of an app, with the given native library
+   // directory, and returns it.
+-  auto make_install = [this, &app_root](const std::string& name, const std::string& isa_dir) {
++  auto make_install = [&app_root](const std::string& name, const std::string& isa_dir) {
+     std::string install_dir = app_root + "/" + name;
+     EXPECT_EQ(0, mkdir(install_dir.c_str(), 0700));
+     if (!isa_dir.empty()) {
+-- 
+2.56.1
+

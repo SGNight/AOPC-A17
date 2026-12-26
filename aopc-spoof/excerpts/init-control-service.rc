@@ -1,0 +1,20 @@
+# The port's control socket. The Games Manager asks it to write the runtime Mesa
+# drirc and to change the device's ro.* properties; both need root, and the app
+# cannot write /data/aopc itself (the policy gives appdomain read there and
+# nothing more).
+#
+# It runs in INIT's context, and two neverallows force that rather than a choice:
+# the app is a core domain and may not connect to a vendor-domain socket
+# (system/sepolicy/private/domain.te:1015), and only init may write
+# /dev/__properties__ (the neverallow on properties_serial). init's own rules
+# already cover its own unix stream socket, so the daemon needs no socket policy
+# of its own -- see sepolicy/private/aopc_runtime.te for the file side.
+#
+# It is NOT a oneshot. The daemon serves connections for the life of the boot, so
+# init must keep it running and restart it if it dies.
+service aopc-control /vendor/bin/aopc_control
+    class core
+    user root
+    group root
+    disabled
+    seclabel u:r:init:s0

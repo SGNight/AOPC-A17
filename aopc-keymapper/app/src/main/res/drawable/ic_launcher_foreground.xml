@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Material Symbols Outlined "stadia_controller", 24dp, opsz 24 / wght 400 / FILL 0 / ROND 50.
+  Source: https://fonts.gstatic.com/render/v1/Material+Symbols+Outlined/24dp/stadia_controller
+          ?var=opsz,wght,FILL,GRAD,ROND@24,400,0,0,50
+  That endpoint returns Compose ImageVector source, which uses the same path commands as SVG,
+  so it was converted 1:1 (moveTo/lineTo/quadTo/reflectiveQuadTo/horizontalLineTo/
+  verticalLineToRelative + Relative variants + close -> M/L/Q/T/H/v/.../Z).
+
+  The glyph is drawn in a 24x24 viewport; scaling by 2 and translating by (30, 30) puts it at
+  32..76 x 38..70 in a 108dp adaptive canvas, inside the 66dp safe zone (21..87) and centred
+  on (54, 54).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2"
+        android:scaleY="2"
+        android:translateX="30"
+        android:translateY="30">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M4.73 20 Q3.23 20 2.16 18.93 T1.05 16.33 q0 -0.22 0.02 -0.45 T1.15 15.43 l2.1 -8.4 Q3.6 5.68 4.68 4.84 T7.13 4 h9.75 q1.38 0 2.45 0.84 q1.07 0.84 1.42 2.19 l2.1 8.4 q0.05 0.23 0.09 0.46 t0.04 0.46 q0 1.52 -1.09 2.59 T19.28 20 q-1.05 0 -1.95 -0.55 q-0.9 -0.55 -1.35 -1.5 L15.28 16.5 Q15.15 16.25 14.9 16.13 T14.38 16 H9.63 Q9.35 16 9.1 16.13 T8.73 16.5 l-0.7 1.45 Q7.58 18.9 6.68 19.45 T4.73 20 M4.8 18 q0.47 0 0.86 -0.25 T6.25 17.08 l0.7 -1.42 q0.38 -0.78 1.1 -1.21 T9.63 14 h4.75 q0.85 0 1.58 0.45 t1.12 1.2 l0.7 1.42 q0.2 0.43 0.59 0.68 T19.23 18 q0.7 0 1.2 -0.46 t0.53 -1.16 q0 0.02 -0.05 -0.47 L18.8 7.52 Q18.63 6.85 18.1 6.43 T16.88 6 H7.13 Q6.43 6 5.89 6.43 T5.2 7.52 L3.1 15.9 Q3.05 16.05 3.05 16.35 q0 0.7 0.51 1.17 Q4.08 18 4.8 18 m9.41 -7.29 Q14.5 10.43 14.5 10 q0 -0.43 -0.29 -0.71 T13.5 9 T12.79 9.29 T12.5 10 t0.29 0.71 T13.5 11 t0.71 -0.29 m2 -2 Q16.5 8.42 16.5 8 q0 -0.43 -0.29 -0.71 T15.5 7 T14.79 7.29 T14.5 8 q0 0.42 0.29 0.71 T15.5 9 T16.21 8.71 m0 4 Q16.5 12.43 16.5 12 T16.21 11.29 T15.5 11 t-0.71 0.29 T14.5 12 t0.29 0.71 T15.5 13 t0.71 -0.29 m2 -2 Q18.5 10.43 18.5 10 q0 -0.43 -0.29 -0.71 T17.5 9 T16.79 9.29 T16.5 10 t0.29 0.71 T17.5 11 t0.71 -0.29 M9.04 12.29 Q9.25 12.08 9.25 11.75 v-1 h1 q0.33 0 0.54 -0.21 T11 10 Q11 9.67 10.79 9.46 T10.25 9.25 h-1 v-1 Q9.25 7.93 9.04 7.71 Q8.83 7.5 8.5 7.5 Q8.18 7.5 7.96 7.71 Q7.75 7.93 7.75 8.25 v1 h-1 q-0.32 0 -0.54 0.21 T6 10 t0.21 0.54 t0.54 0.21 h1 v1 q0 0.32 0.21 0.54 T8.5 12.5 q0.33 0 0.54 -0.21 M12 12 Z" />
+    </group>
+</vector>

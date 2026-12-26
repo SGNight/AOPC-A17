@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The styles the widget layouts share.
+
+  A widget is a label and a value repeated a few times, so the three text styles below
+  carry most of the design. They are used by the live layouts and by the previews alike,
+  which is what keeps the picker looking like the widget.
+-->
+<resources>
+
+    <!--
+      A small muted label: a widget's name, a city, an hour, "few clouds".
+
+      Bold at this size, because the Android 16 widgets use a medium weight for the
+      label and a heavy one for the value, and the contrast between the two is what
+      makes a card scannable.
+    -->
+    <style name="AopcWidgetLabel">
+        <item name="android:textColor">@color/aopc_widget_on_surface_variant</item>
+        <item name="android:textSize">@dimen/aopc_widget_small_text</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- The value under a label: a reminder, a temperature, a day. -->
+    <style name="AopcWidgetValue">
+        <item name="android:textColor">@color/aopc_widget_on_surface</item>
+        <item name="android:textSize">@dimen/aopc_widget_body_text</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- The one number a widget is about, at display size. -->
+    <style name="AopcWidgetDisplay">
+        <item name="android:textColor">@color/aopc_widget_primary</item>
+        <item name="android:textSize">@dimen/aopc_widget_large_text</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- A tonal pill inside the card. -->
+    <style name="AopcWidgetPill">
+        <item name="android:background">@drawable/aopc_widget_pill</item>
+        <item name="android:padding">@dimen/aopc_widget_pill_padding</item>
+    </style>
+
+    <!-- An hour in the weather preview's strip. -->
+    <style name="AopcWidgetPreviewHour">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+</resources>

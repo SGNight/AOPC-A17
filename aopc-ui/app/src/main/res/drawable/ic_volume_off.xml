@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material Symbols Outlined: volume_off, 24dp, wght 400.
+     Fetched from fonts.gstatic.com render service; converted from the
+     Compose vector (moveTo -> M, verticalLineTo -> V, quadTo -> Q,
+     reflectiveQuadTo -> T, horizontalLineTo -> H, lineTo -> L,
+     relative ops kept.)
+     Tray sound glyph for a muted media stream. Apache 2.0. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:width="24dp"
+    android:height="24dp">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M19.8,22.6 L16.78,19.58 q-0.63,0.4 -1.33,0.69 T14,20.73 V18.68 q0.35,-0.13 0.69,-0.25 q0.34,-0.13 0.64,-0.3 L12,14.8 V20 L7,15 H3 V9 H6.2 L1.4,4.2 L2.8,2.8 L21.2,21.2 l-1.4,1.4 Z M19.6,16.8 L18.15,15.35 q0.42,-0.78 0.64,-1.63 T19,11.98 Q19,9.63 17.63,7.77 Q16.25,5.93 14,5.27 V3.22 q3.1,0.7 5.05,3.14 T21,11.98 q0,1.32 -0.36,2.55 T19.6,16.8 Z M16.25,13.45 L14,11.2 V7.95 q1.18,0.55 1.84,1.65 T16.5,12 q0,0.38 -0.06,0.74 t-0.19,0.71 Z M12,9.2 L9.4,6.6 L12,4 V9.2 Z m-2,5.95 V12.8 L8.2,11 H5 v2 H7.85 L10,15.15 Z M9.1,11.9 Z" />
+</vector>

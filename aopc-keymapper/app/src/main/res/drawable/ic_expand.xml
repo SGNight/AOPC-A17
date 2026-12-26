@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The chevron, pointing down: the button that opens the game controls.
+
+     The glyph is centred in the viewport on purpose. It used to sit in the bottom
+     third of it, so inside a round button the chevron hung low with a wide empty
+     area above it, and the row of buttons looked crooked next to the gear. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="@color/md3_on_surface_variant">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M7,8.1 L12,13.1 L17,8.1 L18.4,9.5 L12,15.9 L5.6,9.5 Z" />
+</vector>

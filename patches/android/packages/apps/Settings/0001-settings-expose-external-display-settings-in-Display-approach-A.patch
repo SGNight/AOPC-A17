@@ -1,0 +1,62 @@
+From f8258114a4c4dae857eebbb917bbffedc3dace23 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 3 Nov 2026 14:39:30 +0530
+Subject: [PATCH] settings: expose external display settings in Display
+ (approach A)
+
+Change-Id: I3406f59793ceb0ce590904e57457336d97a61966
+---
+ src/com/android/settings/DisplaySettings.java             | 6 ++----
+ .../src/com/android/settings/DisplaySettingsTest.java     | 8 +++-----
+ 2 files changed, 5 insertions(+), 9 deletions(-)
+
+diff --git a/src/com/android/settings/DisplaySettings.java b/src/com/android/settings/DisplaySettings.java
+index cf1db572fee..f19eff2f0d9 100644
+--- a/src/com/android/settings/DisplaySettings.java
++++ b/src/com/android/settings/DisplaySettings.java
+@@ -37,7 +37,7 @@ import com.android.settings.display.TapToWakePreferenceController;
+ import com.android.settings.display.ThemePreferenceController;
+ import com.android.settings.display.VrDisplayPreferenceController;
+ import com.android.settings.search.BaseSearchIndexProvider;
+-import com.android.settings.utils.DesktopSettingsUtils;
++
+ import com.android.settingslib.core.AbstractPreferenceController;
+ import com.android.settingslib.core.lifecycle.Lifecycle;
+ import com.android.settingslib.search.SearchIndexable;
+@@ -148,9 +148,7 @@ public class DisplaySettings extends DashboardFragment {
+         controllers.add(new ThemePreferenceController(context));
+         controllers.add(new BrightnessLevelPreferenceController(context, lifecycle));
+ 
+-        if (DesktopSettingsUtils.shouldShowExternalDisplaySettings(context)) {
+-            controllers.add(new ExternalDisplayPreferenceController(context, lifecycle));
+-        }
++        controllers.add(new ExternalDisplayPreferenceController(context, lifecycle));
+         return controllers;
+     }
+ 
+diff --git a/tests/robotests/src/com/android/settings/DisplaySettingsTest.java b/tests/robotests/src/com/android/settings/DisplaySettingsTest.java
+index 15178c4ba37..459fa4296ee 100644
+--- a/tests/robotests/src/com/android/settings/DisplaySettingsTest.java
++++ b/tests/robotests/src/com/android/settings/DisplaySettingsTest.java
+@@ -11,7 +11,7 @@ import androidx.test.core.app.ApplicationProvider;
+ 
+ import com.android.settings.display.ExternalDisplayPreferenceController;
+ import com.android.settings.testutils.XmlTestUtils;
+-import com.android.settings.utils.DesktopSettingsUtils;
++
+ import com.android.settingslib.core.AbstractPreferenceController;
+ 
+ import org.junit.Test;
+@@ -42,10 +42,8 @@ public class DisplaySettingsTest {
+ 
+         // External display is dynamically added in the ExternalDisplayPreferenceController, not in
+         // the xml.
+-        if (DesktopSettingsUtils.shouldShowExternalDisplaySettings(context)) {
+-            preferenceKeys.remove(
+-                    ExternalDisplayPreferenceController.PREF_KEY_EXTERNAL_DISPLAY_CATEGORY);
+-        }
++        preferenceKeys.remove(
++                ExternalDisplayPreferenceController.PREF_KEY_EXTERNAL_DISPLAY_CATEGORY);
+ 
+         assertThat(preferenceScreenKeys).containsAtLeastElementsIn(preferenceKeys);
+     }

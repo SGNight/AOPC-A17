@@ -1,0 +1,53 @@
+// LibreTube (com.github.libretube) -- a YouTube client that talks to Piped, so
+// it needs no Google account and no Play Services. Bundled as a prebuilt user
+// app: it is the video client the image otherwise has none of (the stock Music
+// app plays local files only, and Mpv plays what it is handed).
+//
+// PROVENANCE. Fetched, not committed: tools/fetch-apps.sh pulls the release
+// below into LibreTube.apk and hard-fails unless it hashes to the sha256 listed
+// here. That script is the canonical pin; this block records what the hash
+// means.
+//
+//   url          https://github.com/libre-tube/LibreTube/releases/download/
+//                v32.1/app-release.apk
+//   version      32.1 (versionCode 72), targetSdk 36
+//   sha256       437dbb55540ac573f864938fc3595f69fc13df5d568b237aded9935559fe1353
+//   signing cert 720c4fcecf738a41d033b9fbe0bef97ac232030ce93e274d2e0ae232e44eeace
+//                CN=Harper Oyster (LibreTube release key)
+//
+// JNI: none. This is the one bundled app with no lib/ directory at all -- it is
+// pure Kotlin plus AndroidX, so it runs on x86_64 without the Houdini bridge
+// and tools/fetch-apps.sh skips its lib/x86_64 ABI check by design (NO_JNI).
+//
+// This artifact and not F-Droid's: F-Droid publishes the same versionCode as a
+// reproducible rebuild under its OWN key (sha256 792b1e37…), and LibreTube's
+// updater follows its GitHub releases, so an F-Droid-signed copy could never
+// take an update.
+//
+// USER APP, NOT A SYSTEM APP (changed 2026-11-14). It used to be an
+// android_app_import in product/app -- a system app, so not uninstallable.
+// It is now preload data that aopc_preload.sh pm-installs at boot, and the
+// user can uninstall it like any other app.
+//
+// prebuilt_etc copies the file byte for byte, so LibreTube's own release
+// signature survives and the app keeps updating itself from its GitHub
+// releases. The old system install had to repack and re-sign the archive.
+//
+// POST_NOTIFICATIONS is granted by aopc_preload.sh, not by
+// permissions/aopc-default-permissions.xml: AOSP's default-permissions
+// mechanism skips any package without the SYSTEM flag. That grant is not
+// cosmetic -- the media notification is what carries the playback transport
+// controls.
+//
+// Its http(s) intent filters are all host-constrained (youtube.com, youtu.be,
+// the piped instances), so it adds no handler to a typeless http(s) VIEW query
+// and the default-browser set in preferred-apps/pc.xml stays exactly the two
+// components it names. An unconstrained handler here would drop the preferred
+// filter and put a chooser in front of every link.
+prebuilt_etc {
+    name: "LibreTube.preload",
+    src: "LibreTube.apk",
+    filename: "LibreTube.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}

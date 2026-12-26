@@ -1,0 +1,1064 @@
+From d89932a14ee39f8d86d4703e60347504212b49fe Mon Sep 17 00:00:00 2001
+From: aopc <aopc@localhost>
+Date: Wed, 9 Dec 2026 10:48:33 +0530
+Subject: [PATCH] aopc: the identity: the table, the cores, the enumeration and the CPU file
+
+The port's identity for the processes it armed, in one piece: the table of
+properties, the number of cores the identity claims, the enumeration of the
+table's own names, and the CPU file an armed process reads instead of the
+host's.
+
+The zygote loads the table before it forks and the child inherits it, so a
+property read in the child costs no I/O at all: a read there can deadlock
+the child on the allocator or the loader lock, and the device then sits in
+a boot loop.
+
+--- aopc: the identity table answers the property reads of an armed process
+
+The port's identity is a table: /data/aopc/identity/identity.env, loaded by
+the zygote before the fork and inherited by the child, so a property read in
+the child costs no I/O.  The zygote arms the child by NAME (the app list),
+and an armed process answers from the table.
+
+The table answered ONE path: __system_property_get, the ordinary read.  The
+DESCRIPTOR path -- the one a native check uses, where the guest asks for the
+property BY NAME and reads the value out of the descriptor -- was not hooked
+at all, and it answered out of the IMAGE's shared property area: the port's
+own ro.product.cpu.abilist (x86_64,arm64-v8a), ro.debuggable=1,
+ro.build.type=userdebug and the port's own fingerprint, while the table said
+something else about each of them.  Six of the nine names the table declares
+absent were there too.
+
+So the hook is now the whole width of the API:
+
+  - Find answers from the table: the descriptor is a prop_info of this
+    process's own making (the shared area is the image's and must not be
+    written), and a property the table declares absent is NOT FOUND at all.
+  - Read and ReadCallback substitute the table's value for a descriptor that
+    came from somewhere else -- the area's own walk, a foreach.
+  - Get keeps answering from the table, as it did.
+
+The guest reaches this code: the translator (libhoudini) carries no property
+code of its own and resolves the host's property API by dlsym, so the host's
+bionic IS the guest's authority for the descriptor path.
+
+The descriptors are built when the table is loaded -- in the parent, before the
+fork -- so a read never writes anything and two threads cannot tear one, and
+their layout is checked against prop_info's at build time.
+
+THE TWO RULES THE LIST AND THE TABLE ARE READ BY
+
+The app list is read here and by the daemon, and the two read it under
+two rules. The daemon trims the spaces and the tabs around an item,
+drops a trailing CR, and skips a comment and an empty line; this reader
+compared the line byte for byte. So a list with CRLF line endings was
+armed by the daemon -- the kernel hid the port's files from that uid --
+and not armed here, and the app read the port's own property values with
+the port's own files hidden. The lines are read by the daemon's rules
+now.
+
+The absent branch never looked for the '=', so "absent.ro.build.uuid=1"
+was read as a property called "ro.build.uuid=1": the property itself was
+not absent, the app read the port's own value, and nothing was logged.
+The absent name now ends at the first '='.
+
+Change-Id: Ib59f4814c5b8d0a19664c37a0faed9eee4b0929b
+
+--- aopc: an armed process answers the core count from the identity
+
+The port runs on a PC with sixteen cores and claims to be a Tab S9 Ultra,
+which has eight.  Every route that counted the CPUs agreed on the host's
+number: the Java answer (Runtime.availableProcessors() ->
+sysconf(_SC_NPROCESSORS_CONF)), ART's own count (parsed_options.cc) and a
+native get_nprocs_conf().
+
+The count is now the identity's.  It is read from the port's own guest CPU
+file -- the SM8550 description the port already ships, whose processor
+blocks are the cores it claims to have -- in the zygote before the fork,
+and an ARMED process answers it.  Every other process keeps the host's
+count, so the port's own services are untouched, and the identity stays
+per-app: the count is a fact about the machine, and only the apps that
+carry the identity are told it.
+
+The count is read from the guest CPU file and NOT from the property table:
+a core count is a fact about the machine, not a property, and the guest
+CPU file is where the port already says how many cores it has -- so the
+two cannot drift apart.  It is read ONCE, in the parent, and the child
+inherits it: the machine does not change while it runs.
+
+get_nprocs_conf() and get_nprocs() are the one place the count comes
+from, so the three routes that read it agree.
+
+The line is said once per process, because a method which exists is not a
+method which runs.
+
+Change-Id: I512ec816b6c04e44bad48f810f473bfd85b2df82
+
+--- aopc: an armed process enumerates the identity's own table
+
+The enumeration is the question "what is there?", and the area's own
+walk answers it with every property the port carries -- including the
+names that say "aopc", or "x86", or "intel".  For an armed process
+the answer is the table: the names the table carries, and not the
+names the table declares absent.
+
+The descriptors are already built in the parent, so the walk costs
+nothing: the callback is handed the descriptor, and the descriptor's
+value IS the identity's value.
+
+Change-Id: I4a5b50156e4270525dd9b99c3569a121b8bdf675
+
+--- aopc: an armed process reads the port's own CPU file
+
+The guest's /proc/cpuinfo is the tablet's -- the translator serves it
+from the port's own file -- but the app's OWN code read the HOST's
+file: the host's sixteen cores and the host's model name, on a device
+that claims to be a tablet.  The anti-cheat reads that file too: the
+port's own trace has three opens of /proc/cpuinfo by the game's own
+threads, and they came from the host's libc.
+
+So an armed process is sent to the port's file -- the SAME file the
+guest's route is served, so the two routes agree -- and every other
+process on the port keeps the host's own file.  The hook is in the
+open path, where every libc open funnels, and it costs one comparison
+for a path that is not the CPU file.
+
+Change-Id: I6177a71dc9ccc02ccb84c25cd34f1034a76cc542
+---
+ libc/bionic/open.cpp                         |  30 +-
+ libc/bionic/sysinfo.cpp                      |  15 +
+ libc/libc.map.txt                            |   5 +
+ libc/private/aopc_identity.h                 |  82 +++++
+ libc/system_properties/Android.bp            |   6 +
+ libc/system_properties/aopc_identity.cpp     | 527 +++++++++++++++++++++++++++
+ libc/system_properties/system_properties.cpp | 116 ++++++
+ 7 files changed, 777 insertions(+), 4 deletions(-)
+diff --git a/libc/bionic/open.cpp b/libc/bionic/open.cpp
+index bd8685a3ad..cc09bf9302 100644
+--- a/libc/bionic/open.cpp
++++ b/libc/bionic/open.cpp
+@@ -31,11 +31,29 @@
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
++#include "private/aopc_identity.h"
+ #include "private/bionic_fdtrack.h"
+ #include "private/bionic_fortify.h"
+ 
+ extern "C" int __openat(int, const char*, int, int);
+ 
++/*
++ * aopc: an armed process reads the PORT's CPU file.
++ *
++ * The guest's /proc/cpuinfo is the tablet's (the translator serves it from
++ * the port's own file), but the app's own code read the HOST's file: the
++ * host's sixteen cores and the host's model name, on a device that claims
++ * to be a tablet.  The anti-cheat reads that file too.
++ *
++ * So an armed process is sent to the port's file, and every other process
++ * on the port keeps the host's own.  The helper answers NULL for every path
++ * that is not the CPU file, so the common path costs one comparison.
++ */
++static inline const char* aopc_open_path(const char* pathname) {
++  const char* redirected = aopc_identity_cpuinfo_path(pathname);
++  return redirected != nullptr ? redirected : pathname;
++}
++
+ static inline int force_O_LARGEFILE(int flags) {
+ #if defined(__LP64__)
+   return flags; // No need, and aarch64's strace gets confused.
+@@ -63,13 +81,15 @@ int open(const char* pathname, int flags, ...) {
+     va_end(args);
+   }
+ 
+-  return FDTRACK_CREATE(__openat(AT_FDCWD, pathname, force_O_LARGEFILE(flags), mode));
++  return FDTRACK_CREATE(__openat(AT_FDCWD, aopc_open_path(pathname),
++                                        force_O_LARGEFILE(flags), mode));
+ }
+ __strong_alias(open64, open);
+ 
+ int __open_2(const char* pathname, int flags) {
+   if (needs_mode(flags)) __fortify_fatal("open: called with O_CREAT/O_TMPFILE but no mode");
+-  return FDTRACK_CREATE_NAME("open", __openat(AT_FDCWD, pathname, force_O_LARGEFILE(flags), 0));
++  return FDTRACK_CREATE_NAME("open", __openat(AT_FDCWD, aopc_open_path(pathname),
++                                              force_O_LARGEFILE(flags), 0));
+ }
+ 
+ int openat(int fd, const char *pathname, int flags, ...) {
+@@ -82,11 +102,13 @@ int openat(int fd, const char *pathname, int flags, ...) {
+     va_end(args);
+   }
+ 
+-  return FDTRACK_CREATE_NAME("openat", __openat(fd, pathname, force_O_LARGEFILE(flags), mode));
++  return FDTRACK_CREATE_NAME("openat", __openat(fd, aopc_open_path(pathname),
++                                                      force_O_LARGEFILE(flags), mode));
+ }
+ __strong_alias(openat64, openat);
+ 
+ int __openat_2(int fd, const char* pathname, int flags) {
+   if (needs_mode(flags)) __fortify_fatal("open: called with O_CREAT/O_TMPFILE but no mode");
+-  return FDTRACK_CREATE_NAME("openat", __openat(fd, pathname, force_O_LARGEFILE(flags), 0));
++  return FDTRACK_CREATE_NAME("openat", __openat(fd, aopc_open_path(pathname),
++                                                force_O_LARGEFILE(flags), 0));
+ }
+diff --git a/libc/bionic/sysinfo.cpp b/libc/bionic/sysinfo.cpp
+index 45057e1c8d..675c1b4cec 100644
+--- a/libc/bionic/sysinfo.cpp
++++ b/libc/bionic/sysinfo.cpp
+@@ -36,6 +36,7 @@
+ 
+ #include "platform/bionic/page.h"
+ #include "private/ScopedReaddir.h"
++#include "private/aopc_identity.h"
+ #include "private/get_cpu_count_from_string.h"
+ 
+ // The __get_cpu_count function needs a 4096 byte buffer to match a page size
+@@ -63,10 +64,24 @@ int __get_cpu_count(const char* sys_file) {
+ int get_nprocs_conf() {
+   // It's unclear to me whether this is intended to be "possible" or "present",
+   // but on mobile they're unlikely to differ.
++  //
++  // The port's identity: an ARMED process answers the count the port claims
++  // to have -- the guest's own CPU file says how many cores the machine the
++  // port claims to be has -- and every other process answers the HOST's
++  // count, because this port runs on a PC.
++  //
++  // This is the ONE place the count comes from, so the three routes that
++  // read it agree: the Java answer (Runtime.availableProcessors() ->
++  // sysconf(_SC_NPROCESSORS_CONF)), ART's own count (parsed_options.cc) and
++  // a native get_nprocs_conf() are the same number.
++  const int cores = aopc_identity_cores();
++  if (cores > 0) return cores;
+   return __get_cpu_count("/sys/devices/system/cpu/possible");
+ }
+ 
+ int get_nprocs() {
++  const int cores = aopc_identity_cores();
++  if (cores > 0) return cores;
+   return __get_cpu_count("/sys/devices/system/cpu/online");
+ }
+ 
+diff --git a/libc/libc.map.txt b/libc/libc.map.txt
+index 23eeedefd1..dcc8a5066b 100644
+--- a/libc/libc.map.txt
++++ b/libc/libc.map.txt
+@@ -229,6 +229,11 @@ LIBC {
+     alphasort;
+     alphasort64;
+     android_set_abort_message;
++    aopc_identity_absent;
++    aopc_identity_arm;
++    aopc_identity_armed;
++    aopc_identity_lookup;
++    aopc_identity_refresh;
+     arc4random;
+     arc4random_buf;
+     arc4random_uniform;
+diff --git a/libc/private/aopc_identity.h b/libc/private/aopc_identity.h
+new file mode 100644
+index 0000000000..28d545107a
+--- /dev/null
++++ b/libc/private/aopc_identity.h
+@@ -0,0 +1,82 @@
++/*
++ * The port's identity, for the processes the port armed.
++ *
++ * The list and the table are loaded by the zygote before it forks and the child
++ * inherits them, so a property read in the child costs no I/O. The zygote is the
++ * only caller of the first two.
++ */
++#ifndef AOPC_IDENTITY_H
++#define AOPC_IDENTITY_H
++
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <sys/cdefs.h>
++#include <sys/system_properties.h>
++
++__BEGIN_DECLS
++
++/*
++ * The descriptor the guest reads: bionic's own prop_info layout.
++ *
++ * prop_info is an atomic serial, then the value, then the name -- and the name
++ * is a FLEXIBLE array member, so it FOLLOWS the struct.  The port's descriptor
++ * has the same layout, so a read lands on it exactly as it lands on the shared
++ * area's, and the layout is checked at build time where it is used.
++ */
++struct IdentityDescriptor {
++    atomic_uint_least32_t serial;
++    char value[PROP_VALUE_MAX];
++    char name[PROP_NAME_MAX];
++};
++
++void aopc_identity_refresh();
++void aopc_identity_arm(const char* process_name);
++bool aopc_identity_armed();
++const char* aopc_identity_lookup(const char* name);
++bool aopc_identity_absent(const char* name);
++
++/*
++ * The number of cores the port's identity claims, or -1.
++ *
++ * -1 means: this process carries no identity, or the machine's own count is
++ * the answer.  A core count is a fact about the machine, so it is the same
++ * for every app that carries the identity -- what makes it the port's own is
++ * that only an ARMED process gets it.
++ */
++int aopc_identity_cores();
++
++/*
++ * The table's descriptor for a name, or NULL when the table does not carry it.
++ *
++ * *absent is set when the property must NOT exist: the table declares it
++ * absent, and the answer to "is this property there?" is then NO.
++ */
++const IdentityDescriptor* aopc_identity_descriptor(const char* name, bool* absent);
++
++/*
++ * Walk the table's own properties, the way the area's own walk does.
++ *
++ * The enumeration is the question "what is there?", and an armed process
++ * answers it with the TABLE's names: the names the port carries -- the ones
++ * that say "aopc", or "x86", or "intel" -- are not in the table, so they are
++ * not in the answer.  The names the table declares absent are not there at
++ * all, exactly as they are not there when one of them is asked for by name.
++ *
++ * The callback is bionic's own: it is handed the descriptor, and the
++ * descriptor's value IS the identity's value, so a callback that reads the
++ * value out of what it is given reads the identity's answer.
++ */
++int aopc_identity_foreach(void (*propfn)(const prop_info* pi, void* cookie), void* cookie);
++
++/*
++ * The file an armed process reads instead of the host's own /proc/cpuinfo.
++ *
++ * The answer is the port's own file -- the tablet's description, the same
++ * one the guest's route is served -- or NULL when the path is not the CPU
++ * file, or when this process carries no identity.
++ */
++const char* aopc_identity_cpuinfo_path(const char* path);
++
++__END_DECLS
++
++#endif /* AOPC_IDENTITY_H */
+diff --git a/libc/system_properties/Android.bp b/libc/system_properties/Android.bp
+index a989a781ef..4b7b40e951 100644
+--- a/libc/system_properties/Android.bp
++++ b/libc/system_properties/Android.bp
+@@ -10,6 +10,12 @@ cc_library_static {
+     ],
+     native_bridge_supported: true,
+     srcs: [
++        // The port's identity: the table an armed process answers from. It is
++        // HERE, next to the code that calls it, because every libc variant that
++        // has the hook has to have the reader: the shared libc, the static one
++        // and libc_nomalloc, the dynamic linker's libc (which has no malloc, so
++        // the reader allocates nothing).
++        "aopc_identity.cpp",
+         "context_node.cpp",
+         "contexts_split.cpp",
+         "contexts_serialized.cpp",
+diff --git a/libc/system_properties/aopc_identity.cpp b/libc/system_properties/aopc_identity.cpp
+new file mode 100644
+index 0000000000..4af0ab094b
+--- /dev/null
++++ b/libc/system_properties/aopc_identity.cpp
+@@ -0,0 +1,527 @@
++/*
++ * The port's identity: the properties an armed process answers from the table.
++ *
++ * The files (the directory is a compile-time constant so the host test can point
++ * it at a fixture -- the daemon's own test does the same with AOPC_CONTROL_ROOT):
++ *
++ *   <dir>/identity.env    name=value, and absent.name for the properties that must
++ *                         not exist
++ *   <dir>/identity.apps   the packages that carry the identity, one name per line
++ *
++ * The table is loaded by the zygote before the fork and the child inherits it, so
++ * the child's first property read costs no I/O at all.
++ */
++
++#include <android/log.h>
++#include <async_safe/log.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/system_properties.h>
++#include <unistd.h>
++
++#include "private/aopc_identity.h"
++
++#ifndef AOPC_IDENTITY_DIR
++#define AOPC_IDENTITY_DIR "/data/aopc/identity"
++#endif
++
++namespace {
++
++constexpr size_t kMaxEntries = 512;
++constexpr size_t kMaxName = 96;
++
++/* A value's slot is the property system's own limit (PROP_VALUE_MAX, 92).
++ *
++ * The hook copies the answer with strlcpy(value, answer, PROP_VALUE_MAX),
++ * so a longer value would be cut at EVERY read: the table would hold the
++ * whole value and the app would see a different one.  A value that does not
++ * fit is skipped at load time instead, where it is visible.
++ */
++constexpr size_t kMaxValue = PROP_VALUE_MAX;
++
++/* The guest's own CPU file.
++ *
++ * It is the port's guest CPU description -- the SM8550 the port claims to be
++ * -- and its processor blocks are the cores the port claims to have.  The
++ * count is read from THERE and not from the machine, because the machine's
++ * own count is the HOST's: this port runs on a PC with sixteen cores, and a
++ * Tab S9 Ultra has eight.
++ */
++constexpr char kGuestCpuPath[] = "/system/etc/houdini/cpuinfo.arm64.txt";
++
++/* The guest CPU file's buffer.  The file is a few kilobytes.  It is STATIC,
++ * for the same reason the table's buffer is: this file is linked into
++ * libc_nomalloc, which has no malloc, and libc's stack frame limit is 2 KB.
++ */
++constexpr size_t kGuestCpuBytes = 16 * 1024;
++char gGuestCpuBuffer[kGuestCpuBytes];
++
++/* The number of cores the identity claims, or -1 when it is not known yet.
++ *
++ * It is read once, in the PARENT, before the fork, and the child inherits
++ * it: a core count is a fact about the machine, and the machine does not
++ * change while it runs.
++ */
++int gCores = -1;
++
++/* The two files' sizes.
++ *
++ * The buffers are STATIC, and that is not a style choice:
++ *
++ *   - libc's stack frame limit is 2 KB (-Wframe-larger-than=2048), so a
++ *     file-sized buffer cannot be a local;
++ *   - this file is linked into libc_nomalloc, the dynamic linker's libc,
++ *     which has **no malloc**, so the buffers cannot be on the heap either.
++ *
++ * The cost is a .bss, and a .bss costs nothing until it is touched: the
++ * linker never calls the reader, so it never faults a page.
++ */
++constexpr size_t kListBytes = 16 * 1024;
++constexpr size_t kTableBytes = 256 * 1024;
++
++/* The list's buffer. */
++char gListBuffer[kListBytes];
++
++/* The CPU file: the host's own, and the port's own copy of the tablet's.
++ *
++ * The port's file is the one the translator serves to the guest (the seed
++ * script writes it at every boot and bind-mounts it over the image's copy),
++ * so the two routes answer with the SAME bytes. */
++#define AOPC_CPUINFO_FILE_HOST "/proc/cpuinfo"
++#define AOPC_CPUINFO_FILE_PORT "/system/etc/houdini/cpuinfo.arm64.txt"
++
++/* The table's buffer. The table itself lives in the entries below, and the
++ * child inherits those. */
++char gTableBuffer[kTableBytes];
++
++struct Entry {
++    char name[kMaxName];
++    char value[kMaxValue];
++    bool absent;
++};
++
++/* The table: the VALUES. They are the same for every listed package, so the table
++ * is loaded once and every child inherits it. */
++Entry gEntries[kMaxEntries];
++size_t gEntryCount;
++
++/* The descriptors: one per entry, in the table's order.
++ *
++ * They are built when the table is loaded -- in the PARENT, before the fork --
++ * so a read never writes anything and two threads cannot tear one.
++ */
++IdentityDescriptor gDescriptors[kMaxEntries];
++
++/* Whether THIS process is armed. Only the child sets it, so the zygote itself
++ * always answers with the port's own properties. */
++bool gArmed;
++
++/* Read a file into a buffer. Returns the length, or -1. */
++ssize_t read_file(const char* path, char* buffer, size_t size) {
++    int fd = open(path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0) return -1;
++    ssize_t total = 0;
++    while (static_cast<size_t>(total) + 1 < size) {
++        ssize_t n = read(fd, buffer + total, size - total - 1);
++        if (n <= 0) break;
++        total += n;
++    }
++    close(fd);
++    buffer[total] = '\0';
++    return total;
++}
++
++/* The number of processor blocks in the guest's CPU file.
++ *
++ * A block starts with "processor" at the start of a line, the way
++ * /proc/cpuinfo writes it.  A line that starts with something else is not a
++ * block, and a file with no block in it at all is not a CPU file.
++ */
++int count_processors(const char* text, size_t length) {
++    int count = 0;
++    bool at_line_start = true;
++    for (size_t i = 0; i < length; i++) {
++        if (at_line_start) {
++            at_line_start = false;
++            if (i + 9 < length && strncmp(text + i, "processor", 9) == 0 &&
++                (text[i + 9] == ' ' || text[i + 9] == '\t' || text[i + 9] == ':')) {
++                count++;
++                continue;
++            }
++        }
++        at_line_start = text[i] == '\n';
++    }
++    return count;
++}
++
++/* The cores the guest's CPU file claims, or -1.
++ *
++ * A file that cannot be read, or one with no processor block in it, is not a
++ * CPU file: the caller then keeps the machine's own count.
++ */
++int read_guest_cores() {
++    const ssize_t length = read_file(kGuestCpuPath, gGuestCpuBuffer, kGuestCpuBytes);
++    if (length < 0) return -1;
++    const int count = count_processors(gGuestCpuBuffer, static_cast<size_t>(length));
++    return count > 0 ? count : -1;
++}
++
++/* The package part of a process name: a secondary process is named "package:remote",
++ * and the app list holds packages. */
++void package_of(const char* process_name, char* out, size_t size) {
++    size_t i = 0;
++    while (process_name[i] != '\0' && process_name[i] != ':' && i + 1 < size) {
++        out[i] = process_name[i];
++        i++;
++    }
++    out[i] = '\0';
++}
++
++/* Is this package in the app list?
++ *
++ * The list is read by the parent before the fork and the child inherits it, so
++ * this only COMPARES: the child does no I/O at all. The scan does not modify
++ * the buffer either, because the buffer is inherited and a child may look at
++ * it more than once.
++ */
++bool package_is_listed(const char* process_name) {
++    char package[256];
++    package_of(process_name, package, sizeof(package));
++    if (package[0] == '\0') return false;
++    const size_t package_len = strlen(package);
++
++    /*
++     * The lines are read the way the daemon reads them (split_lines() in
++     * aopc_control.c): the spaces and the tabs around an item are dropped,
++     * a trailing CR is dropped, and a comment and an empty line are not
++     * items.  Two readers of one file under two rules is a file that arms
++     * the kernel's hiding and not the identity -- and the app then reads
++     * the port's own property values with the port's own files hidden,
++     * which is the worst of both.
++     */
++    const char* line = gListBuffer;
++    while (*line != '\0') {
++        const size_t len = strcspn(line, "\n");
++        const char* item = line;
++        size_t item_len = len;
++        while (item_len > 0 && (item[0] == ' ' || item[0] == '\t')) {
++            item++;
++            item_len--;
++        }
++        while (item_len > 0 && (item[item_len - 1] == ' ' || item[item_len - 1] == '\t' ||
++                                item[item_len - 1] == '\r')) {
++            item_len--;
++        }
++        if (item_len > 0 && item[0] != '#' && item_len == package_len &&
++            strncmp(item, package, item_len) == 0) {
++            return true;
++        }
++        line += len;
++        if (*line == '\n') line++;
++    }
++    return false;
++}
++
++/* Copy a string into a fixed slot.
++ *
++ * A string that does not fit is SKIPPED, not truncated: a truncated name would
++ * answer the wrong property, and a truncated value would answer a wrong one.
++ * Android's own limits are 31 characters for a name and 92 for a value, so the
++ * slots below are generous.
++ */
++bool copy_slot(char* slot, size_t size, const char* text) {
++    size_t len = strlen(text);
++    if (len >= size) return false;
++    memcpy(slot, text, len + 1);
++    return true;
++}
++
++/*
++ * A warning, ONCE per process.
++ *
++ * The zygote reads the two files before EVERY fork, so a warning on every
++ * read would be a warning on every fork, and the log would drown in it.
++ * Once is enough: the state does not change under the zygote's feet.
++ */
++void warn_once(int which, const char* detail) {
++    static bool warned[6] = {false, false, false, false, false, false};
++    if (which < 0 || which >= 6 || warned[which]) return;
++    warned[which] = true;
++    async_safe_format_log(ANDROID_LOG_ERROR, "aopc_identity", "%s", detail);
++}
++
++/* Load the table. A null value in the module's table is an absent one.
++ *
++ * The buffer is the static one (see kListBytes): the table is 256 KB and
++ * libc's stack frame limit is 2 KB, and this file is linked into a libc
++ * without malloc.
++ */
++/*
++ * Build the descriptors: the guest reads the table's answer out of one.
++ *
++ * The serial carries the value's length in its TOP byte -- that is bionic's own
++ * encoding (SERIAL_VALUE_LEN is the serial shifted right by 24) -- and its low
++ * bit clear, because a dirty property is re-read from the area's backup and
++ * the table's value is not there.
++ *
++ * A name that does not fit a property name cannot be a descriptor: the guest
++ * would look up a TRUNCATED name, which is a different property.  Such an entry
++ * keeps an empty name, and the descriptor path leaves it alone.
++ */
++void build_descriptors() {
++    for (size_t i = 0; i < gEntryCount; i++) {
++        const Entry* entry = &gEntries[i];
++        IdentityDescriptor* d = &gDescriptors[i];
++        const size_t value_len = strlen(entry->value);
++        const size_t name_len = strlen(entry->name);
++        d->name[0] = '\0';
++        if (name_len >= sizeof(d->name)) {
++            warn_once(5, "an identity name does not fit a property name: the descriptor path leaves it alone");
++            continue;
++        }
++        d->serial = static_cast<atomic_uint_least32_t>(value_len << 24);
++        memcpy(d->value, entry->value, value_len + 1);
++        memset(d->value + value_len + 1, 0, sizeof(d->value) - value_len - 1);
++        memcpy(d->name, entry->name, name_len + 1);
++        memset(d->name + name_len + 1, 0, sizeof(d->name) - name_len - 1);
++    }
++}
++
++void load_table() {
++    char path[512];
++    snprintf(path, sizeof(path), "%s/identity.env", AOPC_IDENTITY_DIR);
++    char* buffer = gTableBuffer;
++    if (read_file(path, buffer, kTableBytes) < 0) {
++        /* A table that cannot be read is an EMPTY table: the parent must not
++         * hand the child the table of an earlier fork.  It is also said out
++         * loud, because an empty table and a table that is not armed look the
++         * same from the outside: every property reads the port's own value. */
++        gEntryCount = 0;
++        warn_once(0, "the identity table cannot be read: every property reads the port's own value");
++        return;
++    }
++
++    gEntryCount = 0;
++    char* line = buffer;
++    while (line != nullptr && *line != '\0' && gEntryCount < kMaxEntries) {
++        char* end = strchr(line, '\n');
++        if (end != nullptr) *end = '\0';
++        if (line[0] != '#' && line[0] != '\0') {
++            Entry* entry = &gEntries[gEntryCount];
++            bool fits = false;
++            if (strncmp(line, "absent.", 7) == 0) {
++                /*
++                 * The name ends at the '=' if there is one: "absent.name"
++                 * and "absent.name=value" name the SAME property, and the
++                 * second one used to be read as a property called
++                 * "name=value" -- which is not absent, so the app read the
++                 * port's own value and nothing said so.
++                 */
++                const char* name = line + 7;
++                size_t name_len = strlen(name);
++                const char* equals = strchr(name, '=');
++                if (equals != nullptr) name_len = (size_t)(equals - name);
++                if (name_len < sizeof(entry->name)) {
++                    memcpy(entry->name, name, name_len);
++                    entry->name[name_len] = '\0';
++                    entry->value[0] = '\0';
++                    entry->absent = true;
++                    fits = true;
++                }
++            } else {
++                char* equals = strchr(line, '=');
++                if (equals != nullptr) {
++                    *equals = '\0';
++                    if (copy_slot(entry->name, sizeof(entry->name), line) &&
++                        copy_slot(entry->value, sizeof(entry->value), equals + 1)) {
++                        entry->absent = false;
++                        fits = true;
++                    }
++                }
++            }
++            if (fits) {
++                gEntryCount++;
++            } else {
++                /* A line that does not fit is skipped, and it is said out
++                 * loud: the rest of the table IS applied, so the table looks
++                 * complete while one property still reads the port's own
++                 * value. */
++                warn_once(1, "an identity entry does not fit and was skipped: the table is applied in part");
++            }
++        }
++        line = (end != nullptr) ? end + 1 : nullptr;
++    }
++    if (line != nullptr && *line != '\0') {
++        /* The table has more entries than the table can hold. */
++        warn_once(2, "the identity table has more entries than fit: the rest was not applied");
++    }
++    build_descriptors();
++}
++
++}  // namespace
++
++/*
++ * Load the list and the table.
++ *
++ * The zygote calls this in the PARENT, before the fork, so the child inherits
++ * both and does no I/O at all in its start-up: a read there can deadlock the
++ * child on the allocator or the loader lock, and the device then sits in a
++ * boot loop.
++ */
++void aopc_identity_refresh() {
++    char path[512];
++    snprintf(path, sizeof(path), "%s/identity.apps", AOPC_IDENTITY_DIR);
++    const ssize_t list_len = read_file(path, gListBuffer, kListBytes);
++    if (list_len < 0) {
++        /* A list that cannot be read is an EMPTY list: a stale list would arm
++         * a package that is no longer listed.  It is also said out loud: an
++         * empty list arms nobody, and nothing else says so. */
++        gListBuffer[0] = '\0';
++        warn_once(3, "the app list cannot be read: no app carries the identity");
++    } else if (static_cast<size_t>(list_len) == kListBytes - 1) {
++        /* The list does not fit: it was CUT here, so the packages after the
++         * cut carry no identity.  The daemon refuses such a list at its
++         * door, so this is the second line of defence -- and the only one
++         * that says what happened. */
++        warn_once(4, "the app list does not fit and was cut: the packages after the cut carry no identity");
++    }
++    load_table();
++
++    /* The cores the port claims to have.
++     *
++     * Read ONCE: the guest's CPU file does not change while the machine
++     * runs, and the zygote reads this table before EVERY fork.  A read that
++     * failed is not remembered, so a file that was not there yet is picked up
++     * on the next fork.
++     */
++    if (gCores < 0) {
++        const int cores = read_guest_cores();
++        if (cores > 0) gCores = cores;
++    }
++}
++
++/*
++ * Arm THIS process, if the package is listed.
++ *
++ * The child calls this, with the app's own process name: the name is the
++ * authoritative one, and the list and the table are the ones the parent loaded
++ * before the fork.
++ */
++void aopc_identity_arm(const char* process_name) {
++    /* A process without a name carries no identity: the system server's fork
++     * has no nice name at all. */
++    gArmed = process_name != nullptr && package_is_listed(process_name);
++}
++
++bool aopc_identity_armed() {
++    return gArmed;
++}
++
++/*
++ * The number of cores the port's identity claims, or -1.
++ *
++ * -1 means: this process carries no identity, or the count is not known, so
++ * the machine's own count is the answer.  The count is a fact about the
++ * machine, so every armed app gets the same one; what makes it the port's
++ * own is that only an ARMED process gets it, and every other process on the
++ * port keeps the host's count.
++ *
++ * The line is said ONCE per process, and it is the evidence that this path
++ * is reached at all: the port's own rule is that a method which exists is
++ * not a method which runs.
++ */
++int aopc_identity_cores() {
++    if (!gArmed || gCores < 1) return -1;
++    static bool said = false;
++    if (!said) {
++        said = true;
++        async_safe_format_log(ANDROID_LOG_INFO, "aopc_identity",
++                               "an armed process answers %d cores", gCores);
++    }
++    return gCores;
++}
++
++const char* aopc_identity_lookup(const char* name) {
++    if (!gArmed || name == nullptr) return nullptr;
++    for (size_t i = 0; i < gEntryCount; i++) {
++        if (strcmp(gEntries[i].name, name) == 0) {
++            return gEntries[i].absent ? nullptr : gEntries[i].value;
++        }
++    }
++    return nullptr;
++}
++
++bool aopc_identity_absent(const char* name) {
++    if (!gArmed || name == nullptr) return false;
++    for (size_t i = 0; i < gEntryCount; i++) {
++        if (gEntries[i].absent && strcmp(gEntries[i].name, name) == 0) return true;
++    }
++    return false;
++}
++
++/*
++ * The table's descriptor for a name.
++ *
++ * This is the DESCRIPTOR path: the guest asks for the property by name and
++ * reads the value out of what it gets back.  The answer is a prop_info of this
++ * process's own making -- the shared area is the image's and must not be
++ * written -- so the guest reads the table's value, and a property the table
++ * declares absent is NOT FOUND at all.
++ */
++const IdentityDescriptor* aopc_identity_descriptor(const char* name, bool* absent) {
++    if (absent != nullptr) *absent = false;
++    if (!gArmed || name == nullptr) return nullptr;
++    for (size_t i = 0; i < gEntryCount; i++) {
++        if (strcmp(gEntries[i].name, name) != 0) continue;
++        if (gEntries[i].absent) {
++            if (absent != nullptr) *absent = true;
++            return nullptr;
++        }
++        /* An entry whose name did not fit has no descriptor. */
++        if (gDescriptors[i].name[0] == '\0') return nullptr;
++        return &gDescriptors[i];
++    }
++    return nullptr;
++}
++
++/*
++ * The enumeration: the table's own names, one by one.
++ *
++ * The area's walk would answer with the PORT's own names -- every property
++ * the port carries, including the ones that name the port -- and an app that
++ * asks "what is there?" would read them.  The table is the answer here: it
++ * carries the identity's names, and the names it declares absent are not
++ * there at all.
++ */
++int aopc_identity_foreach(void (*propfn)(const prop_info*, void*), void* cookie) {
++    if (!gArmed || propfn == nullptr) return -1;
++    for (size_t i = 0; i < gEntryCount; i++) {
++        /* An absent property is not there, so it is not enumerated either. */
++        if (gEntries[i].absent) continue;
++        /* An entry whose name did not fit has no descriptor. */
++        if (gDescriptors[i].name[0] == '\0') continue;
++        propfn(reinterpret_cast<const prop_info*>(&gDescriptors[i]), cookie);
++    }
++    return 0;
++}
++
++/*
++ * The CPU file an armed process reads.
++ *
++ * The GUEST's /proc/cpuinfo is the tablet's: the translator serves it from
++ * the port's own file (the SM8550 description, eight processors).  The app's
++ * OWN code reads the HOST's file, and that file is a PC's: the host's
++ * sixteen cores and the host's model name ("13th Gen Intel(R) Core(TM)
++ * i5-1340P").  The anti-cheat reads that file too -- the port's own trace
++ * has three opens of /proc/cpuinfo by the game's own threads.
++ *
++ * So an armed process is sent to the port's file: the SAME file the guest's
++ * route serves, so the two routes agree, and the content is the tablet's.
++ * Every other process on the port keeps the host's own file.
++ */
++const char* aopc_identity_cpuinfo_path(const char* path) {
++    if (!gArmed || path == nullptr) return nullptr;
++    if (strcmp(path, AOPC_CPUINFO_FILE_HOST) != 0) return nullptr;
++    return AOPC_CPUINFO_FILE_PORT;
++}
+diff --git a/libc/system_properties/system_properties.cpp b/libc/system_properties/system_properties.cpp
+index 7f92c64459..d9b17bb7ab 100644
+--- a/libc/system_properties/system_properties.cpp
++++ b/libc/system_properties/system_properties.cpp
+@@ -29,6 +29,7 @@
+ #include "system_properties/system_properties.h"
+ 
+ #include <errno.h>
++#include <stddef.h>
+ #include <private/android_filesystem_config.h>
+ #include <stdatomic.h>
+ #include <stdlib.h>
+@@ -43,6 +44,7 @@
+ #include <async_safe/log.h>
+ 
+ #include "private/ErrnoRestorer.h"
++#include "private/aopc_identity.h"
+ #include "private/bionic_futex.h"
+ 
+ #include "system_properties/context_node.h"
+@@ -169,7 +171,47 @@ static bool is_appcompat_override(const char* name) {
+   return strncmp(name, APPCOMPAT_PREFIX, strlen(APPCOMPAT_PREFIX)) == 0;
+ }
+ 
++/*
++ * The port's identity, and the descriptor it hands out.
++ *
++ * The descriptor must have bionic's own layout -- the serial, then the value,
++ * then the name -- or a read would answer the wrong property.  prop_info's name
++ * is a flexible array member, so it FOLLOWS the struct: the offsets below are
++ * what keep the two in step.
++ */
++static_assert(sizeof(prop_info) == sizeof(IdentityDescriptor) - PROP_NAME_MAX,
++              "the identity descriptor is not prop_info's layout");
++static_assert(offsetof(prop_info, value) == offsetof(IdentityDescriptor, value),
++              "the identity descriptor's value is not prop_info's");
++static_assert(offsetof(prop_info, name) == offsetof(IdentityDescriptor, name),
++              "the identity descriptor's name is not prop_info's");
++
+ const prop_info* SystemProperties::Find(const char* name) {
++  /*
++   * The port's identity: an armed process answers from the table, on EVERY
++   * path -- not only on Get.
++   *
++   * The table is the port's own policy, loaded by the zygote before it forks
++   * and inherited by the child, so the answer is there from the process's
++   * first instruction and the read costs no I/O.
++   *
++   * This is the path a native check uses: the guest asks for the property BY
++   * NAME and reads the value out of the descriptor it gets back.  So the
++   * descriptor is the table's own -- a prop_info of this process's making,
++   * because the shared area is the image's and must not be written -- and a
++   * property the table declares absent is NOT FOUND at all.
++   */
++  if (aopc_identity_armed()) {
++    bool absent = false;
++    const IdentityDescriptor* answer = aopc_identity_descriptor(name, &absent);
++    if (answer != nullptr) {
++      return reinterpret_cast<const prop_info*>(answer);
++    }
++    if (absent) {
++      return nullptr;
++    }
++  }
++
+   if (!initialized_) {
+     return nullptr;
+   }
+@@ -235,6 +277,28 @@ uint32_t SystemProperties::ReadMutablePropertyValue(const prop_info* pi, char* v
+ }
+ 
+ int SystemProperties::Read(const prop_info* pi, char* name, char* value) {
++  /*
++   * The port's identity: a descriptor that came from somewhere else -- the
++   * area's own walk, a foreach -- still answers with the table's value.
++   */
++  if (aopc_identity_armed() && pi != nullptr) {
++    const char* answer = aopc_identity_lookup(pi->name);
++    if (answer != nullptr) {
++      strlcpy(value, answer, PROP_VALUE_MAX);
++      if (name != nullptr) {
++        strlcpy(name, pi->name, PROP_NAME_MAX);
++      }
++      return strlen(value);
++    }
++    if (aopc_identity_absent(pi->name)) {
++      value[0] = '\0';
++      if (name != nullptr) {
++        strlcpy(name, pi->name, PROP_NAME_MAX);
++      }
++      return 0;
++    }
++  }
++
+   const prop_info* pi_to_read = GetOverridePropInfo(pi);
+ 
+   uint32_t serial = ReadMutablePropertyValue(pi_to_read, value);
+@@ -273,6 +337,22 @@ void SystemProperties::ReadCallback(const prop_info* pi,
+                                     void (*callback)(void* cookie, const char* name,
+                                                      const char* value, uint32_t serial),
+                                     void* cookie) {
++  /*
++   * The port's identity: a descriptor that came from somewhere else -- the
++   * area's own walk, a foreach -- still answers with the table's value.
++   */
++  if (aopc_identity_armed() && pi != nullptr) {
++    const char* answer = aopc_identity_lookup(pi->name);
++    if (answer != nullptr) {
++      callback(cookie, pi->name, answer, pi->serial);
++      return;
++    }
++    if (aopc_identity_absent(pi->name)) {
++      callback(cookie, pi->name, "", pi->serial);
++      return;
++    }
++  }
++
+   const prop_info* pi_to_read = GetOverridePropInfo(pi);
+ 
+   const char* name_to_report = pi->name;
+@@ -322,6 +402,31 @@ const prop_info* SystemProperties::GetOverridePropInfo(const prop_info* pi) {
+ }
+ 
+ int SystemProperties::Get(const char* name, char* value) {
++  /*
++   * The port's identity: an armed process answers from the table.
++   *
++   * The table is the port's own policy, loaded by the zygote before it forks
++   * and inherited by the child, so the answer is there from the process's
++   * first instruction and the read costs no I/O.
++   *
++   * This is the NAME path: the ordinary read, and the one the app's own
++   * Java code and every framework call make.  The DESCRIPTOR path -- Find,
++   * Read and ReadCallback -- is hooked as well, because a native check reads
++   * the property the other way round: it asks for the NAME and reads the
++   * value out of the descriptor it gets back.
++   */
++  if (aopc_identity_armed()) {
++    if (aopc_identity_absent(name)) {
++      value[0] = 0;
++      return 0;
++    }
++    const char* answer = aopc_identity_lookup(name);
++    if (answer != nullptr) {
++      strlcpy(value, answer, PROP_VALUE_MAX);
++      return strlen(value);
++    }
++  }
++
+   const prop_info* pi = Find(name);
+ 
+   if (pi != nullptr) {
+@@ -538,6 +643,17 @@ const prop_info* SystemProperties::FindNth(unsigned n) {
+ }
+ 
+ int SystemProperties::Foreach(void (*propfn)(const prop_info* pi, void* cookie), void* cookie) {
++  /*
++   * aopc: the identity's enumeration.  An armed process answers "what is
++   * there?" with the TABLE's names -- the names the port carries (the ones
++   * that say "aopc", or "x86", or "intel") are not in the table, so they are
++   * not in the answer.  Without this the area's own walk hands the app every
++   * property the port has, and the port's own names with them.
++   */
++  if (aopc_identity_armed()) {
++    return aopc_identity_foreach(propfn, cookie);
++  }
++
+   if (!initialized_) {
+     return -1;
+   }

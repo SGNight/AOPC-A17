@@ -1,0 +1,106 @@
+From 7e2841c60904a6ab10b28f41e8b143f3338b53bf Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:19:06 +0530
+Subject: [PATCH] net/unix: an armed app does not see the adbd's socket
+
+The port's adbd is the port's own door, and the port keeps it: the owner
+drives the port over it.  But a phone with no debugging on carries no
+adbd at all, and the socket table is world readable -- an app that reads
+it learns that the port has adb debugging on.
+
+Measured on the port on 2026-12-24, as the game's own uid (10131):
+/proc/net/unix carries two lines that name "/dev/socket/adbd" -- the
+listener, and the framework's own connection to it.
+
+So the entry is not in the table the armed process reads.  The system's
+own table still carries it: the framework's own services and the port's
+own tools read it too, and they are not the port's secret.
+
+The answer is the port's own -- the same one the path policy gives --
+and it is read from the task's own cache, because a seq_file's show is
+called with the file's lock held and cannot fault.
+
+The path policy cannot do this one, and the reason is worth writing
+down: /proc/net is a magic symlink, and the kernel resolves it into the
+reader's own /proc/<pid>/net, so the path the policy compares is the
+reader's own pid and no rule in a table can name it.  The rules for
+/proc/net/unix, /proc/net/tcp and /proc/net/tcp6 were published on the
+port on 2026-12-24 and hid nothing: the game's own read still answered.
+---
+ net/unix/af_unix.c | 46 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/net/unix/af_unix.c b/net/unix/af_unix.c
+index 6be50ef557d6..ce815bb93bb3 100644
+--- a/net/unix/af_unix.c
++++ b/net/unix/af_unix.c
+@@ -111,6 +111,7 @@
+ #include <uapi/linux/termios.h>
+ 
+ #include "af_unix.h"
++#include "../../fs/aopc_path_policy.h"
+ 
+ static atomic_long_t unix_nr_socks;
+ static struct hlist_head bsd_socket_buckets[UNIX_HASH_SIZE / 2];
+@@ -3556,6 +3557,28 @@ static void unix_seq_stop(struct seq_file *seq, void *v)
+ 		spin_unlock(&seq_file_net(seq)->unx.table.locks[sk->sk_hash]);
+ }
+ 
++/*
++ * The adbd's own socket.
++ *
++ * init makes it, for the port's adbd: the socket is named /dev/socket/adbd
++ * and the daemon serves the port's TCP transport on top of it.
++ */
++#define AOPC_ADBD_SOCKET_PATH "/dev/socket/adbd"
++
++static bool aopc_unix_is_adbd_socket(struct unix_sock *u)
++{
++	/*
++	 * The name is an array inside the holder, not a pointer: the holder
++	 * carries one sockaddr_un per name it knows, and the first one is
++	 * the socket's own.
++	 */
++	if (!u->addr)
++		return false;
++
++	return strncmp(u->addr->name->sun_path, AOPC_ADBD_SOCKET_PATH,
++		       sizeof(AOPC_ADBD_SOCKET_PATH)) == 0;
++}
++
+ static int unix_seq_show(struct seq_file *seq, void *v)
+ {
+ 
+@@ -3567,6 +3590,29 @@ static int unix_seq_show(struct seq_file *seq, void *v)
+ 		struct unix_sock *u = unix_sk(s);
+ 		unix_state_lock(s);
+ 
++		/*
++		 * aopc: the armed processes do not see the adbd's socket.
++		 *
++		 * The port's adbd is the port's own door and the port keeps
++		 * it -- the owner drives the port over it.  But a phone with
++		 * no debugging on carries no adbd at all, and the socket
++		 * table is world readable: an app that reads it learns
++		 * that the port has adb debugging on.
++		 *
++		 * So the entry is not in the table the armed process reads.
++		 * The system's own table still carries it: the framework's
++		 * own services and the port's own tools read it too, and
++		 * they are not the port's secret.
++		 *
++		 * The answer is the port's own -- the same one the path
++		 * policy gives -- and it is read from the task's cache,
++		 * because a seq_file's show cannot fault.
++		 */
++		if (aopc_path_policy_armed_cached() && aopc_unix_is_adbd_socket(u)) {
++			unix_state_unlock(s);
++			return SEQ_SKIP;
++		}
++
+ 		seq_printf(seq, "%pK: %08X %08X %08X %04X %02X %5llu",
+ 			s,
+ 			refcount_read(&s->sk_refcnt),
+-- 
+2.56.1
+

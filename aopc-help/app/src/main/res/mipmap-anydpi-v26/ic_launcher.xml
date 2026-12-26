@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The launcher's icon: the AOPC purple with the guide's own mark on it.
+
+  The mark is the Material menu_book glyph, drawn white on the purple, so the icon
+  reads at every size the launcher masks it to.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_menu_book" />
+    <monochrome android:drawable="@drawable/ic_launcher_menu_book" />
+</adaptive-icon>

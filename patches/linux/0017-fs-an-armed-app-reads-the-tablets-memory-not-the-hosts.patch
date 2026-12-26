@@ -1,0 +1,622 @@
+From ed3aaa22d0af6d8349ce37204137efd8a0126c63 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 08:50:46 +0530
+Subject: [PATCH] fs: an armed app reads the tablet's memory, not the host's
+
+The device block the game writes down names the memory it found:
+systemMemorySize:15679 on this port, and 12288 on the Tab S9 Ultra the
+port claims to be.  15679 is the HOST's memory in megabytes -- the
+16056160 kB that /proc/meminfo reports on this machine -- and the game
+reads it with a plain fopen of /proc/meminfo (measured 2026-12-12 with
+the tracer: two opens, both of them at the host libc's openat, and
+nothing else).
+
+So the port answers that read the way it answers the CPU file: with the
+tablet's own.  The body is the port's own file, /data/aopc/meminfo.arm64.txt
+-- a capture of a tablet's /proc/meminfo -- and only the processes the
+path policy arms read it.  The whole system reads /proc/meminfo (the
+framework's own memory info, lmkd's decisions, the port's own
+instruments), and a global rewrite would lie to all of them, so the
+answer is per process, exactly as the cpuinfo redirect is.
+
+The file is read when /proc/meminfo is OPENED, in the reader's own
+context, as the port's own read (override_creds): the file is 0600 and
+the app cannot read it.  The read happens in the open and not in the
+show, because it may sleep and a seq_file's show is called with the
+file's own lock held.
+
+The path policy never hides that file.  The read happens in the app's
+context, so a rule for /data/aopc would hide the port's own answer from
+the very app it is for.
+
+The CR of the capture's CRLF line endings goes: the kernel's own meminfo
+has none, and a reader that splits the lines on LF would carry the CR
+into the value.
+
+THE RELEASE
+
+single_open() allocates the seq_operations, and single_release() is what
+frees them. seq_release_private() frees only the private data, so every
+open of /proc/meminfo leaked that struct -- and lmkd,
+ActivityManagerService and every Debug.getMemoryInfo() open the file. So
+the release frees the body and then calls single_release().
+
+THE PORT NEVER CLAIMS MORE MEMORY THAN THE MACHINE HAS
+
+The body the port serves says 12288 MB -- the tablet's memory.  On a
+host with 8 GB or 4 GB that claim cannot be delivered: an app that
+believes it has twelve gigabytes allocates against twelve gigabytes,
+and the kernel's OOM killer takes the app, or the machine, instead.
+
+So the body is served only when the host really has that much: the
+claim is the body's own MemTotal line, the host's is the kernel's
+si_meminfo(), and the two are compared in kB.  On a smaller host
+there is no body, and the armed app reads the HOST's own numbers, in
+the phone's shape: the x86-only lines -- the balloon, the GPU
+counters and the CPU's DirectMap tree -- are dropped for an armed
+reader, because no phone has them.
+
+Scaling the body down was the other answer and it is wrong: it lies
+about the free memory, and a game that allocates against a claim the
+machine cannot deliver over-allocates.
+
+The "is this reader armed" answer is now also available without
+reading the process's name again (aopc_path_policy_armed_cached):
+the name is read from user space and the read can fault, and a
+seq_file's show is called with the file's own lock held.
+
+THE FREE MEMORY IS THE NUMBER THAT MATTERS
+
+The claim is the body's own MemTotal line and the host's is the kernel's,
+and the two are compared in kB -- but the total is not the number that
+matters. The body says "MemFree: 12454912 kB", eleven gigabytes free, a
+frozen capture, and the app allocates against THAT number: a host with
+twelve gigabytes in total and eight in use passes the total, is told that
+eleven gigabytes are free, and is overrun by an app that believes it has
+them.
+
+So the body's free memory is compared with the host's available memory as
+well, and a body with no MemTotal claims nothing and is not served: without
+that the guard let such a body through, and the app read a meminfo with no
+MemTotal in it -- the very line the game parses.
+
+THE AVAILABLE MEMORY IS COUNTED IN PAGES, NOT IN BYTES
+
+The guard that decides whether the tablet's meminfo body may be served
+compared the body's own free memory with the host's available memory,
+and it computed the host's number wrong: si_mem_available() answers in
+PAGES, and the code took its answer for bytes and shifted it right by
+ten, so the host's available memory came out a thousand times smaller
+than it is.
+
+Measured on the port (2026-12-14, Call of Duty Mobile):
+
+    MemAvailable: 13830024 kB          (the host's own /proc/meminfo)
+    si_mem_available() -> 3457506 pages
+    the guard computed 3457506 >> 10 = 3376 kB
+
+and the body claims "MemFree: 12454912 kB", so the guard refused it:
+12454912 > 3376.  Every armed app therefore read the HOST's memory --
+15661 MB, the host's sixteen gigabytes -- in the phone's shape, and
+never the tablet's 12288 MB.  The game's own device block wrote it
+down:
+
+    Pandora Init DeviceModel=samsung SM-X910&...&SystemMemorySize=15661&...
+
+which is the host's number.  The port's record of 2026-12-12 -- the
+same block carrying SystemMemorySize=12288 -- was measured before the
+guard landed, so the body has been dead on every boot since.
+
+The shift is the one the total already uses: pages to kB is a left shift
+by PAGE_SHIFT - 10, and the total has always had it right.
+
+The guard itself stays: a host with less memory than the tablet claims
+must not be told it has twelve gigabytes.  It is the comparison that was
+broken, and with it the whole body -- the port's own answer to the one
+number the game reads that is not a property.
+---
+ fs/Makefile           |   1 +
+ fs/aopc_meminfo.c     | 209 ++++++++++++++++++++++++++++++++++++++++++
+ fs/aopc_meminfo.h     |  21 +++++
+ fs/aopc_path_policy.c |  49 ++++++++++
+ fs/aopc_path_policy.h |  16 ++++
+ fs/proc/meminfo.c     |  97 ++++++++++++++++++--
+ 6 files changed, 385 insertions(+), 8 deletions(-)
+ create mode 100644 fs/aopc_meminfo.c
+ create mode 100644 fs/aopc_meminfo.h
+
+diff --git a/fs/Makefile b/fs/Makefile
+index a35457c2c715..94c96666e979 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -18,6 +18,7 @@ obj-y :=	open.o read_write.o file_table.o super.o \
+ 		kernel_read_file.o mnt_idmapping.o remap_range.o pidfs.o \
+ 		file_attr.o fserror.o nullfs.o failfs.o
+ 
++obj-y			+= aopc_meminfo.o
+ obj-y			+= aopc_path_policy.o
+ 
+ obj-$(CONFIG_BUFFER_HEAD)	+= buffer.o mpage.o
+diff --git a/fs/aopc_meminfo.c b/fs/aopc_meminfo.c
+new file mode 100644
+index 000000000000..5da80475d15f
+--- /dev/null
++++ b/fs/aopc_meminfo.c
+@@ -0,0 +1,209 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * aopc: the meminfo body an armed app reads.
++ *
++ * WHY THIS IS HERE
++ *
++ * The device block the game writes down names the memory it found:
++ * systemMemorySize:15679 on this port, and 12288 on the Tab S9 Ultra the
++ * port claims to be.  15679 is the HOST's memory in megabytes -- the
++ * 16056160 kB that /proc/meminfo reports on this machine -- read by the
++ * game's own engine with a plain fopen, so the game sees a 16 GB machine
++ * and the memory it compares itself against is the memory of the PC it runs
++ * on.
++ *
++ * The body is the port's own file: /data/aopc/meminfo.arm64.txt, a capture
++ * of a tablet's /proc/meminfo.  It is the same shape as the port's cpuinfo
++ * file -- a capture of the device's own answer, served to the app the port
++ * arms instead of the host's -- and it is the same reason: the number the
++ * game reads has to be the number the device claims to have.
++ *
++ * WHO GETS IT
++ *
++ * Only the processes the path policy arms: the packages on the app list.
++ * The whole system reads /proc/meminfo -- the framework's own memory info,
++ * lmkd's decisions, the port's own instruments -- and a global rewrite
++ * would lie to all of them.  So the answer is per process, exactly as the
++ * cpuinfo redirect is: the game is armed, and the rest of the port is not.
++ *
++ * HOW THE BODY IS READ
++ *
++ * The file is read when /proc/meminfo is OPENED, in the reader's own
++ * context, and it is read as the port's own: the file is 0600 and lives in
++ * a directory the app cannot list, so the app could not read it.  The
++ * kernel reads it on the app's behalf, and override_creds() is what makes
++ * that one open the port's read and not the app's.
++ *
++ * The read may sleep -- it faults the file in -- so it happens in the
++ * open and not in the show: a seq_file's show is called with the file's
++ * own lock held.
++ *
++ * The path policy never hides this file.  The read happens in the app's
++ * context, so a rule for /data/aopc would hide the port's own answer from
++ * the very app it is for.
++ */
++#include <linux/cred.h>
++#include <linux/errno.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/mm.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include "aopc_meminfo.h"
++
++/*
++ * How much of the body is taken.  The capture is about a kilobyte; this is
++ * the ceiling, and a body that does not fit is cut and not refused: the
++ * MemTotal line is at the top, and a cut body is still a meminfo.
++ */
++#define AOPC_MEMINFO_MAX 8192
++
++/*
++ * The memory the body claims, in kB: the MemTotal line of the capture.
++ *
++ * The line is "MemTotal:       12582912 kB", so the number is the first
++ * run of digits after the name.  A body with no MemTotal line claims
++ * nothing, and nothing is claimed.
++ */
++static u32 aopc_meminfo_value(const char *body, const char *name)
++{
++	const char *p = strstr(body, name);
++	u64 value = 0;
++
++	if (!p)
++		return 0;
++
++	p += strlen(name);
++	while (*p == ' ' || *p == '\t')
++		p++;
++	if (*p < '0' || *p > '9')
++		return 0;
++
++	while (*p >= '0' && *p <= '9') {
++		value = value * 10 + (u64)(*p - '0');
++		/* a body that claims 99999999999 kB must not wrap round */
++		if (value > 0xffffffffULL)
++			return 0xffffffffU;
++		p++;
++	}
++
++	return (u32)value;
++}
++
++char *aopc_meminfo_read_body(void)
++{
++	const struct cred *cred;
++	struct file *file;
++	char *buf;
++	char *dst;
++	size_t i;
++	loff_t pos = 0;
++	ssize_t n;
++
++	buf = kmalloc(AOPC_MEMINFO_MAX + 1, GFP_KERNEL);
++	if (!buf)
++		return NULL;
++
++	/*
++	 * The read is the port's own.  The file is the port's (0600, in a
++	 * directory the app cannot list), so the app could not open it, and
++	 * the kernel opens it for the app.
++	 */
++	cred = override_creds(kernel_cred());
++	file = filp_open(AOPC_MEMINFO_BODY, O_RDONLY, 0);
++	revert_creds(cred);
++
++	if (IS_ERR(file)) {
++		kfree(buf);
++		return NULL;
++	}
++
++	n = kernel_read(file, buf, AOPC_MEMINFO_MAX, &pos);
++	filp_close(file, NULL);
++	if (n <= 0) {
++		kfree(buf);
++		return NULL;
++	}
++	buf[n] = 0;
++
++	/*
++	 * THE PORT MUST NOT CLAIM MORE MEMORY THAN THE MACHINE HAS.
++	 *
++	 * The body is the tablet's: 12288 MB.  On a host with less than
++	 * that the claim cannot be delivered -- an app that believes it has
++	 * twelve gigabytes allocates against twelve gigabytes, and the
++	 * machine does not have them, and the kernel's OOM killer takes the
++	 * app (or the machine) instead.  So on a smaller host there is no
++	 * body: the app reads the host's own numbers, in the phone's shape
++	 * (meminfo_proc_show() drops the x86-only lines for an armed app).
++	 *
++	 * The claim is the body's own MemTotal line, and the host's is the
++	 * kernel's: the two are compared in kB, the unit both are in.
++	 */
++	{
++		struct sysinfo si;
++		unsigned long host_total_kb;
++		unsigned long host_available_kb;
++		long available;
++		u32 claim_total;
++		u32 claim_free;
++
++		si_meminfo(&si);
++		host_total_kb = si.totalram << (PAGE_SHIFT - 10);
++
++		/*
++		 * si_mem_available() answers in PAGES, like si.totalram above:
++		 * it is the kernel's own estimate of the memory a userspace
++		 * allocation may take, and every one of those counters is a
++		 * page count.  So the shift that turns pages into kB is the
++		 * one the total uses, and not a right shift -- which made the
++		 * host's available memory a thousand times smaller than it is,
++		 * and refused every body (the body claims 12454912 kB free,
++		 * and the host had 3457506 pages, which is 13830024 kB).
++		 */
++		available = si_mem_available();
++		host_available_kb = available > 0 ?
++			(unsigned long)(available << (PAGE_SHIFT - 10)) : 0;
++
++		claim_total = aopc_meminfo_value(buf, "MemTotal:");
++		claim_free = aopc_meminfo_value(buf, "MemFree:");
++
++		/*
++		 * The TOTAL has to fit, and so does the FREE.
++		 *
++		 * The total alone is not the number that matters: the body
++		 * says "MemFree: 12454912 kB" -- eleven gigabytes free, a
++		 * frozen capture -- and the app allocates against THAT number.  A
++		 * host with twelve gigabytes in total and eight in use passes the
++		 * total, is told that eleven gigabytes are free, and is overrun by
++		 * an app that believes it has them.
++		 *
++		 * A body with no MemTotal claims nothing, and nothing is
++		 * claimed: without this the guard would let such a body through,
++		 * and the app would read a meminfo with no MemTotal in it -- the
++		 * very line the game parses.
++		 */
++		if (claim_total == 0 || claim_total > host_total_kb ||
++		    (claim_free != 0 && claim_free > host_available_kb)) {
++			kfree(buf);
++			return NULL;
++		}
++	}
++
++	/*
++	 * The capture has CRLF line endings -- it was taken on a device that
++	 * made them -- and the kernel's own meminfo has none.  A reader
++	 * that splits the lines on LF and takes the number out of the line
++	 * would carry the CR into the value, so the CRs go.
++	 */
++	dst = buf;
++	for (i = 0; i < (size_t)n; i++) {
++		if (buf[i] != '\r')
++			*dst++ = buf[i];
++	}
++	*dst = 0;
++
++	return buf;
++}
+diff --git a/fs/aopc_meminfo.h b/fs/aopc_meminfo.h
+new file mode 100644
+index 000000000000..083e53f62a1a
+--- /dev/null
++++ b/fs/aopc_meminfo.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _FS_AOPC_MEMINFO_H
++#define _FS_AOPC_MEMINFO_H
++
++#include <linux/types.h>
++
++/*
++ * The port's own meminfo body: the file the port ships and the person may
++ * edit.  It is read on the app's behalf, so the path policy never hides
++ * it (see aopc_policy_path_hidden()).
++ */
++#define AOPC_MEMINFO_BODY "/data/aopc/meminfo.arm64.txt"
++
++/*
++ * The body, read out of the port's own file: NULL when there is none (no
++ * file, no read, no memory), and the body -- NUL-terminated -- when there
++ * is one.  The caller frees it.
++ */
++char *aopc_meminfo_read_body(void);
++
++#endif /* _FS_AOPC_MEMINFO_H */
+diff --git a/fs/aopc_path_policy.c b/fs/aopc_path_policy.c
+index 722e9e105351..dc79b06bdf43 100644
+--- a/fs/aopc_path_policy.c
++++ b/fs/aopc_path_policy.c
+@@ -72,6 +72,7 @@
+ #include <linux/string.h>
+ #include <linux/uaccess.h>
+ 
++#include "aopc_meminfo.h"
+ #include "aopc_path_policy.h"
+ 
+ /*
+@@ -287,6 +288,44 @@ bool aopc_path_policy_active(void)
+ 	return READ_ONCE(aopc_policy_count) != 0;
+ }
+ 
++/*
++ * Is the process that is asking one the policy names?
++ *
++ * It is the same answer the path policy gives -- the process's own name is
++ * in the table's package column -- and it is the answer the port's other
++ * parts ask.  The meminfo body is served to the armed processes and to
++ * nobody else: the framework's own memory info and lmkd's decisions read
++ * /proc/meminfo too, and a global rewrite would lie to all of them.
++ *
++ * The name is read here, and the answer is refreshed with it: the
++ * framework renames an app in place, after the fork.
++ */
++bool aopc_path_policy_armed_current(void)
++{
++	if (!aopc_path_policy_active())
++		return false;
++
++	aopc_policy_task_cmdline();
++	return READ_ONCE(current->aopc_policy_armed) != 0;
++}
++
++/*
++ * The same answer, without reading the name again.
++ *
++ * The name is read from user space and the read can fault, so a
++ * caller that cannot fault -- a seq_file's show, which is called
++ * with the file's lock held -- asks here instead.  The answer is
++ * the one the last read of the name made, and that read happens
++ * when the file is opened.
++ */
++bool aopc_path_policy_armed_cached(void)
++{
++	if (!aopc_path_policy_active())
++		return false;
++
++	return READ_ONCE(current->aopc_policy_armed) != 0;
++}
++
+ /*
+  * Does a rule's path cover this path?
+  *
+@@ -313,6 +352,16 @@ static bool aopc_policy_path_hidden(const char *cmd, const char *path)
+ 	unsigned int i;
+ 	bool hidden = false;
+ 
++	/*
++	 * The port's own meminfo body is never hidden.  The kernel reads it
++	 * on the app's behalf, in the app's own context, so a rule for
++	 * /data/aopc would hide the port's own answer from the very app it
++	 * is for.  The file's own modes keep it away from the app: it is
++	 * 0600 and it lives in a directory the app cannot list.
++	 */
++	if (!strcmp(path, AOPC_MEMINFO_BODY))
++		return false;
++
+ 	mutex_lock(&aopc_policy_lock);
+ 	for (i = 0; i < aopc_policy_count; i++) {
+ 		const struct aopc_policy_rule *r = &aopc_policy_rules[i];
+diff --git a/fs/aopc_path_policy.h b/fs/aopc_path_policy.h
+index a7e38cfd6bcc..4f83ab18a688 100644
+--- a/fs/aopc_path_policy.h
++++ b/fs/aopc_path_policy.h
+@@ -27,4 +27,20 @@ int aopc_path_policy_iterate(struct file *file, struct dir_context *ctx);
+ /* Creates /proc/aopc/policy.  Called from proc_root_init(). */
+ void __init aopc_path_policy_init(void);
+ 
++/*
++ * Is the process that is asking one the policy names?  It is the same
++ * answer the path policy gives -- the process's own name is in the table's
++ * package column -- and the meminfo body is served to the armed processes
++ * and to nobody else.
++ */
++bool aopc_path_policy_armed_current(void);
++
++/*
++ * The same answer, from the task's own cache, without reading the
++ * name again.  For callers that cannot fault: a seq_file's show is
++ * called with the file's lock held, and reading the name copies
++ * from user space.
++ */
++bool aopc_path_policy_armed_cached(void);
++
+ #endif /* _FS_AOPC_PATH_POLICY_H */
+diff --git a/fs/proc/meminfo.c b/fs/proc/meminfo.c
+index b2813ff13cb2..4af9793843a3 100644
+--- a/fs/proc/meminfo.c
++++ b/fs/proc/meminfo.c
+@@ -10,6 +10,7 @@
+ #include <linux/proc_fs.h>
+ #include <linux/percpu.h>
+ #include <linux/seq_file.h>
++#include <linux/string.h>
+ #include <linux/swap.h>
+ #include <linux/vmstat.h>
+ #include <linux/atomic.h>
+@@ -20,6 +21,8 @@
+ #include <linux/zswap.h>
+ #include <asm/page.h>
+ #include "internal.h"
++#include "../aopc_meminfo.h"
++#include "../aopc_path_policy.h"
+ 
+ void __attribute__((weak)) arch_report_meminfo(struct seq_file *m)
+ {
+@@ -40,6 +43,32 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
+ 	unsigned long pages[NR_LRU_LISTS];
+ 	unsigned long sreclaimable, sunreclaim;
+ 	int lru;
++	const char *body = m->private;
++	bool phone;
++
++	/*
++	 * The port's own answer for an app it arms: the tablet's meminfo.
++	 *
++	 * The body was read when the file was opened (meminfo_proc_open),
++	 * and it is NULL for every process the path policy does not name.
++	 * So the framework's own memory info, lmkd's decisions and the
++	 * port's own instruments read the host's meminfo as before, and
++	 * only the apps the port arms read the tablet's.
++	 */
++	if (body) {
++		seq_write(m, body, strlen(body));
++		return 0;
++	}
++
++	/*
++	 * The reader is one the port arms, but the host has less memory
++	 * than the tablet claims, so there is no body to serve: the
++	 * host's own numbers are shown, in the phone's shape.  The
++	 * answer was made when the file was opened; it is read from the
++	 * task's own cache here, because reading the name again can
++	 * fault and a show must not.
++	 */
++	phone = aopc_path_policy_armed_cached();
+ 
+ 	si_meminfo(&i);
+ 	si_swapinfo(&i);
+@@ -161,27 +190,79 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
+ 	show_val_kb(m, "Unaccepted:     ",
+ 		    global_zone_page_state(NR_UNACCEPTED));
+ #endif
+-	show_val_kb(m, "Balloon:        ",
+-		    global_node_page_state(NR_BALLOON_PAGES));
++	/*
++	 * The x86-only lines: the host's own DirectMap tree (the CPU's
++	 * physical memory map, which no phone has), the balloon and the
++	 * GPU counters.  An armed app does not see them.
++	 */
++	if (!phone) {
++		show_val_kb(m, "Balloon:        ",
++			    global_node_page_state(NR_BALLOON_PAGES));
+ 
+-	show_val_kb(m, "GPUActive:      ",
+-		    global_node_page_state(NR_GPU_ACTIVE));
++		show_val_kb(m, "GPUActive:      ",
++			    global_node_page_state(NR_GPU_ACTIVE));
+ 
+-	show_val_kb(m, "GPUReclaim:     ",
+-		    global_node_page_state(NR_GPU_RECLAIM));
++		show_val_kb(m, "GPUReclaim:     ",
++			    global_node_page_state(NR_GPU_RECLAIM));
++	}
+ 
+ 	hugetlb_report_meminfo(m);
+ 
+-	arch_report_meminfo(m);
++	if (!phone)
++		arch_report_meminfo(m);
+ 
+ 	return 0;
+ }
+ 
++/*
++ * The open: the body is read HERE, in the reader's own context.
++ *
++ * The read may sleep -- it faults the file in -- and a seq_file's show is
++ * called with the file's own lock held, so the file is read once, when it
++ * is opened, and the show only writes what was read.
++ */
++static int meminfo_proc_open(struct inode *inode, struct file *file)
++{
++	char *body = NULL;
++	int err;
++
++	if (aopc_path_policy_armed_current())
++		body = aopc_meminfo_read_body();
++
++	err = single_open(file, meminfo_proc_show, body);
++	if (err)
++		kfree(body);
++	return err;
++}
++
++/*
++ * The release: the body is freed here, and single_release() frees the
++ * seq_operations that single_open() allocated.  seq_release_private()
++ * frees only the private data, so every open of this file would leak
++ * that struct -- and lmkd, ActivityManagerService and every
++ * Debug.getMemoryInfo() open it.
++ */
++static int meminfo_proc_release(struct inode *inode, struct file *file)
++{
++	struct seq_file *m = file->private_data;
++
++	kfree(m->private);
++	m->private = NULL;
++	return single_release(inode, file);
++}
++
++static const struct proc_ops meminfo_proc_ops = {
++	.proc_open	= meminfo_proc_open,
++	.proc_read_iter	= seq_read_iter,
++	.proc_lseek	= seq_lseek,
++	.proc_release	= meminfo_proc_release,
++};
++
+ static int __init proc_meminfo_init(void)
+ {
+ 	struct proc_dir_entry *pde;
+ 
+-	pde = proc_create_single("meminfo", 0, NULL, meminfo_proc_show);
++	pde = proc_create("meminfo", 0, NULL, &meminfo_proc_ops);
+ 	pde_make_permanent(pde);
+ 	return 0;
+ }

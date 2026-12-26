@@ -1,0 +1,191 @@
+From 919a5d53022968c88436be2b2874940079986054 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Mon, 12 Oct 2026 17:31:34 +0530
+Subject: [PATCH] launcher3: the AOPCUI shell owns the taskbar, the Win tap and the all-apps redirect
+
+The port's own shell is drawn into SystemUI, so Launcher3 does not draw a
+second taskbar: the Win tap opens the shell's drawer and not Launcher3's
+all-apps, and the all-apps redirect reads SystemProperties, so it imports
+them.
+
+--- launcher3: let AOPCUI own the taskbar instead of drawing a second one
+
+On a large-screen target Launcher3 builds its own bottom taskbar alongside the
+AOPCUI dock, so the desktop had two bars stacked on each other. This suppresses
+Launcher3's and leaves AOPCUI's.
+
+isLargeScreen() is deliberately untouched: it also selects the workspace,
+overview and all-apps profiles, and this device should keep its large-screen
+layouts. Only the taskbar window goes away.
+
+Both taskbar signals now read persist.aopc.disable_launcher_taskbar, and both
+have to agree. Flipping only one was the interesting part:
+
+DeviceProperties.isTaskbarPresent (via SystemWindowManagerProxy) and
+PerDisplayTaskbarResource.isTaskbarEnabled (via SYSUI_STATE_NAVIGATION_BAR_DISABLED)
+are independent. Turning off just the first still built a taskbar, and
+NavButtonLayoutFactory.getUiLayoutter -- whose `when` covers only
+isTaskbarPresent and isPhoneGestureMode -- fell through to
+error("No layoutter found"), killing the launcher on TASKBAR_UI_THREAD twice
+per boot. Hence the second hook and the comment tying the two together.
+
+Gated on the property rather than hardcoded, so AOSP's behaviour remains the
+default.
+
+Change-Id: I979ea32b6bcdd4d5026a1b219cfb5a8d51d7963c
+
+--- launcher3: forward the Win tap to AOPCUI's drawer instead of All Apps
+
+Completes the diagnosis from the previous commit. Launcher3's ALL_APPS system
+action and its key-gesture registration stay registered -- they have to, because
+Launcher3 binds the Meta key through registerAllAppsKeyGestureEvent, which
+delivers straight to AllAppsIntentSender and never reaches
+PhoneWindowManager.launchAllAppsAction() or the system-action registry that
+SystemUI's RemoteAction relies on.
+
+So the redirect happens in AllAppsIntentSender.send(): with the flag set it
+broadcasts com.aopc.systemui.action.TOGGLE_ALL_APPS at SystemUI and returns,
+otherwise it falls through to toggleAllAppsSearch() as before.
+
+The alternative -- unregistering the action, or declining to register it -- was
+tried and rejected. SystemActionPerformer.unregisterSystemAction is a bare
+remove(id) with no ownership check, so it deletes SystemUI's entry too and
+leaves the Win key doing nothing at all. Keeping Launcher3 registered and
+forwarding is the only version that works.
+
+As a static nested class this reaches TaskbarManagerImpl.mBaseContext directly,
+so no accessor was needed. Property-driven, AOSP default unchanged.
+
+Reverts the AllAppsActionManager early-return added in the previous commit,
+which is what made the Win key dead while the diagnosis was in progress.
+
+Change-Id: Ie768322ece4fd1035aef89aa2ecac0342fccc99e
+
+--- launcher3: import SystemProperties for the AOPCUI all-apps redirect
+
+Change-Id: Ibc2c045a925e399b0b5f671f0b829160a9d9a972
+---
+ .../launcher3/taskbar/PerDisplayTaskbarResource.kt | 26 +++++++++++++++++++---
+ .../launcher3/taskbar/TaskbarManagerImpl.java      | 21 +++++++++++++++++
+ .../quickstep/util/SystemWindowManagerProxy.java   | 18 ++++++++++++++-
+ 3 files changed, 61 insertions(+), 4 deletions(-)
+diff --git a/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt b/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt
+index 9bc95e930d6..e453d67dfaa 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt
+@@ -23,6 +23,7 @@ import android.content.Intent
+ import android.content.pm.ActivityInfo
+ import android.content.res.Configuration
+ import android.content.res.Configuration.configurationDiffToString
++import android.os.SystemProperties
+ import android.os.Trace
+ import android.util.Log
+ import android.view.MotionEvent
+@@ -120,10 +121,29 @@ class PerDisplayTaskbarResource(
+         }
+ 
+     val isTaskbarEnabled: Boolean
+-        get() =
+-            ((sharedState.sysuiStateFlags and SYSUI_STATE_NAVIGATION_BAR_DISABLED) == 0L).also {
+-                if (!it) debugMsg("No taskbar due to SYSUI_STATE_NAVIGATION_BAR_DISABLED")
++        get() {
++            // AOPC_x86: AOPCUI, linked into SystemUI, is the desktop taskbar. This must agree with
++            // DeviceProperties.isTaskbarPresent, which SystemWindowManagerProxy also flips off via
++            // the same property -- NavButtonLayoutFactory.getUiLayoutter selects a layoutter on
++            // (isTaskbarPresent || isPhoneGestureMode) and throws "No layoutter found" when it
++            // holds neither. Leaving these two disagreeing builds a taskbar whose nav buttons have
++            // no layoutter and crashes the launcher on the TASKBAR_UI_THREAD.
++            val aopcOwnsTaskbar =
++                SystemProperties.getBoolean("persist.aopc.disable_launcher_taskbar", false)
++            val enabled =
++                !aopcOwnsTaskbar &&
++                    ((sharedState.sysuiStateFlags and SYSUI_STATE_NAVIGATION_BAR_DISABLED) == 0L)
++            if (!enabled) {
++                debugMsg(
++                    if (aopcOwnsTaskbar) {
++                        "No taskbar: AOPCUI owns it (persist.aopc.disable_launcher_taskbar)"
++                    } else {
++                        "No taskbar due to SYSUI_STATE_NAVIGATION_BAR_DISABLED"
++                    }
++                )
+             }
++            return enabled
++        }
+ 
+     val createTaskbarLatencyLogger = RecreateTaskbarLatencyLogger()
+ 
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+index 003f161d0a9..f2b22fa3fca 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+@@ -50,6 +50,7 @@ import android.content.Context;
+ import android.content.IIntentReceiver;
+ import android.content.IIntentSender;
+ import android.content.Intent;
++import android.os.SystemProperties;
+ import android.hardware.display.DisplayManager;
+ import android.net.Uri;
+ import android.os.Bundle;
+@@ -1415,6 +1416,26 @@ public class TaskbarManagerImpl {
+                 if (taskbarManager == null) {
+                     return;
+                 }
++                // AOPC_x86: AOPCUI, linked into SystemUI, is the start surface, so a Win tap
++                // should toggle its drawer rather than Launcher3's own All Apps.
++                //
++                // The broadcast has to go through HERE rather than by unregistering the action:
++                // Launcher3 binds the Meta key with registerAllAppsKeyGestureEvent, which delivers
++                // straight to this IIntentSender and never reaches PhoneWindowManager's
++                // launchAllAppsAction() or the system-action registry that SystemUI's
++                // RemoteAction relies on. Removing the registration, or letting the unregister
++                // branch run, leaves the Win key doing nothing at all -- SystemActionPerformer
++                // .unregisterSystemAction is a bare remove(id) with no ownership check, so it
++                // would delete SystemUI's entry too.
++                //
++                // As a static nested class this reaches TaskbarManagerImpl.mBaseContext directly.
++                if (SystemProperties.getBoolean("persist.aopc.disable_launcher_all_apps", false)) {
++                    Intent aopc = new Intent("com.aopc.systemui.action.TOGGLE_ALL_APPS")
++                            .setPackage("com.android.systemui")
++                            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
++                    taskbarManager.mBaseContext.sendBroadcast(aopc);
++                    return;
++                }
+                 taskbarManager.toggleAllAppsSearch();
+             });
+         }
+diff --git a/quickstep/src/com/android/quickstep/util/SystemWindowManagerProxy.java b/quickstep/src/com/android/quickstep/util/SystemWindowManagerProxy.java
+index f5e32c04c97..6cf99bb7df2 100644
+--- a/quickstep/src/com/android/quickstep/util/SystemWindowManagerProxy.java
++++ b/quickstep/src/com/android/quickstep/util/SystemWindowManagerProxy.java
+@@ -23,6 +23,7 @@ import static com.android.window.flags.Flags.hide3buttonNavOnExternalDisplay;
+ import android.content.Context;
+ import android.graphics.Rect;
+ import android.provider.Settings.Secure;
++import android.os.SystemProperties;
+ import android.util.ArrayMap;
+ import android.view.DisplayCutout;
+ import android.view.Surface;
+@@ -54,7 +55,22 @@ public class SystemWindowManagerProxy extends WindowManagerProxy {
+ 
+     @Inject
+     public SystemWindowManagerProxy(DesktopState desktopState, ActiveTrackpadList trackpadList) {
+-        super(true);
++        // AOPC_x86: AOPCUI, linked into SystemUI, is the desktop taskbar. Launcher3's own
++        // taskbar would draw a second bar along the bottom of the same screen. Passing false
++        // here makes DeviceProperties report isTaskbarPresent=false.
++        //
++        // This has to move together with PerDisplayTaskbarResource.isTaskbarEnabled, which reads
++        // the same property: the taskbar is only skipped if BOTH say no. Flipping one alone
++        // builds a taskbar whose NavButtonLayoutFactory has no layoutter and crashes the
++        // launcher -- see the comment there.
++        //
++        // Deliberately NOT touching isLargeScreen(): it also selects the workspace, overview and
++        // all-apps profiles, and this device should keep its large-screen layouts. Only
++        // Launcher3's taskbar window goes away.
++        //
++        // Property-driven rather than hardcoded so AOSP's own behaviour is the default and this
++        // stays a device opt-in.
++        super(!SystemProperties.getBoolean("persist.aopc.disable_launcher_taskbar", false));
+         mDesktopState = desktopState;
+         mActiveTrackPadList = trackpadList;
+     }

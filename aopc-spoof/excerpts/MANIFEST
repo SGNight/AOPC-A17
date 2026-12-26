@@ -1,0 +1,16 @@
+# MANIFEST -- the port's files that carry the spoof but are too big to mirror.
+#
+# init.aopc.rc is 40 KB of the port's boot and Android.bp is the whole device
+# tree's build file: mirroring either would bury the spoof in the port.  So
+# the spoof's own blocks are copied out of them, here, and the check is that
+# the block is still in the port's file.
+#
+# One line per excerpt:  port-path | excerpt-path
+#
+# The port's tree is found through AOPC_PORT_ROOT, or two levels up when this
+# repository sits inside it.
+
+android_17/device/aopc/aopc/init.aopc.rc | excerpts/init-control-service.rc
+android_17/device/aopc/aopc/init.aopc.rc | excerpts/init-seed-restorecon.rc
+android_17/device/aopc/aopc/aopc_seed.sh | excerpts/seed-identity.sh
+android_17/device/aopc/aopc/Android.bp | excerpts/Android.bp-control

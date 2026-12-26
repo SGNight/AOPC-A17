@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Material Symbols Outlined "keyboard", 24dp, opsz 24 / wght 400 / FILL 0 / GRAD 0.
+  Source: https://fonts.gstatic.com/render/v1/Material+Symbols+Outlined/24dp/keyboard.kt
+          ?var=opsz,wght,FILL,GRAD@24,400,0,0
+
+  That endpoint returns Compose ImageVector source, which uses the same path commands as SVG,
+  so it was converted 1:1 (moveTo/lineTo/quadTo/reflectiveQuadTo/horizontalLineTo/
+  verticalLineTo + Relative variants + close -> M/L/Q/H/V/q/v + Z). The relative quads keep
+  their relative form; the reflective ones become the absolute control point the
+  reflection works out to.
+
+  The glyph is the outlined one: a frame with solid keys in it. It is drawn in the 24x24
+  viewport and fills it, so the tile's badge can scale it square.
+
+  No android:tint here, and that is deliberate: the tile's badge paints this glyph in the
+  green of a running mapper, and a tint baked into the drawable would fight that. Compose
+  tints the painter at draw time, so the colour is the caller's.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M4,19 Q3.18,19 2.59,18.41 Q2,17.82 2,17 V7 Q2,6.18 2.59,5.59 Q3.18,5 4,5 H20 q0.83,0 1.41,0.59 Q22,6.18 22,7 V17 q0,0.82 -0.59,1.41 Q20.82,19 20,19 H4 Z M4,17 H20 V7 H4 V17 Z M8,16 H16 V14 H8 V16 Z M5,13 H7 V11 H5 V13 Z M8,13 H10 V11 H8 V13 Z M11,13 H13 V11 H11 V13 Z M14,13 H16 V11 H14 V13 Z M17,13 H19 V11 H17 V13 Z M5,10 H7 V8 H5 V10 Z M8,10 H10 V8 H8 V10 Z M11,10 H13 V8 H11 V10 Z M14,10 H16 V8 H14 V10 Z M17,10 H19 V8 H17 V10 Z M4,17 V7 V17 Z" />
+</vector>

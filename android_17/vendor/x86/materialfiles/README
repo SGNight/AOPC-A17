@@ -1,0 +1,15 @@
+# MaterialFiles (me.zhanghai.android.files) -- SIDELOAD ONLY, never a system app.
+
+Official v1.7.5 universal APK (versionCode 40, carries x86_64 native libs),
+fetched by tools/fetch-apps.sh rather than committed -- that script holds the
+canonical pin and hard-fails on a mismatch:
+    sha256 f2e7f028fbddf51d7ee90ace27a1ae4b247511e12514d1def6c9e52435feac40
+
+Install after flashing:  adb install MaterialFiles.apk
+
+Why not in PRODUCT_PACKAGES: upstream ships deflated JNI, which makes a
+presigned system install impossible (Soong requires stored+page-aligned JNI,
+and stripping v2 leaves a v1-only APK that PackageManager rejects --
+proven on hardware 2026-10-07). Re-signing with the platform key would keep
+it preinstalled but freeze it at this snapshot and break upstream updates,
+so the original signature wins.

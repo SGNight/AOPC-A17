@@ -1,0 +1,124 @@
+From fc13e0481065e6eadfe6328f54d8447aca93f489 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 13:20:10 +0530
+Subject: [PATCH] aopc: the package manager hides a package from the apps
+
+The anti-cheat carries the manager app's package name in its own string
+table -- /data/data/me.weishu.kernelsu is one of the paths its root scanner
+knows -- and the package manager is where the same name can be asked about
+directly: getPackageInfo, isPackageAvailable, the installed list, the uid
+lookups, the intent queries.  On the port the manager app IS installed, so
+every one of those questions had the answer "yes, and here it is".
+
+The rule is in the framework's own visibility filter, because that is where
+the framework already decides what an app may see, and every one of those
+answers is made there: the lookups by name and by uid, the installed lists,
+the intent queries and the resolves, and the component lookups.  One rule
+there is the whole filter, and the answers are the framework's own "there
+is no such package" -- a NameNotFoundException for the client, and no entry
+in a list.
+
+The gate is the framework's own: the system, the shell and root keep their
+view -- the port's own tools and the owner need to see the manager app --
+and so does the package itself, so the manager app can still read its own
+version.  The apps see nothing.
+
+The list is the port's own file, /system/etc/aopc/hidden.packages, one
+package name per line, read once when the framework starts.  It is not a
+property and it is not in the framework's own binary: the port's path policy
+already hides /system/etc/aopc and everything under it from the apps on the
+port's list -- the game among them -- so the name is nowhere in the game's
+reach, and a name in a property would have been in /system/build.prop for
+every app to read.
+
+What this does not close: the paths are the port's own policy and are not
+touched, the activity manager's own running services are not this rule's
+business, and the launcher service asks with the launcher's own uid -- so
+the manager leaves the app drawer, which is what a tablet's drawer says
+anyway.  The owner launches it with "adb shell am start -n
+me.weishu.kernelsu/.ui.MainActivity", and the shell still sees the package.
+
+Change-Id: I7e1c09570db0de2835e7468320e785b351dce44e
+---
+ .../com/android/server/pm/AppsFilterBase.java | 51 +++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+
+diff --git a/services/core/java/com/android/server/pm/AppsFilterBase.java b/services/core/java/com/android/server/pm/AppsFilterBase.java
+index cb78d4d1fbc87..40218d23325fb 100644
+--- a/services/core/java/com/android/server/pm/AppsFilterBase.java
++++ b/services/core/java/com/android/server/pm/AppsFilterBase.java
+@@ -50,9 +50,14 @@ import com.android.server.utils.WatchedArraySet;
+ import com.android.server.utils.WatchedSparseBooleanMatrix;
+ import com.android.server.utils.WatchedSparseSetArray;
+ 
++import java.io.BufferedReader;
++import java.io.FileReader;
++import java.io.IOException;
+ import java.io.PrintWriter;
+ import java.util.Arrays;
++import java.util.HashSet;
+ import java.util.Objects;
++import java.util.Set;
+ import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ /**
+@@ -73,6 +78,35 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
+     // With each new rebuild the delay doubles until it reaches max delay.
+     protected static final int CACHE_REBUILD_DELAY_MAX_MS = 10000;
+ 
++    /*
++     * The port's own list of the packages the apps may not see.
++     *
++     * The list is the port's own file: /system/etc/aopc/hidden.packages, one
++     * package name per line.  The port's path policy hides that directory and
++     * everything under it from the apps on the port's list -- the game among
++     * them -- so the name is nowhere in the game's reach, and the framework is
++     * the only thing that reads it.
++     */
++    private static final String AOPC_HIDDEN_PACKAGES_FILE = "/system/etc/aopc/hidden.packages";
++
++    private static final Set<String> AOPC_HIDDEN_PACKAGES = readAopcHiddenPackages();
++
++    private static Set<String> readAopcHiddenPackages() {
++        final Set<String> names = new HashSet<>();
++        try (BufferedReader reader = new BufferedReader(new FileReader(AOPC_HIDDEN_PACKAGES_FILE))) {
++            String line;
++            while ((line = reader.readLine()) != null) {
++                line = line.trim();
++                if (!line.isEmpty() && !line.startsWith("#")) {
++                    names.add(line);
++                }
++            }
++        } catch (IOException e) {
++            Slog.w(TAG, "the port's hidden package list cannot be read: " + e);
++        }
++        return names;
++    }
++
+     /**
+      * This contains a list of app UIDs that are implicitly queryable because another app explicitly
+      * interacted with it. For example, if application A starts a service in application B,
+@@ -346,6 +380,23 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
+         }
+         try {
+             int callingAppId = UserHandle.getAppId(callingUid);
++            /*
++             * The port's own rule: a package on the port's list is not there
++             * for the apps.  The system, the shell and root keep their view,
++             * and so does the package itself -- it can still read its own
++             * version.
++             *
++             * The rule is HERE, where the framework already decides what an
++             * app may see, so every answer an app can get about that package
++             * -- the lookups by name, the lookups by uid, the installed lists,
++             * the intent queries and the resolves -- is the framework's own
++             * "there is no such package".
++             */
++            if (callingAppId >= Process.FIRST_APPLICATION_UID
++                    && callingAppId != targetPkgSetting.getAppId()
++                    && AOPC_HIDDEN_PACKAGES.contains(targetPkgSetting.getPackageName())) {
++                return true;
++            }
+             if (callingAppId < Process.FIRST_APPLICATION_UID
+                     || targetPkgSetting.getAppId() < Process.FIRST_APPLICATION_UID
+                     || callingAppId == targetPkgSetting.getAppId()) {

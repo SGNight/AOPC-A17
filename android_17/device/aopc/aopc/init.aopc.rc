@@ -1,0 +1,788 @@
+# Device init for the bare-metal x86_64 PC target.
+
+# Native bridge (Intel Houdini): mounts binfmt_misc on early-init and registers
+# the arm64 executables -> /system/bin/houdini64. That rc lives at
+# /system/etc/init/init.houdini.rc, which init parses on its own -- LoadBootScripts
+# walks /system/etc/init (init.cpp), so it needs no import here. Importing it
+# explicitly parsed it a second time, and the duplicate `copy ... register` then
+# failed with "File exists" on every boot (measured 2026-10-24).
+#
+# The CONTENT of that rc comes from the libnb repo (libnb/etc/init/
+# init.libnb.rc), not from the translator repo: the translator's own rc
+# registers the binfmt entries on ro.dalvik.vm.native.bridge=libhoudini.so,
+# and the bridge here is libnb.so, so the translator's rc would register
+# nothing. See libnb/README.md.
+
+on early-init
+    # Real PC hardware enumerates over ACPI/PCI; give the kernel a moment
+    # before first-stage mount goes looking for by-name symlinks.
+    write /proc/sys/kernel/panic_on_oops 1
+
+on init
+    # zram swap. PCs have real RAM, but Android's lmkd expects swap to exist.
+    write /proc/sys/vm/page-cluster 0
+
+# Mounting the rest of the fstab is the DEVICE's job -- the generic init.rc
+# does not do it. Without these two mount_all commands /data is never mounted,
+# and every /data operation silently lands on the read-only ramdisk instead:
+#     init: Command 'chown system system /data' ... failed: Read-only file system
+#     apexd-snapshotde: Can't open /data/misc_de: No such file or directory
+# which in turn stops compressed APEXes from being decompressed, so the
+# tethering APEX never activates and the fallback bpfloader service triggers
+#     reboot: Restarting system with command 'netbpfload-missing'
+#
+# system and vendor are already up via first_stage_mount; these handle the
+# 'latemount' userdata entry. Mirrors device/google/cuttlefish/shared/config/
+# init.vendor.rc.
+on fs
+    # Everything that does not need fsck
+    mount_all --early
+
+on late-fs
+    # RW partitions that need fsck -- /data
+    mount_all --late
+
+# Choose the GL implementation from the DRM driver that actually bound.
+#
+# Our own service rather than init's init_dev_config hook. That hook IS started
+# -- init logs "starting service 'init_dev_config'" on every boot -- but it
+# failed with ENOENT until the port moved it (patches/android/system/core):
+# a shell script cannot run at early-init on this device, because the shell's
+# dynamic loader lives in the runtime APEX and the APEX is not mounted yet.
+# The hook is a no-op anyway; the work that matters is here.
+#
+# vendor_shell is enough for what this script does: read sysfs, and set a
+# vendor property. It needs no system binaries beyond sh and the toybox/toolbox
+# applets, which domain.te carves out for vendor domains explicitly.
+service aopc-select-egl /vendor/bin/aopc_select_egl.sh
+    class core
+    user root
+    group root system
+    oneshot
+    disabled
+    seclabel u:r:vendor_shell:s0
+
+# Reports KernelSU driver presence to logcat (aopc_ksu tag) for ./build.sh
+# test. vendor_shell matches the other aopc-* services, which are proven to
+# start from this rc; permissive boot makes the kallsyms read moot anyway.
+service aopc-ksu-check /vendor/bin/aopc_ksu_check.sh
+    class core
+    user root
+    group root
+    oneshot
+    seclabel u:r:vendor_shell:s0
+
+on early-init
+    # The OpenGL ES version this device advertises. 196610 = 0x30002 = GLES 3.2.
+    #
+    # It is set HERE and not in build.prop because ro.* properties are write-once.
+    # init's PropertySet() refuses to overwrite a property that already exists
+    # ("Read-only property was already set"), and /system/build.prop is loaded before
+    # any rc file is parsed -- so a value in build.prop would be the only value that
+    # could ever exist, and init could never change it.
+    #
+    # early-init is early enough. Both consumers read the property at system_server
+    # start, which is later: PackageManagerService.getSystemAvailableFeatures() turns
+    # it into reqGlEsVersion, and ActivityTaskManagerService caches it in
+    # GL_ES_VERSION. Play Store filters its catalogue by reqGlEsVersion, so this is
+    # the value that decides whether the 3.2 games are offered at all -- with 3.0
+    # the store hides every title that needs 3.2.
+    #
+    # The driver has been 3.2 all along: SurfaceFlinger reports
+    # "OpenGL ES 3.2 Mesa 26.3.1" on this hardware. Only the advertised version
+    # lagged, at 196608 (3.0).
+    setprop ro.opengles.version 196610
+
+    exec_start aopc-select-egl
+
+    # Vulkan HAL, per GPU, in one image -- decided by the render GPU.
+    #
+    # driver.cpp dlopens vulkan.${vendor.aopc.vulkan_hal}.so first and then
+    # vulkan.${ro.hardware.vulkan}.so and vulkan.${ro.board.platform}.so -- the
+    # HAL is chosen purely by NAME, so this decision has to differ between an
+    # NVIDIA machine and every other one.  NVK (vulkan.nouveau) must not load on
+    # Intel or AMD: it would open, find no nouveau device, and the loader would
+    # never fall through to SwiftShader.
+    #
+    # ro.hardware.vulkan is exported_default_prop and domain.te:851 is a
+    # neverallow:
+    #     neverallow { domain -init -vendor_init } exported_default_prop:property_service set;
+    # so aopc_select_egl.sh (vendor_shell) cannot assign it. It publishes its
+    # decision as vendor.aopc.vulkan_hal instead -- nouveau for a nouveau render
+    # GPU, empty for everything else -- and the loader reads that name first
+    # (frameworks/native patch 0009).  exec_start above BLOCKS init until the
+    # script returns, so
+    # the decision lands in early-init, before 'on boot' starts SurfaceFlinger.
+    #
+    # Empty is the correct value for a non-nouveau GPU: those render through
+    # native GL (iris, radeonsi), zink is the only thing that needs Vulkan, and
+    # vulkan.pastel is no longer installed (device.mk) -- it was a CPU rasterizer
+    # that made every app that probed Vulkan succeed and then render in software.
+    # driver.cpp dlopens nothing, the app gets no Vulkan device and falls back to
+    # Mesa GLES. Verified 2026-10-16: the game process maps libEGL_mesa.so,
+    # libGLESv2_mesa.so and libgallium_dri.so with zero pastel/swiftshader hits.
+    #
+    # androidboot.vulkan_hal still overrides: the script honours it before
+    # detecting.
+    #
+    # The relay that turned the decision into ro.hardware.vulkan is gone; the
+    # reason is written where it used to be, below.
+
+# ro.hardware.vulkan is NOT set from here any more, and the relay that used to
+# do it is gone rather than merely commented out.
+#
+# It was:
+#
+#     on property:vendor.aopc.vulkan_hal=intel
+#         setprop ro.hardware.vulkan intel
+#     on property:vendor.aopc.vulkan_hal=nouveau
+#         setprop ro.hardware.vulkan nouveau
+#
+# and it carried the port's own GPU into the DEVICE's answer: the device this
+# image claims to be is a Qualcomm tablet, and a real one says "adreno" for
+# ro.hardware.vulkan (a real mobile device over USB says exactly that).  A property that
+# says "intel" on a device that says "kalama" and "SM8550" is the port telling
+# on itself, and the game's own native code reads it.
+#
+# So the two facts are two properties now.  ro.hardware.vulkan is a build
+# property (device.mk) and it says "adreno"; vendor.aopc.vulkan_hal is the
+# port's own answer and it names the HAL that is on the device -- and the
+# loader reads THAT one first (frameworks/native patch 0009, "the loaders answer
+# with the port's own names").  The loader continues with the next key when a name names a
+# library that is not there, so a boot with no Vulkan driver finds no HAL and
+# an app falls through to GL, exactly as before.
+#
+# The relay is gone because ro.* can only be set once: with the build
+# property in place, the trigger would fail and log an error on every boot.
+
+# ro.hardware.egl is NOT set from here any more, and the relay that used to do
+# it is gone rather than merely commented out.
+#
+# It was `on property:vendor.aopc.gpu=mesa -> setprop ro.hardware.egl mesa`, and
+# it never fired: on the AMD workstation aopc_select_egl.sh ran at early-init and
+# exited 0, and ro.hardware.egl still came back EMPTY -- so libEGL found no
+# implementation and zygote aborted in a loop with no GUI. This rc documents two
+# more property triggers that silently never fired (apexd.status=activated,
+# init.svc.audioserver), so that is the file's known pattern, not a one-off.
+# Anything that must happen on this device hangs off an event trigger or a
+# static build property instead.
+#
+# ro.hardware.egl=adreno is set once in device.mk (PRODUCT_VENDOR_PROPERTIES),
+# and it is the DEVICE's name, not the driver's: the image claims to be a
+# Qualcomm tablet, and a real one says "adreno" there. The driver behind it is
+# Mesa, and vendor.aopc.egl_driver=mesa is the port's own answer to "which
+# implementation", which is the property the port reads.
+#
+# (This comment said "mesa" until 2026-12-13, and device.mk has said "adreno"
+# for longer than that: the scripts are the truth and the comment was wrong.
+# What is true is the part below it -- every branch of aopc_select_egl.sh
+# resolves to Mesa, the image's only EGL implementation, there is no angle and
+# no SwiftShader -- and ro.* is write-once, so a later setprop could not
+# change the answer anyway.)
+
+# The global GLES version cap that used to live here is GONE, and deliberately so.
+#
+# It was:
+#     on property:sys.boot_completed=1
+#         setprop debug.mesa.gles.version.override 3.1
+#
+# That knob is real, not decorative. Mesa reads MESA_GLES_VERSION_OVERRIDE, and on
+# Android os_get_android_option() resolves that name to exactly this property --
+# util/os_misc.c:196-206 lowercases it, turns '_' into '.', and searches the
+# "debug." prefix first. Mesa models every ES context as API_OPENGLES2 with a
+# version number (mesa/main/version.c:583), so the override REPLACED the version of
+# every context created after boot_completed -- including the one a 3.2 game asks
+# for. A game asking for ES 3.2 was handed 3.1.
+#
+# Why it has to go:
+#   * The device now advertises 3.2. Handing out 3.1 contexts would make that a
+#     lie and would defeat the point: a 3.2 game downloaded from Play Store would
+#     find 3.1 and refuse to run.
+#   * A forced version also moves the GLSL version with it, and a pinned GLSL
+#     version is the measured pink-screen failure -- force_glsl_version 310 broke
+#     Shadow Fight 2's intro video (docs/log.md, 2026-10-28). With no override, an
+#     app gets exactly the version it asked for, which is what its shaders were
+#     written against.
+#
+# With the cap gone: an app asking for ES 3.2 gets 3.2, an app asking for 3.0 gets
+# 3.0, and no app is told a version it did not ask for. Mesa has no per-app GLES
+# version knob -- property names cap at 32 chars and drirc has no GLES-version
+# option -- so this is a global setting, and the global setting is now "no cap".
+# The titles that were verified against the old forced 3.1 (Candy Crush, Bad
+# Piggies, Fall Guys) need their startup test re-run on the new image.
+
+# present_fence_not_reliable, set from aopc_select_egl.sh's detection instead of
+# unconditionally in build.prop. Required true on virtio-gpu (QEMU), where the
+# present fence signals early and drm_hwcomposer would otherwise return
+# BAD_DISPLAY and crash SurfaceFlinger; false on a real KMS driver, whose
+# present fence is accurate. Set here as vendor_init because it is a ro.* prop.
+#
+# Event plus property condition, not a bare `on property:` -- the form that has
+# silently failed in this file before (see the ro.hardware.egl note above).
+# post-fs-data is proven here and early enough: drm_hwcomposer (properties.cpp)
+# starts from `class_start hal` inside `on boot`, after this, and nothing reads
+# either value before that.
+on post-fs-data && property:vendor.aopc.hwc.pf_unreliable=1
+    setprop ro.vendor.hwc.drm.present_fence_not_reliable true
+
+on post-fs-data && property:vendor.aopc.hwc.pf_unreliable=0
+    setprop ro.vendor.hwc.drm.present_fence_not_reliable false
+
+# Overlay planes (amdgpu MPO), from aopc_select_egl.sh: 0 on amdgpu (see the note
+# there -- it stops the desktop flicker), 1 otherwise. drm_hwcomposer reads
+# ro.vendor.hwc.use_overlay_planes when it builds the plane set.
+on post-fs-data && property:vendor.aopc.hwc.overlay_planes=0
+    setprop ro.vendor.hwc.use_overlay_planes 0
+
+on post-fs-data && property:vendor.aopc.hwc.overlay_planes=1
+    setprop ro.vendor.hwc.use_overlay_planes 1
+
+on post-fs-data
+    mkdir /data/vendor 0771 root root
+    # Kernel-log capture destination. Not /data/local/tmp: that is
+    # shell_data_file, and the capture runs in vendor_shell because shell -- an
+    # appdomain -- is neverallowed syslog_read.
+    mkdir /data/vendor/pc 0770 root system
+
+    # Start the log capture HERE, from post-fs-data, and not only from the
+    # vendor.aopc.boot=1 trigger further down.
+    #
+    # That trigger does not reliably fire. Five boots in a row on the AMD
+    # workstation produced an empty /data/vendor/pc and an empty
+    # /data/local/tmp, while /data itself was fully populated -- so
+    # post-fs-data ran (these very mkdirs exist on the disk afterwards) and the
+    # boot trigger did not. This rc already documents the same thing happening
+    # to an apexd.status=activated trigger, so it is a pattern here, not a
+    # one-off.
+    #
+    # The cost of that is not a missing convenience. aopc_kmsg_vendor.sh is
+    # `exec cat /dev/kmsg`, the only way the kernel log reaches disk on a
+    # machine with no serial port, and without it a failed boot leaves NO
+    # evidence at all -- five boot cycles were spent learning nothing about why
+    # amdgpu will not bind. post-fs-data is the earliest trigger that is proven
+    # to fire and has /data writable.
+    #
+    # Starting an already-running service is a no-op, so the later trigger is
+    # left in place as a second chance rather than removed.
+    start aopc-kmsg-vendor
+    start aopc-logcat-file
+    start aopc-kmsg-file
+    mkdir /data/vendor/hardware 0771 root root
+
+    # wpa_supplicant's control-socket directory. Its init service runs with
+    #     -O/data/vendor/wifi/wpa/sockets
+    # and it does NOT create the path itself -- it fails to start if the
+    # directory is missing. AOSP already labels /data/vendor/wifi/wpa(/.*)? as
+    # wpa_data_file in system/sepolicy/vendor/file_contexts, so only the mkdir
+    # is needed here, not a file_contexts entry.
+    mkdir /data/vendor/wifi 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
+
+# Relabel /data/aopc once aopc-seed has written it. The files it creates
+# inherit /data's label (system_data_root_file) which no app may read, and
+# file_contexts is only applied by an explicit restorecon. init does it
+# because it is the only domain that may set file contexts. See
+# aopc_runtime.te for the type and the file_contexts rule.
+on property:debug.aopc.seed.done=1
+    restorecon_recursive /data/aopc
+
+on boot
+    # No kernel wakelock here, and none is wanted. Writing /sys/power/wake_lock
+    # needs CAP_BLOCK_SUSPEND, which a vendor rc does not have (commands there
+    # run as vendor_init), and holding the box awake at the kernel level would
+    # be the wrong policy anyway: the display blanks on its own timer
+    # (aopc_seed.sh sets screen_off_timeout) and the machine stays awake
+    # because the framework overlay turns auto-suspend OFF
+    # (config_useAutoSuspend=false), so adb over the network keeps working
+    # while the screen is off.
+    #
+    # It is NOT because sleep_timeout is -1 -- aopc_seed.sh seeds that to 10
+    # minutes, and that timer is a display timer, not a suspend timer. The
+    # machine stays awake because nothing ever asks the kernel to suspend.
+    # Without the overlay the screen going off took the kernel into s2idle,
+    # which this bare-metal PC never comes back from.
+
+    # adb over Ethernet -- most desktops have no USB device-mode controller.
+    setprop service.adb.tcp.port 33445
+
+    # Input device permissions are ueventd's job, not init's -- see
+    # ueventd.aopc.rc, which sets /dev/input/* to 0660 root:input for
+    # every node as it appears. An earlier chmod/chown of /dev/input/event0
+    # lived here: it ran once at boot, covered exactly one node out of the
+    # eight a real PC enumerates, could not apply to anything hotplugged
+    # afterwards, and replaced group 'input' with 'system' on whichever
+    # device happened to be event0.
+
+# Bring-up debugging: stream logcat to the QEMU virtio console (hvc1), which
+# the QEMU harness captures to a file. Userspace crash reasons live in logcat,
+# not dmesg -- init reports only "Service 'x' received SIGABRT" while the cause
+# is invisible on a headless boot.
+#
+# NOT a serial port. There is no serial port on this port: the 8250 driver is
+# not built (config/aopc.fragment), so there is no /dev/ttyS0 and no ttyS1
+# either. The name "logcat-serial" is historical and is kept because the
+# service name appears in existing logs.
+#
+# Uses a shell redirect rather than `logcat -f /dev/hvc1`: -f performs log
+# rotation, which needs a seekable file, so it fails on a character device
+# (that attempt exited with status 1).
+#
+# Remove once adb over the network works.
+# Writes to /dev/hvc0, a virtio-console port that the QEMU harness captures to
+# a file (tools/run-qemu.sh).
+#
+# NOT a 16550 UART. Every byte written to an emulated 16550 is a port write and
+# therefore a VM exit; a full boot's logcat is 120k+ lines, which cost enough
+# exits to starve the guest and trip Android's watchdog with no real deadlock:
+#     Watchdog: *** WATCHDOG KILLING SYSTEM PROCESS:
+#               Blocked in handler on main thread (main) for 67s
+# The main thread was never deadlocked there -- its stack showed ordinary
+# ULocale/Configuration/Resources work. virtio-console carries the same data
+# over a virtqueue at negligible cost, so this can stay on by default.
+# [ -c /dev/hvc1 ] guards the redirect, and it is not cosmetic.
+#
+# /dev/hvc1 exists only under QEMU. On bare metal the shell's "> /dev/hvc1"
+# CREATES A REGULAR FILE in /dev, which is tmpfs -- so logcat streams the whole
+# log into RAM, unbounded, where nothing will ever read it. Measured on the HP
+# laptop five minutes after boot:
+#
+#     -rw------- 1 root root 6052406 /dev/hvc1     (note "-", not "c")
+#
+# growing continuously. That is the same ~109 lines/s cost that made
+# aopc_logcat_file.sh the largest source of jank on this port, except paid into
+# RAM instead of disk and with no diagnostic value whatsoever.
+#
+# oneshot so the immediate exit on hardware is not restarted in a loop. Under
+# QEMU /dev/hvc1 is a real character device, the guard passes, and this behaves
+# exactly as before.
+service logcat-serial /system/bin/sh -c "[ -c /dev/hvc1 ] || exit 0; exec /system/bin/logcat -b all -v threadtime > /dev/hvc1"
+    class core
+    user root
+    group root system log readproc
+    oneshot
+    seclabel u:r:shell:s0
+
+on early-boot
+    start logcat-serial
+
+# Re-start the hal class once apexd has activated all APEXes.
+#
+# init.rc issues `class_start hal` from `on boot`, but apexd is launched
+# asynchronously from `on post-fs-data` ("restart apexd") with no wait. On a
+# fast device apexd wins the race; on a slow one `on boot` runs first and any
+# HAL shipped inside a non-bootstrap APEX is never started -- its .rc is parsed
+# afterwards, so init knows the service but nothing ever starts it.
+#
+# That is what happened to the audio HAL: keymint (bootstrap APEX) was up 13s
+# before /apex/com.android.hardware.audio/etc/...rc was even parsed. The
+# service never ran, so android.hardware.audio.core.IModule/default was never
+# registered, audioserver blocked waiting for it and never published
+# IAudioFlinger, and system_server hung in AudioService's constructor until the
+# watchdog killed it:
+#     init: Control message: Could not find
+#           'aidl/android.hardware.audio.core.IModule/default' for
+#           ctl.interface_start
+#     D AudioSystem: getService: IAudioFlingerService retrieved: 0x0
+#     W Watchdog: *** WATCHDOG KILLING SYSTEM PROCESS: Blocked in handler on
+#                 main thread (main) for 65s
+#       at android.media.AudioSystem.isMicrophoneMuted(Native Method)
+#       at com.android.server.audio.AudioService.<init>
+#
+# class_start skips services that are already running, so this is idempotent
+# and simply picks up whatever arrived late.
+# Bring-up debugging: dump audio HAL service state directly.
+#
+# init's own "starting service" messages go to kmsg early and to logd once it
+# is up, so they are split across two streams and easy to miss. Asking init for
+# the service state is unambiguous: init.svc.<name> is empty if init does not
+# know the service at all, otherwise running/stopped/restarting.
+# The five helpers below run as user shell, not root.
+#
+# They run in the shell domain (seclabel), and a root process in that domain
+# needs CAP_DAC_OVERRIDE for its usual DAC bypass -- which SELinux refuses,
+# because app_neverallows.te forbids an appdomain any capability at all:
+#     avc: denied { dac_override } comm="aopc_kmsg_file.sh" scontext=u:r:shell:s0
+# init then restarts them forever (33 times for aopc-logcat-file in one boot).
+# As the shell user there is no bypass to ask for: shell owns /data/local/tmp,
+# and the log/graphics groups cover /dev/kmsg and screencap.
+service aopc-debug-dump /system_ext/bin/aopc_debug_dump.sh
+    class core
+    user shell
+    group shell system log readproc
+    oneshot
+    disabled
+    seclabel u:r:shell:s0
+
+# Bring-up: dump what SurfaceFlinger actually composited, as a PNG on hvc2.
+#
+# screencap reads SF's output directly, so it works even though nothing
+# reaches the physical framebuffer (see tools/run-qemu.sh for the virtio-gpu
+# scanout limitation) and adb over TCP is refused. Give the UI a moment to
+# draw after boot completes, then capture once.
+# Timed off audioserver rather than sys.boot_completed: that property is never
+# set here (the device reaches LOCKED_BOOT_COMPLETED but not full
+# BOOT_COMPLETED), so a trigger on it never fires. audioserver reaching
+# 'running' is early but proven, so just wait long enough for the UI to draw.
+# No delay argument: the script polls and decides for itself when the screen
+# has something on it. Passing one here overrides that default, and a 60s value
+# left over from the single-shot version put the capture 32s after the harness
+# had already powered the VM off -- with the service still showing [running]
+# and not one line in logcat, which looks exactly like a service that never
+# started.
+service aopc-screencap /system_ext/bin/aopc_screencap.sh
+    class core
+    user shell
+    group shell system graphics
+    oneshot
+    disabled
+    seclabel u:r:shell:s0
+
+# Persist logcat to /data as well. /dev/hvc1 only exists under QEMU, so on real
+# hardware the hvc1 service above produces nothing and a failing boot leaves no
+# evidence at all. Started here rather than at early-boot because /data is not
+# mounted yet then. Read it afterwards with:
+#     sudo mount -o ro /dev/sdX5 /mnt && less /mnt/bootlog.txt
+# Kernel log to /data. On real hardware there is no virtio-console and often
+# no serial port, so the ring buffer is otherwise lost at power-off -- and it
+# is where a display that never lights up gets explained (which DRM driver
+# bound, whether firmware loaded, what connectors and modes exist).
+# The kernel log, captured from vendor_shell. shell cannot do this:
+#     neverallow appdomain kernel:system { syslog_read ... };
+# Let an unused discrete GPU idle. Android has no udev equivalent of the rule a
+# desktop distro uses to set power/control=auto on Optimus-style dGPUs, so the
+# card sits in D0 for the whole boot even when nothing renders on it. Runs at
+# 'on boot' rather than early-init because the drivers have to have bound and
+# the connectors have to have been probed before the discrete card can be told
+# apart from the one driving the panel.
+service aopc-gpu-pm /vendor/bin/aopc_gpu_pm.sh
+    class core
+    user root
+    group root system
+    oneshot
+    disabled
+    seclabel u:r:vendor_shell:s0
+
+# Save the previous boot's kernel panic, if there was one. See
+# /vendor/bin/aopc_pstore_dump.sh: the collectors that normally write the
+# kernel log die with the kernel, so a panic leaves a half-written file and
+# nothing else; pstore is the one thing that outlives it.
+service aopc-pstore-dump /vendor/bin/aopc_pstore_dump.sh
+    class core
+    user root
+    group root system log
+    oneshot
+    disabled
+    seclabel u:r:vendor_shell:s0
+
+service aopc-kmsg-vendor /vendor/bin/aopc_kmsg_vendor.sh
+    class core
+    user root
+    group root system log readproc
+    oneshot
+    seclabel u:r:vendor_shell:s0
+
+service aopc-kmsg-file /system_ext/bin/aopc_kmsg_file.sh
+    class core
+    user shell
+    group shell system log readproc
+    oneshot
+    seclabel u:r:shell:s0
+
+service aopc-logcat-file /system_ext/bin/aopc_logcat_file.sh
+    class core
+    user shell
+    group shell system log readproc
+    oneshot
+    seclabel u:r:shell:s0
+
+# audioserver reaching 'running' is a trigger proven to fire from this rc.
+# apexd.status=activated did NOT fire here, which is itself unexplained and
+# worth revisiting -- init's own wait_for_prop on that property does succeed
+# ("Wait for property 'apexd.status=activated' took 12805ms"), so the property
+# is set; only our trigger on it never ran.
+# Late-boot work, keyed off a property of our own.
+#
+# This used to trigger on init.svc.audioserver=running, which cannot work under
+# enforcing: commands in a vendor rc run as vendor_init, and
+#     avc: denied { read } for property=init.svc.audioserver
+#          scontext=u:r:vendor_init:s0
+#          tcontext=u:object_r:init_service_status_private_prop:s0
+# so the whole block silently never fired -- taking the hal class restart and
+# every bring-up helper with it. vendor.aopc.boot is ours, labelled by
+# sepolicy/property_contexts, and vendor_init may both set and read it.
+on boot
+    setprop vendor.aopc.boot 1
+
+on property:vendor.aopc.boot=1
+    class_start hal
+    start aopc-pstore-dump
+    start aopc-gpu-pm
+    start aopc-debug-dump
+    start aopc-screencap
+    start aopc-logcat-file
+    start aopc-kmsg-file
+    start aopc-kmsg-vendor
+    # The preload installs the sideload-only apps, and it starts HERE rather
+    # than at sys.boot_completed because the install is the slowest thing in
+    # the boot and it does not need the desktop.
+    #
+    # Measured on the port (2026-11-21): the eight apps took 119 s from
+    # sys.boot_completed to the last marker -- and only ~43 s of that was the
+    # installs. The rest was contention: on a fresh /data ART runs its
+    # first-boot dexopt over every system app at boot_completed
+    # (dumpsys package dexopt shows [reason=first-boot]), and the eight
+    # installs' own compiles queued behind it. The user was therefore looking
+    # at a drawer with no apps in it for two minutes.
+    #
+    # At `on boot` the machine is not doing that work yet: init starts the
+    # zygote at zygote-start, and ART's first-boot dexopt waits for
+    # boot_completed. The script waits for the package manager and for user 0
+    # to be unlocked before it installs anything (see aopc_preload.sh).
+    start aopc-preload
+
+# Unmute the ALSA mixer. The SOF/HDA card comes up with its analog outputs
+# muted -- normal for HDA, where alsactl or UCM would do this on a desktop and
+# a vendor HAL's mixer_paths.xml would on a phone. This device has neither, and
+# AOSP's default audio HAL only drives a handful of control names that a SOF
+# topology does not use, so the stream opens, frames are written, and nothing
+# is audible with no error anywhere.
+#
+# vendor_shell, not shell: /dev/snd is audio_device and app.te neverallows any
+# appdomain read or write on it. Needs the audio group for the DAC nodes.
+#
+# Started from sys.boot_completed rather than `on boot`: SOF loads DSP firmware
+# and then a topology before it registers card0, which lands around 3.7s --
+# well after `on boot`. The existing aopc-kmsg-file inventory runs at `on boot`
+# and that is exactly why it kept reporting "sound cards: (none)" even on boots
+# where the card did come up.
+service aopc-audio-setup /vendor/bin/aopc_audio_setup
+    class core
+    user root
+    group root audio
+    oneshot
+    disabled
+    seclabel u:r:vendor_shell:s0
+
+# AOSP already defines `service console` (system/core/rootdir/init.rc), with
+# an identical command and seclabel, so naming ours `console` too makes init
+# log `ignored duplicate definition of service 'console'` and keep AOSP's.
+# That line is noise, not a failure — but the installer's `stop console`
+# below would then stop AOSP's shell, not ours, so the name matters. Named
+# `aopc-console` so both services exist and ours is the one we stop.
+service aopc-console /system/bin/sh
+    class core
+    console
+    disabled
+    user shell
+    group shell log readproc
+    seclabel u:r:shell:s0
+    setenv HOSTNAME console
+
+# Android-x86 style virtual consoles: root shells on tty2/tty3, GUI stays on
+# the boot VT. The kernel switches VTs natively on Alt+Fn (CONFIG_VT=y +
+# fbcon are already in the build) -- no framework code needed: Alt+F2/F3
+# drops to a text shell, Alt+F1 (or F7) returns to the GUI. stdio is wired
+# inside aopc_console_tty.sh: init passes service args space-separated with NO
+# quote processing, so an inline `sh -c` arrives with literal quotes and the
+# service dies instantly (restart loop) -- hence the wrapper script.
+service console-tty2 /system_ext/bin/aopc_console_tty.sh tty2
+    class core
+    user shell
+    group shell log readproc
+    seclabel u:r:shell:s0
+    setenv HOSTNAME console
+
+service console-tty3 /system_ext/bin/aopc_console_tty.sh tty3
+    class core
+    user shell
+    group shell log readproc
+    seclabel u:r:shell:s0
+    setenv HOSTNAME console
+
+on property:sys.boot_completed=1
+    start aopc-seed
+    start aopc-audio-setup
+    # aopc-preload is NOT here: it starts at `on boot`, so the sideload-only
+    # apps are installed while the machine is still booting instead of after
+    # the user is already at the desktop. The block above says why.
+
+    # The control daemon comes after aopc-seed, because the seed writes the uid map
+    # the daemon authorises connections against. The order is not load-bearing -- the
+    # daemon re-reads the map on every accept -- but a daemon that starts first would
+    # refuse the first connection for want of a map.
+    start aopc-control
+
+
+# There is NO trigger that sets the Mesa driver override any more.
+#
+# It used to be there, and it was the port's rule: force zink wherever a
+# Vulkan HAL existed, so the apps got GLES on top of ANV or NVK, and pull
+# the override back to the card's own driver when SurfaceFlinger restarted.
+# The measurement said that is the wrong way round -- on the live Intel port
+# the card's own driver beat zink-over-ANV by 25-60% on vertex-bound work
+# and by about 2.6% on fill-bound work -- and the Vulkan path does not need it:
+# a game that asks for Vulkan gets ANV, NVK or RADV directly, through the
+# Android Vulkan HAL, with no translation anywhere.
+#
+# So the GLES path is the card's own driver everywhere it can be: iris on
+# Intel, radeonsi on AMD, r600 on pre-GCN AMD, crocus on Intel Gen3-7, virgl
+# on virtio-gpu.
+#
+# Mesa's own loader still picks zink on the NVIDIA cards where the
+# alternative is a broken one (Turing and later, where nouveau's GL driver
+# faults: GSP engine exceptions, then EGL_BAD_ALLOC), and that is the
+# loader's decision, made per device, not the port's.
+#
+# aopc_select_egl.sh still publishes vendor.aopc.mesa_renderer, and it
+# answers "native" for every device: the property is what the port's own
+# tools read, and the rule it encodes is the one above.
+
+on property:ro.debuggable=1
+    start aopc-console
+
+# --- Installer -------------------------------------------------------------
+#
+# Copies this image onto the machine's internal disk, giving userdata whatever
+# space is left. See aopc_install.sh for what it does and what stops it.
+#
+# Dormant unless the GRUB "Install" entry was chosen: that entry is the only
+# thing that sets ro.boot.aopc_install, so a normal boot never starts this and
+# the script exits immediately if it is started by hand without the flag.
+#
+# `console` hands the service /dev/console, which the install entry points at
+# tty0 so the machine's own screen shows it. Without that the installer would
+# be prompting for confirmation somewhere nobody is looking.
+#
+# seclabel is REQUIRED, and leaving it out is why this service silently never
+# ran. The comment that used to sit here said omitting it was deliberate, so the
+# installer would "run in init's context" -- that is not what init does. With no
+# seclabel, Service::Start() calls ComputeContextFromExecutable() and returns its
+# error before it logs "starting service", so a failure there produces no
+# "starting service" line, no execve error, and no service: the exact silence
+# seen here across several boots. Every other service in this file carries one;
+# this was the only exception, and it was the odd one out for no good reason.
+#
+# vendor_shell matches aopc-kmsg-vendor, which is proven to start from this rc.
+# The domain does not hold raw block-write permission, which does not matter:
+# the install entry boots permissive precisely so this one program can do what
+# no shipped domain should be able to.
+service aopc-installer /system_ext/bin/aopc_install.sh
+    class core
+    user root
+    group root
+    seclabel u:r:vendor_shell:s0
+    console
+    oneshot
+    disabled
+
+# Keep the text console readable for the whole install.
+#
+# /dev/console being tty0 is only half of it. SurfaceFlinger takes DRM master
+# the moment it starts and paints the display, so the framebuffer console --
+# and the prompt sitting on it -- disappears behind a boot animation and then a
+# launcher. The installer would still be waiting for input the user cannot see.
+#
+# `stop` before class_start reaches them is what prevents that: this trigger
+# runs from queue_property_triggers_action in late-init, and marks each service
+# disabled so the later `class_start main` skips it. This boot therefore never
+# brings up the UI, which is correct -- it exists to run the installer and
+# reboot, and nothing else on it needs a display.
+# Anchored to events, not to the property alone.
+#
+# `on property:ro.boot.aopc_install=1` looks right and does nothing. It is the
+# third bare property trigger in this file to silently never fire -- see the
+# notes above on init.svc.audioserver and apexd.status -- and the failure is
+# indistinguishable from a working trigger whose service exits quietly: init
+# logs nothing, because from its point of view no action was ever queued.
+# The cost here was a boot that reached the desktop with no installer and no
+# evidence either way, twice.
+#
+# An event trigger with a property condition is the form that does fire, and
+# `on boot` is already proven in this file (it is what sets vendor.aopc.boot).
+# Splitting across two events is deliberate, because the ordering matters and
+# init.rc fixes it: late-init runs post-fs-data, then zygote-start, then boot,
+# and class_start core (surfaceflinger) sits inside boot. Stopping both at
+# post-fs-data therefore marks them disabled BEFORE anything tries to start
+# them, which is what keeps the framebuffer console the installer prompts on.
+# Doing it at boot would race class_start and could leave a half-started UI
+# holding the display.
+#
+# `console` is the third one, and it is the one that actually eats keystrokes.
+# AOSP init.rc runs `service console /system/bin/sh` with the `console` option
+# whenever ro.debuggable=1, which is always true on a userdebug build. That
+# shell and the installer then hold the SAME /dev/console open and both read
+# it, so the user's typing is split between two readers: the shell takes some
+# bytes, the installer gets the rest. It shows up as a "console:/ $" prompt
+# sharing the screen, and as a typed ERASE arriving as RASE or AS -- which
+# looked like serial timing and was not.
+on post-fs-data && property:ro.boot.aopc_install=1
+    stop surfaceflinger
+    stop zygote
+    stop aopc-console
+
+on boot && property:ro.boot.aopc_install=1
+    # Stop the console shell AGAIN, and this time last.
+    #
+    # The post-fs-data block above already stops it, and that is not enough:
+    # this same file starts it from `on property:ro.debuggable=1`, a bare
+    # property trigger, which init runs from queue_property_triggers during
+    # late-init -- i.e. AFTER post-fs-data. So the shell was killed and then
+    # immediately restarted by us, and went on sharing /dev/console with the
+    # installer, taking the first byte of every line the user typed: ERASE
+    # arrived as RASE, three times in a row.
+    #
+    # `boot` runs after late-init's property triggers, so a stop here is the
+    # last word. It stays in post-fs-data as well, to keep the shell off the
+    # screen for the whole install rather than only from boot onwards.
+    stop aopc-console
+    start aopc-installer
+
+# KernelSU presence report, every boot (logcat aopc_ksu tag + vendor.aopc.ksu).
+# oneshot, instant, no dependencies past /system_ext being mounted.
+on boot
+    start aopc-ksu-check
+
+# Sideload-only apps (vendor/preload) installed as user apps, once each.
+# shell domain, like adb shell pm install; the script itself is idempotent.
+service aopc-preload /system_ext/bin/aopc_preload.sh
+    class core
+    user shell
+    group shell
+    oneshot
+    disabled
+    seclabel u:r:shell:s0
+
+# First-boot root seeding (Termux prefix). user root +
+# seclabel shell: shell may exec system files (unzip) and uid 0 bypasses DAC;
+# permissive SELinux logs the rest instead of enforcing. (No seclabel does
+# NOT mean init context -- init refuses the service outright.) The script
+# logs its own uid/context (logcat aopc_seed) so the assumption stays verified.
+service aopc-seed /system_ext/bin/aopc_seed.sh
+    class core
+    user root
+    group root
+    oneshot
+    disabled
+    seclabel u:r:shell:s0
+
+# The port's control socket. The Games Manager asks it to write the runtime Mesa
+# drirc and to change the device's ro.* properties; both need root, and the app
+# cannot write /data/aopc itself (the policy gives appdomain read there and
+# nothing more).
+#
+# It runs in INIT's context, and two neverallows force that rather than a choice:
+# the app is a core domain and may not connect to a vendor-domain socket
+# (system/sepolicy/private/domain.te:1015), and only init may write
+# /dev/__properties__ (the neverallow on properties_serial). init's own rules
+# already cover its own unix stream socket, so the daemon needs no socket policy
+# of its own -- see sepolicy/private/aopc_runtime.te for the file side.
+#
+# It is NOT a oneshot. The daemon serves connections for the life of the boot, so
+# init must keep it running and restart it if it dies.
+service aopc-control /vendor/bin/aopc_control
+    class core
+    user root
+    group root
+    disabled
+    seclabel u:r:init:s0

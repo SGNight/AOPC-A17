@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The calendar widget.
+
+  updatePeriodMillis is 30 minutes because the platform clamps anything shorter to 30
+  minutes anyway: a widget cannot ask for more often than that.
+
+  Today's date is a number, a weekday and a month: it needs ~150dp of width and ~130dp of
+  height, and declaring that as the resize floor is what stops a launcher from shrinking
+  the widget into a clipped number.
+
+  One cell wide and one cell tall: the date is a handful of lines, and a card twice as wide
+  says the same thing twice as slowly.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/aopc_widget_calendar_description"
+    android:initialLayout="@layout/widget_aopc_shell"
+    android:minHeight="65dp"
+    android:minResizeHeight="130dp"
+    android:minResizeWidth="150dp"
+    android:minWidth="75dp"
+    android:previewLayout="@layout/widget_aopc_calendar_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="1"
+    android:targetCellWidth="1"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

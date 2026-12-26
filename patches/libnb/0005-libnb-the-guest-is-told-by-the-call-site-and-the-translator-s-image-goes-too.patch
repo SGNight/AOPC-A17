@@ -1,0 +1,244 @@
+From 726f7b93525d9d0a87b630dd9b7c170611592aa4 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:49:55 +0530
+Subject: [PATCH] libnb: the guest is told by the call site, and the
+ translator's image goes too
+
+The maps rewrite counts the eligible modules the anti-cheat sees, and the count is told to the guest by the call site.
+
+This commit also carries the fix for the break it introduced: the local 'const bool eligible' shadowed the 'long* eligible' parameter of CountEligible, so '(*eligible)++' did not compile and 'm libnb' stopped.  The fix belongs to the commit that introduced the shadowing, so it is here -- the branch is local only and nothing downstream depends on it.
+---
+ include/nb_maps.h |  10 +++-
+ src/nb_maps.cpp   | 146 ++++++++++++++++++++++++++++++++++++++++------
+ 2 files changed, 134 insertions(+), 22 deletions(-)
+
+diff --git a/include/nb_maps.h b/include/nb_maps.h
+index cac0e8b..0831cb5 100644
+--- a/include/nb_maps.h
++++ b/include/nb_maps.h
+@@ -20,9 +20,13 @@
+  * takes the translator's read with it and the game dies inside libhoudini
+  * (measured 2026-11-14: the game is dead at t=2 s).
+  *
+- * The shim can tell them apart: the guest opens "/proc/self/maps" and the
+- * translator opens "/proc/<pid>/maps", and the two paths are different
+- * strings by the time the syscall is made.
++ * The shim can tell them apart, but NOT by the path: the traced game
++ * read its own maps under three names -- "/proc/self/maps",
++ * "/proc/<pid>/maps" and "/proc/self/smaps" -- and the translator reads
++ * the pid form itself.  What tells the two readers apart is the CALL
++ * SITE: the translator's C library reads the maps at one offset inside
++ * the translator's image, and the guest's calls come through the
++ * translator's guest stubs, at any other offset.
+  *
+  * SPDX-License-Identifier: Apache-2.0
+  */
+diff --git a/src/nb_maps.cpp b/src/nb_maps.cpp
+index e911ae4..5dd572b 100644
+--- a/src/nb_maps.cpp
++++ b/src/nb_maps.cpp
+@@ -25,9 +25,13 @@
+  * takes the translator's read with it and the game dies inside libhoudini
+  * (measured 2026-11-14: dead at t=2 s).
+  *
+- * The shim can tell them apart: the guest opens "/proc/self/maps" and the
+- * translator opens "/proc/<pid>/maps", and the two are different strings
+- * by the time the syscall is made.
++ * The shim can tell them apart, but NOT by the path: the traced game
++ * read its own maps under three names -- "/proc/self/maps",
++ * "/proc/<pid>/maps" and "/proc/self/smaps" -- and the translator reads
++ * the first-named-under-a-pid form itself.  What tells the two readers
++ * apart is the CALL SITE: the translator's C library reads the maps at
++ * one offset inside the translator's image, and the guest's calls come
++ * through the translator's guest stubs, at any other offset.
+  *
+  * THE RULE
+  *
+@@ -37,10 +41,13 @@
+  * .../dalvik-cache/x86_64/ and its oat under .../oat/x86_64/, and a
+  * phone's say "arm64").
+  *
+- * The translator's own image is KEPT: the translator looks for itself in
+- * the maps, and a maps without libhoudini.so is a maps it cannot parse.
+- * One x86 module out of five hundred is under both thresholds (the ratio
+- * wants 11 %, the count wants twenty), so keeping it costs nothing.
++ * Nothing is kept for the translator's sake.  The translator reads the
++ * HOST's maps -- it opens "/proc/<pid>/maps", not "/proc/self/maps" --
++ * so it finds its own libraries whatever the guest is told.  And the
++ * translator's own image is an x86_64 ELF: the anti-cheat's first scan
++ * counts every eligible module that is x86, and ONE hit is enough
++ * (the library's own code, 0x28bec4: the machine 62 or 3 writes the
++ * flag and the scan stops there).
+  *
+  * SPDX-License-Identifier: Apache-2.0
+  */
+@@ -137,9 +144,17 @@ bool StartsWith(const char* path, size_t len, const char* prefix) {
+   return len >= n && memcmp(path, prefix, n) == 0;
+ }
+ 
+-// The maps, by path: "/proc/self/maps" and "/proc/<pid>/maps".
++// The maps, by path.
++//
++// The file has more than one name, and the guest uses more than one of
++// them: the traced game opened "/proc/self/maps" (nine times),
++// "/proc/<pid>/maps" (its OWN pid, six times) and "/proc/self/smaps"
++// (once).  "/proc/self/smaps" carries the same mappings as the maps, with
++// more fields per line, so a walk of it finds the same modules.
+ bool IsMapsPath(const char* path) {
+-  return StartsWith(path, strlen(path), "/proc/") && EndsWith(path, strlen(path), "/maps");
++  const size_t len = strlen(path);
++  if (!StartsWith(path, len, "/proc/")) return false;
++  return EndsWith(path, len, "/maps") || EndsWith(path, len, "/smaps");
+ }
+ 
+ // Does this buffer hold the maps?
+@@ -189,11 +204,29 @@ bool LooksLikeMaps(const char* buf, long len) {
+   return perms == 4;
+ }
+ 
+-// The GUEST's own maps: the guest opens "/proc/self/maps" and the
+-// translator opens "/proc/<pid>/maps".  The two paths are what tells the
+-// two readers apart.
+-bool IsGuestMapsPath(const char* path) {
+-  return strncmp(path, "/proc/self/maps", 14) == 0;
++// The translator's own read of the maps, and the call site it makes.
++//
++// The two readers are told apart by WHERE the call comes from, not by
++// what the file is called:
++//
++//   the translator's C library (libtcb.so, the one the host's own code
++//   and the translator itself call through) reads the maps at THIS
++//   offset inside the translator's image -- and it needs the host's own
++//   libraries out of it, because the guest's libc is bridged to them;
++//
++//   the GUEST's own calls come through the translator's guest stubs, at
++//   any other offset -- and the guest may ask for the very same file
++//   under any of its names.
++//
++// So the path cannot be the discriminator: the traced game read its own
++// maps as "/proc/self/maps", as "/proc/<pid>/maps" and as
++// "/proc/self/smaps", and only the first of the three names was being
++// filtered.  The call site is the discriminator.
++constexpr unsigned long kTranslatorMapsSite = 0x2a5d37;
++
++// Is this call the translator's own read of the maps?
++bool IsTranslatorMapsCall(unsigned long site) {
++  return site == kTranslatorMapsSite;
+ }
+ 
+ // The path field of a maps line: the sixth field, running to the end of the
+@@ -312,10 +345,19 @@ bool FdIsGuest(int fd) {
+ // path ends with ".so" or ".oat", or starts with "/data/" or "/dev/", and
+ // what is counted is the file's architecture.
+ bool IsX86Mapping(const char* path, size_t len) {
+-  // The translator's own image is kept: the translator looks for itself in
+-  // the maps, and a maps without libhoudini.so is a maps it cannot parse.
+-  if (EndsWith(path, len, "/libhoudini.so")) return false;
+-
++  // NOTHING is kept for the translator's sake.
++  //
++  // The translator finds its own libraries in the HOST's maps: it opens
++  // "/proc/<pid>/maps" and reads that file, and that read is not the one
++  // this file rewrites -- the guest opens "/proc/self/maps", and the two
++  // are told apart by the path (see IsGuestMapsPath).  So the translator
++  // still finds itself, whatever the guest sees.
++  //
++  // The translator's own image is an x86_64 ELF, and the anti-cheat's
++  // scan 1 counts every eligible module that is x86 -- ONE is enough:
++  // the flag goes up on the first hit (measured: the library's own code,
++  // 0x28bec4: the machine 62 or 3 writes the flag and stops).
++  //
+   // A path that says "x86" is a tell on its own, whether or not the file
+   // behind it is an ELF.
+   for (size_t i = 0; i + 3 <= len; i++) {
+@@ -356,6 +398,51 @@ bool IsX86Mapping(const char* path, size_t len) {
+   return machine == kMachineX86_64 || machine == kMachineX86;
+ }
+ 
++// The eligible set, and what is left in it that is x86.
++//
++// The anti-cheat's first scan walks the mappings, keeps the ones whose path
++// ends with ".so" or ".oat", and asks each of them what architecture it
++// is: the FIRST one that says x86 writes the flag (measured: the
++// anti-cheat's own code, 0x28bec4).  So the question the port has to
++// answer is not "how many lines were dropped" but "is any x86 module
++// left in the guest's own view" -- and that is what this counts.
++long g_maps_eligible;
++long g_maps_eligible_x86;
++long g_maps_reported_x86;
++
++// The machine of a path, from the cache or from the file.
++int MachineOfPath(const char* path, size_t len) {
++  const uint64_t hash = HashBytes(path, len);
++  bool found = false;
++  const int cached = MachineCached(hash, &found);
++  if (found) return cached;
++  const int machine = FileMachine(path, len);
++  MachineCachePut(hash, machine);
++  return machine;
++}
++
++// Count the eligible modules in a maps text, and the x86 ones among them.
++void CountEligible(const char* buf, long len, long* eligible, long* x86) {
++  long i = 0;
++  while (i < len) {
++    long eol = i;
++    while (eol < len && buf[eol] != '\n') eol++;
++    const long line_len = eol - i;
++    const char* line = buf + i;
++    size_t plen = 0;
++    const char* path = LinePath(line, static_cast<size_t>(line_len), &plen);
++    if (path != nullptr && plen > 0) {
++      const bool is_eligible = EndsWith(path, plen, ".so") || EndsWith(path, plen, ".oat");
++      if (is_eligible && !StartsWith(path, plen, "/dev/")) {
++        (*eligible)++;
++        const int machine = MachineOfPath(path, plen);
++        if (machine == kMachineX86_64 || machine == kMachineX86) (*x86)++;
++      }
++    }
++    i = eol + 1;
++  }
++}
++
+ // The maps without the x86 modules.
+ //
+ // The lines that are dropped are dropped WHOLE, with their newline: the
+@@ -431,9 +518,15 @@ long MapsAfter(long nr, long a1, long a2, long a3, long retaddr, long result) {
+     if (p < 0x10000UL || p >= 0x0000800000000000UL) return result;
+ 
+     if (!IsMapsPath(path)) return result;
+-    const bool guest = IsGuestMapsPath(path);
++    const bool guest = !IsTranslatorMapsCall(site);
+     info_print("the maps open: site=0x%lx path=%s guest=%d", site, path, guest ? 1 : 0);
+     if (result >= 0) RememberFd(static_cast<int>(result), guest);
++    if (guest) {
++      // A new walk of the maps starts here: the counts below belong to it.
++      g_maps_eligible = 0;
++      g_maps_eligible_x86 = 0;
++      g_maps_reported_x86 = 0;
++    }
+     return result;
+   }
+ 
+@@ -467,6 +560,21 @@ long MapsAfter(long nr, long a1, long a2, long a3, long retaddr, long result) {
+ 
+     g_maps_reads++;
+     g_maps_dropped_last = dropped;
++
++    // What the guest's own view still holds: the anti-cheat's first scan
++    // counts these, and the FIRST x86 module among them writes the flag.
++    long eligible = 0;
++    long eligible_x86 = 0;
++    CountEligible(buf, out, &eligible, &eligible_x86);
++    g_maps_eligible += eligible;
++    g_maps_eligible_x86 += eligible_x86;
++    if (g_maps_eligible_x86 > g_maps_reported_x86) {
++      g_maps_reported_x86 = g_maps_eligible_x86;
++      info_print("the guest's maps STILL hold an x86 module: %ld of %ld eligible "
++                 "module(s) are x86 (site=0x%lx)",
++                 g_maps_eligible_x86, g_maps_eligible, site);
++    }
++
+     if (g_maps_reads <= 3 || (g_maps_reads % 64) == 0) {
+       info_print("the maps the guest reads: %ld line(s) kept, %ld x86 line(s) dropped "
+                  "(read %ld of %ld byte(s), site=0x%lx)",

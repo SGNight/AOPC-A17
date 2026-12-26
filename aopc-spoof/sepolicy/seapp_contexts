@@ -1,0 +1,28 @@
+# Termux gets its own domain (termux_app.te) instead of stock platform_app: the
+# W^X exec exemption for its bootstrap/shell must not leak to every
+# platform-signed app.
+#
+# MATCHED BY PACKAGE NAME ONLY (changed 2026-11-14). Termux used to be a
+# platform-signed system app, so this entry said seinfo=platform as well.
+# It is a user app now and carries its OWN upstream signature, so seinfo no
+# longer matches -- and an entry that names a domain but never matches would
+# leave Termux in the stock untrusted_app domain, where the W^X exemption
+# does not exist: the app would install and then never start a shell
+# (termux/termux-app#2445, "denied { execute_no_trans }" on
+# .../files/usr/bin/login). The package name is unique on the device, so
+# matching on it alone is enough.
+user=_app name=com.termux domain=termux_app type=app_data_file levelFrom=user
+
+# The Games Manager gets its own domain (aopc_keymapper.te) for the same reason,
+# and for one more: it is a privileged app, and AOSP neverallows every
+# privileged app from connecting to init's unix stream socket -- where the
+# port's control daemon lives. aopc_keymapper.te has the whole argument.
+#
+# isPrivApp=true and type=privapp_data_file: the app is installed as a
+# privileged app -- the module says privileged: true -- and the label follows
+# the install path. The overlay's Back button needed INJECT_EVENTS, which is
+# signature|privileged and is refused to a privileged app that is not on an
+# allowlist; that button is gone (2026-12-25) and nothing in the app asks for
+# a privileged permission now, so the allowlist entry went with it. Only the
+# SELinux domain changes.
+user=_app isPrivApp=true seinfo=platform name=com.aopc.keymapper domain=aopc_keymapper type=privapp_data_file levelFrom=user

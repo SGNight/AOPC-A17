@@ -1,0 +1,94 @@
+From 0447e5cc033407302ec9efc39a5dd57f7cad0f17 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 09:41:17 +0530
+Subject: [PATCH] netd: the API 37 rows cover the 7.3 kernel too
+
+The port boots a mainline 7.3 kernel on an API 37 platform, and the table
+in bpf/progs/netd.c leaves that pair uncovered.  Its 7.3 rows start at API
+38 (27Q2), and its API 37 rows stop below 7.3:
+
+    DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 7_3, INF, 27Q2, MAXAPI)
+    DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 6_12_75, 7_3, 26Q2, MAXAPI)
+
+So netbpfload skips the program, and says so:
+
+    NetBpfLoad: skipping prog ingress_stats: api 3723 is outside required range [3800, 65536)
+    NetBpfLoad: skipping prog ingress_stats: kernel version 0x7030009 is outside required range [0x60c004b, 0x7030000)
+
+libnetd_updatable_init() then looks for the pin that is not there:
+
+    NetdUpdatable: libnetd_updatable_init: Failed: Failed to get program from
+    /sys/fs/bpf/netd_shared/prog_netd_ingress_stats: No such file or directory
+
+and aborts.  That abort is what netd1shot is for: netd.rc gives the service
+reboot_on_failure reboot,netd1shot-fail, so the port rebooted itself 47
+seconds into the boot -- and the real netd, which calls the same
+libnetd_updatable_init(), would abort in turn.
+
+The r1 base had the row this port needs:
+
+    DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 6_18, INF, 26Q2, MAXAPI)
+
+Add the 7.3 row for API 37 (26Q2) up to 27Q2, the window this platform
+answers in, with the program body upstream's own 7.3 row uses: KVER_7_3 and
+no tcpAccECN, because the AccECN window stops at 7.3.  The upper bound keeps
+the two rows from overlapping once the platform moves to API 38.
+getsockopt and setsockopt are skipped on the same kernel range, and
+BpfHandler::initPrograms() aborts on those too, so they get the same row.
+
+Change-Id: I8be7c693d81e1cca7d41261b4cb72c6828b967e9
+---
+ bpf/progs/netd.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/bpf/progs/netd.c b/bpf/progs/netd.c
+index d24548a7ab..49b96b9c54 100644
+--- a/bpf/progs/netd.c
++++ b/bpf/progs/netd.c
+@@ -1086,6 +1086,17 @@ function long bpf_traffic_account(struct __sk_buff* skb,
+ 
+ // ----- ingress/stats -----
+ 
++// Android 26Q2+ 7.3+ (full featured + without tcpAccECN)
++// The port runs a mainline 7.3 kernel on an API 37 platform, and this table
++// leaves that pair uncovered: the 7.3 row below starts at API 38 (27Q2) and
++// the API 37 rows stop below 7.3.  netbpfload then skips the program,
++// libnetd_updatable_init() aborts on the missing pin, and netd1shot's
++// reboot_on_failure turns that abort into a reboot of the whole port.
++DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 7_3, INF, 26Q2, 27Q2)
++(struct __sk_buff* skb) {
++    return bpf_traffic_account(skb, INGRESS, KVER_7_3, API(26Q2));
++}
++
+ // Android 27Q2+ 7.3+ (full featured + without tcpAccECN)
+ DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 7_3, INF, 27Q2, MAXAPI)
+ (struct __sk_buff* skb) {
+@@ -1558,6 +1569,12 @@ function long inet_getsockopt(struct bpf_sockopt *ctx,
+     return BPF_ALLOW;
+ }
+ 
++// Android 26Q2+ 7.3+ (see the ingress/stats row above)
++DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 7_3, INF, 26Q2, 27Q2)
++(struct bpf_sockopt *ctx) {
++    return inet_getsockopt(ctx, KVER_7_3, API(26Q2));
++}
++
+ DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 7_3, INF, 27Q2, MAXAPI)
+ (struct bpf_sockopt *ctx) {
+     return inet_getsockopt(ctx, KVER_7_3, API(27Q2));
+@@ -1667,6 +1684,12 @@ function long inet_setsockopt(struct bpf_sockopt *ctx,
+     return BPF_ALLOW;
+ }
+ 
++// Android 26Q2+ 7.3+ (see the ingress/stats row above)
++DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 7_3, INF, 26Q2, 27Q2)
++(struct bpf_sockopt *ctx) {
++    return inet_setsockopt(ctx, KVER_7_3, API(26Q2));
++}
++
+ DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 7_3, INF, 27Q2, MAXAPI)
+ (struct bpf_sockopt *ctx) {
+     return inet_setsockopt(ctx, KVER_7_3, API(27Q2));
+-- 
+2.56.1
+

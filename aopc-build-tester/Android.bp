@@ -1,0 +1,32 @@
+// The AOPC Build Tester as preload data (NOT a system app -- see below).
+//
+// The tester is the port's own instrument, and it is an arm64 APK with an
+// arm64 native library: that is the whole point of it. It has to run in the
+// GUEST, through the translator, because that is the process a game runs in,
+// and the only process in which ART asks the native bridge for os.arch.
+//
+// A system app cannot be that. The product is x86_64, so a system app is
+// installed as an x86_64 package, and an x86_64 package carrying an arm64
+// library is not something PackageManager can install: the primary ABI is
+// chosen from the APK's own libs, and a package with no x86_64 library at
+// all is rejected. The port's own answer for exactly this case is the
+// preload directory: the APK rides in /vendor/etc/preload/ byte-identically,
+// and aopc_preload.sh pm-installs it as a USER app on first boot, where
+// PackageManager extracts the native library for it.
+//
+// prebuilt_etc copies the file byte for byte, so the probe keeps its own
+// certificate -- the same one the tree's build.sh signs it with, and the same
+// one it keeps between builds (the keystore lives next to the script, because
+// a fresh key means the device refuses the rebuild as an update of the
+// installed package).
+//
+// The APK is BUILT, not fetched: tools/stage-aopcbuildtester.sh runs
+// aopc-build-tester/build.sh and stages the result next to this file. There
+// is no binary in git.
+prebuilt_etc {
+    name: "AopcBuildTester.preload",
+    src: "AopcBuildTester.apk",
+    filename: "AopcBuildTester.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}

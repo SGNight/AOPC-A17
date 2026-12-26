@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The calendar's body: today's date.
+
+  The month grid was a third of a screen of bare numbers, and the widget is about the
+  today, not about the month. What is left is the date itself: the day as the one number
+  a card is about, the weekday under it, and the month under that.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:gravity="center"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/aopc_widget_calendar_day"
+        style="@style/AopcWidgetDisplay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content" />
+
+    <TextView
+        android:id="@+id/aopc_widget_calendar_weekday"
+        style="@style/AopcWidgetValue"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp" />
+
+    <TextView
+        android:id="@+id/aopc_widget_calendar_month"
+        style="@style/AopcWidgetLabel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content" />
+
+    <!-- The dot under the day, when the day has an event in the device's calendar. -->
+    <ImageView
+        android:id="@+id/aopc_widget_calendar_dot"
+        android:layout_width="6dp"
+        android:layout_height="6dp"
+        android:layout_marginTop="4dp"
+        android:contentDescription="@null"
+        android:src="@drawable/aopc_widget_dot" />
+</LinearLayout>

@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Framework config overrides for the bare-metal x86_64 PC target.
+
+  Desktop windowing. AOSP ships every one of these off by default because the
+  reference devices are phones; a PC with a keyboard, a mouse and a 2560x1600
+  panel is the case they exist for. device/generic/goldfish/tablet does the same
+  two, and this adds the ones that only make sense when the device really is a
+  desktop.
+-->
+<resources>
+    <!-- Desktop mode itself. Without this the whole feature is inert no matter
+         what else is set. -->
+    <bool name="config_isDesktopModeSupported">true</bool>
+
+    <!-- The built-in panel can host desktop sessions. On a phone this is false
+         because the small screen only hosts desktops when an external monitor
+         is attached; here the internal display IS the desktop. -->
+    <bool name="config_canInternalDisplayHostDesktops">true</bool>
+
+    <!-- Expose the developer-options toggle too, so desktop mode can be turned
+         off at runtime without a rebuild while this is being brought up. -->
+    <bool name="config_isDesktopModeDevOptionSupported">true</bool>
+
+    <!-- Enter desktop mode by default rather than starting fullscreen and
+         waiting to be asked. This is the difference between "a tablet that can
+         do windows" and "a desktop". -->
+    <bool name="config_enterDesktopByDefaultOnFreeformDisplay">true</bool>
+
+    <!-- Show the home screen (and its wallpaper) behind floating windows, which
+         is what makes it read as a desktop rather than a blank void. -->
+    <bool name="config_showHomeBehindDesktop">true</bool>
+
+    <!-- Freeform window management & multi-window desktop support -->
+    <bool name="config_freeformWindowManagement">true</bool>
+    <bool name="config_supportsMultiWindow">true</bool>
+    <bool name="config_supportsSplitScreenMultiWindow">true</bool>
+
+    <!-- SQLite cursor window size, in KB. The platform default is 2048, and
+         F-Droid crashed against it as soon as its index was downloaded (it is
+         no longer bundled; the mechanism below is the reason to keep the value
+         raised, and it is not app-specific):
+
+           SQLiteBlobTooBigException: Row too big to fit into CursorWindow
+               requiredPos=0, totalRows=8
+             at org.fdroid.database.VersionDaoInt_Impl.getVersionsInternal
+             at org.fdroid.database.DbUpdateChecker.getUpdatableApps
+
+         A single row of F-Droid's Version table exceeded 2MB. The table
+         carries whatsNew, antiFeatures, nativecode and features per version,
+         and the localised changelogs of a widely translated app are enough on
+         their own. Only eight rows were being read, so this was one oversized
+         row rather than a large result set, and no paging on F-Droid's side
+         would have avoided it.
+
+         2048 is a phone-era figure and this machine has 32GB of RAM, so the
+         default is conservative by about four orders of magnitude here. 8192
+         gives real headroom rather than moving the cliff slightly further away.
+         The window is allocated per cursor and only for the duration of a
+         query, so the cost is bounded by how many cursors are open at once.
+
+         Not specific to F-Droid: any app reading a row bigger than 2MB hits
+         this, and a desktop with this much memory has no reason to keep the
+         phone default. -->
+    <integer name="config_cursorWindowSize">8192</integer>
+
+    <!-- Refresh-rate policy: sit at the panel's own top rate and never switch.
+         GENERIC, no hardcoded Hz.
+
+         On this AMD Phoenix laptop the 2560x1600 panel exposes its 120Hz and
+         60Hz modes in DIFFERENT mode groups (dumpsys SurfaceFlinger:
+         "primary (120 120)" is group 1/2, the 60Hz mode is group 3). A switch
+         between groups is a full modeset that blanks the panel for a frame, and
+         SurfaceFlinger's content-detection kept switching 120 to 60 for the
+         mostly-static desktop, which looked like the desktop icons vanishing
+         whenever the mouse moved and returning when it stopped.
+
+         config_defaultRefreshRate=0 with a high config_defaultPeakRefreshRate
+         means "default to the highest mode the panel actually has": 120 here,
+         60 on a 60Hz-only panel, 144 on a 144Hz one, so nothing is hardcoded.
+         Disabling content-detection switching (the sysprop in device.mk) then
+         keeps it there instead of dropping to a lower, different-group mode.
+         On a single-rate panel both are no-ops. -->
+    <integer name="config_defaultRefreshRate">0</integer>
+    <integer name="config_defaultPeakRefreshRate">240</integer>
+
+    <!-- PC-x86_64: disable live task snapshots in the recents overview. The
+         overview's thumbnail composition hard-hangs this hardware (HP 15q:
+         log ends at RecentsTransitionHandler.startAnimation with no panic
+         and no further kmsg, 2026-10-08). Snapshots off means icon and
+         placeholder cards instead of live thumbnails, and no snapshot
+         starting windows. Reversible: flip back to false if the hang is ever
+         root-caused elsewhere (bad RAM is still on the suspect list). -->
+    <bool name="config_disableTaskSnapshots">true</bool>
+
+    <bool name="config_enableVirtualDeviceManager">false</bool>
+
+    <!-- Games launch fullscreen instead of as desktop windows: the whole
+         display, no caption bar, no resize frame, nothing to click chrome on.
+         Read by DesktopModeCompatPolicy.isPackageLaunchInFullscreen, which is
+         gated on the launch_games_in_fullscreen_by_allowlist flag, ENABLED
+         in trunk_staging, so the list takes effect as written.
+
+         Games only. A fullscreen task cannot be un-maximized by the user, which
+         is what a title wants and what an app with a menu bar does not; anything
+         that should be a window (including portrait ones, see
+         persist.aopc.portrait.apps in device.mk) stays out of this list. -->
+    <string-array name="config_desktopLaunchInFullscreenPackages" translatable="false">
+        <item>com.rovio.baba</item>
+        <item>com.innersloth.spacemafia</item>
+        <item>com.nekki.shadowfight</item>
+        <!-- The key mapper is a game manager, not a document: it has no window
+             of its own to speak of, and a caption bar over a layout board is
+             in the way. It covers the display, like the games it launches. -->
+        <item>com.aopc.keymapper</item>
+    </string-array>
+
+    <!-- Never suspend to RAM. This is the difference between a display that
+         blanks and a machine that dies.
+
+         AOSP ships config_useAutoSuspend=true, which means PowerManagerService
+         turns the HAL auto-suspend mode on the moment the screen goes off:
+         setHalAutoSuspendModeLocked(true) -> nativeSetAutoSuspend(true) ->
+         enableAutoSuspend() -> ISuspendControlServiceInternal::enableAutosuspend()
+         -> the system_suspend service writes to /sys/power/state. The kernel is
+         built with "Low-power S0 idle used by default for system suspend", so
+         that write enters s2idle, and on this bare-metal PC it never comes
+         back. Measured 2026-10-30 on the ThinkPad (i915): the kmsg ends at
+         "PM: suspend entry (s2idle)" with no "suspend exit" and no further
+         output at all, so the box is frozen, not crashed: the network goes
+         away, adb reports "device offline", and the only way out is a
+         power-cycle.
+
+         Suspend/resume on real hardware is untested here on purpose
+         (docs/14-hals.md), so the port must not walk into it by accident. With
+         this false the display still blanks on its own timer
+         (aopc_seed.sh sets screen_off_timeout) and the machine stays awake,
+         which is exactly what init.aopc.rc promises ("adb over the network
+         keeps working while the screen is off").
+
+         The symptom this removes: the display blanked after 15 s, the kernel
+         entered s2idle, and the machine froze and rebooted by itself. -->
+    <bool name="config_useAutoSuspend">false</bool>
+
+    <!-- Dark theme by default. The AOSP default is 1 (never), so a fresh
+         install comes up in light mode; this target is a PC with a dark
+         shell, so it comes up dark instead.
+
+         This is the *fallback* value for Secure.UI_NIGHT_MODE, not a hard
+         override: UiModeManagerService reads the user's choice first and
+         only falls back to this when the user has never picked one. A user
+         who switches to light mode in Settings keeps that choice across
+         reboots.
+
+         2 = UiModeManager.MODE_NIGHT_YES (0 auto, 1 no, 2 yes, 3 custom). -->
+    <integer name="config_defaultNightMode">2</integer>
+
+    <!-- The power menu.
+
+         AOSP's own list is emergency, lockdown, power, restart, logout,
+         screenshot, bugreport: the buttons a phone has. On a PC the list
+         that makes sense is much shorter: the machine has no SIM (so no
+         emergency call), no lockdown mode, one user and no bug reporter, and
+         a power button that opens this menu rather than sleeping the
+         display.
+
+         What is left is the three a desktop actually wants, in the order a
+         desktop wants them: lock first (the machine is still running and the
+         user is walking away from it), then shut down, then restart.
+
+         The order of this array IS the order of the buttons. -->
+    <string-array name="config_globalActionsList" translatable="false">
+        <item>lock</item>
+        <item>power</item>
+        <item>restart</item>
+    </string-array>
+
+    <!-- The brightness floor.
+
+         The framework's declared minimum is a policy number, and AOSP's own
+         (config_screenBrightnessSettingMinimum = 10, which the framework
+         reads as (10 - 1) / 254) is 0.0354 in the framework's brightness
+         space.  On this port that is a third of the panel: the HAL turns the
+         framework's brightness into the panel's backlight through the HLG
+         OETF (external/drm_hwcomposer/utils/BacklightController.cpp,
+         HlgOetf), and OETF(0.0354) = 0.326.  Measured on the live device
+         (2026-12-01), the framework's brightness 0.0354 gives the backlight
+         130 of 400, 0.05 gives 154, 1.0 gives 400 and 0.0 gives 0.
+
+         So every brightness slider on the device stopped at a third of the
+         panel, the shell's and the platform's own (the brightness row in
+         the volume panel) alike.  The floor here is the value that puts the
+         panel at 5 %: OETF^-1(0.05) = (2 * 0.05)^2 / 12 = 0.000833.  The
+         float pair is what the framework reads when both of them are valid
+         (DisplayDeviceConfig.loadBrightnessConstraintsFromConfigXml), and
+         AOSP's own comment says 0.0 is there to allow the screen to go to
+         minimal brightness. -->
+    <item name="config_screenBrightnessSettingMinimumFloat" format="float" type="dimen">0.000833</item>
+    <item name="config_screenBrightnessSettingMaximumFloat" format="float" type="dimen">1.0</item>
+</resources>

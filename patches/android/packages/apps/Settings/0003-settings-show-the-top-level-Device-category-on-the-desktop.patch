@@ -1,0 +1,47 @@
+From 3b3f54a12b2457e8a81a68117a9f22e7f2e6d225 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 3 Nov 2026 23:05:59 +0530
+Subject: [PATCH] settings: show the top level Device category on the desktop
+
+The device_config flag that gates the desktop layout
+(com.android.settings.flags.show_top_level_device_category, in the
+desktop_personalization namespace) is already set on this device, but the
+resource it also needs -- config_show_top_level_device_category -- was false,
+and the resource wins. So the Settings rail had no Device entry, and the
+keyboard, mouse, touchpad, display and sound settings that upstream groups
+under it on a desktop were scattered across the other pages.
+
+With it on, the rail gains the Device category, and the System page uses the
+desktop dashboard, which is the one that leaves the input settings to the
+Device page where they belong.
+
+Change-Id: I54911819385d4cd04ec9ff6884bd2da7c7fa58e3
+---
+ res-export/values/bools.xml | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/res-export/values/bools.xml b/res-export/values/bools.xml
+index aeed74934e4..871fadd726f 100644
+--- a/res-export/values/bools.xml
++++ b/res-export/values/bools.xml
+@@ -21,10 +21,17 @@
+   pending intents with difference only in intent extras, which doesn't work. -->
+   <bool name="config_isSafetyCenterLockScreenPendingIntentFixed">true</bool>
+ 
+-  <!-- Whether to show the top level Device category for desktop. -->
+-  <bool name="config_show_top_level_device_category">false</bool>
++  <!-- Whether to show the top level Device category for desktop.
++
++       PC-x86_64: true. The device_config flag that gates this
++       (com.android.settings.flags.show_top_level_device_category, in the
++       desktop_personalization namespace) is already set on this device, and
++       the resource was the only thing holding the desktop layout back. With
++       it off the Settings rail has no Device entry, so the keyboard, mouse,
++       touchpad, display and sound settings that upstream groups under it on
++       a desktop are scattered across the other pages. -->
++  <bool name="config_show_top_level_device_category">true</bool>
+ 
+   <!-- Whether to show search in the primary pane of the two-pane layout. -->
+   <bool name="config_enable_search_in_primary_pane">false</bool>
+-
+ </resources>

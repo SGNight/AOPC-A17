@@ -1,0 +1,201 @@
+// Google Play Services, prebuilt.
+//
+// AOSP rejects prebuilt APKs in PRODUCT_COPY_FILES
+// (build/make/core/Makefile:97: "use BUILD_PREBUILT instead"). The error names
+// BUILD_PREBUILT, but that module type no longer exists in Soong -- prebuilt.go
+// now registers android_app_import, which is what AOSP itself uses for this
+// (see packages/apps/Car/DialerPrebuilt/Android.bp). So each APK is declared
+// here and device.mk adds the names to PRODUCT_PACKAGES. The accompanying
+// permission and sysconfig XMLs stay in PRODUCT_COPY_FILES -- the restriction
+// is on APKs, not data files.
+//
+// Source: LiteGapps-nano-x86_64-17.0-20261204-official
+//         -> files/files.tar.xz -> x86_64/37/system/{product,system_ext}/
+//         (byte-identical to LiteGapps-core-x86_64-17.0-20261001-official.zip)
+// Native x86_64 GMS (real lib/x86_64/*.so), not ARM behind a translator.
+//
+// Placement follows the payload's own layout. product and system_ext are both
+// folded into /system on this device (BoardConfig.mk:37-38), so product_specific
+// and system_ext_specific resolve into system/product and system/system_ext.
+
+// GmsCore -- Google Play Services core. priv-app: it holds privileged
+// permissions via the privapp-permissions-google*.xml files copied by
+// device.mk.
+//
+// NO certificate: PROPERTY -- and presigned: true IS REQUIRED instead.
+//
+// Two separate things went wrong here, both found by building rather than
+// reasoning:
+//
+// 1. Setting certificate: "platform" makes Soong RE-SIGN the imported APK with
+//    the AOSP platform key, discarding Google's signature. Measured:
+//        vendor/litegapps/.../GmsCore.apk   1 META-INF signature file (Google)
+//        out/target/.../GmsCore.apk        0  (stripped, re-signed)
+//    GMS then refuses to talk to Play Store:
+//        GooglePlayServicesUtil: com.android.vending requires Google Play
+//                                services, but their signature is invalid.
+//        Finsky: AuthenticatorException while adding account: addAccount failed.
+//        c2dm:   [-19,ERR_AUTHENTICATION_FAILED,0,0]
+//        CheckInWorker: CheckIn failed. No device identifier available!
+//
+// 2. Simply DELETING certificate: does not work. android_app_import enforces
+//    exactly one of three properties (build/soong/java/app_import.go:425-430):
+//        One and only one of certficate, presigned (implied by
+//        preprocessed), and default_dev_cert must be set
+//    Removing it fails the build outright. default_dev_cert is just as wrong as
+//    certificate -- it signs with the AOSP test key, still not Google's.
+//
+// presigned: true is the only correct option: it keeps the APK's original
+// signature and sets dexpreopter.isPresignedPrebuilt so the APK is not
+// re-signed during dexpreopt either. The uses-library checks still run
+// (app_import.go:474-475), which is why the optional_uses_libs lists below are
+// still required.
+//
+// preprocessed: true is REQUIRED alongside presigned, not optional. AOSP
+// enforces it in build/soong/scripts/check_prebuilt_presigned_apk.py:21-22:
+//   "Prebuilt, presigned apks with targetSdkVersion >= 30 (or a codename
+//    targetSdkVersion) must set preprocessed: true in the Android.bp
+//    definition (because they must be signed with signature v2, and the build
+//    system would wreck that signature otherwise)"
+// These APKs target SDK 37, so omitting it fails the build with:
+//   FAILED: out/soong/.intermediates/vendor/litegapps/GmsCore/
+//           android_common/validated-prebuilt/check.stamp
+// It tells Soong the APK is already exactly as it should ship, so it neither
+// re-signs nor re-aligns it. Both properties are needed; neither is sufficient.
+//
+// The trade-off, stated plainly, because it cannot be dodged:
+//     re-signed with platform key -> privapp-permissions resolve, GMS broken
+//     presigned (Google signature)   -> privapp-permissions refused, GMS works
+// Those permission XMLs use signature|privileged, which only a platform-signed
+// app can satisfy -- but re-signing is precisely what breaks GMS. A Google
+// account and a working Play Store matter more than privileged permissions, so
+// keep Google's signature and accept that most priv-app grants will not apply.
+// Do NOT "fix" this by switching to certificate:, by RELAX_USES_LIBRARY_CHECK,
+// or by spoofing ro.build.fingerprint. The check is inside GMS.
+//
+// VERIFY AFTER REBUILD, before flashing:
+//     unzip -l out/target/product/pc_x86_64/system/product/priv-app/GmsCore.apk \
+//       | grep -cE 'META-INF/.*\.(RSA|DSA|EC)$'      # want >= 1
+// If it is 0, something is still re-signing and GMS will fail again.
+//
+// The APK declares these as uses-library-not-required, and Soong's
+// manifest_check fails the build unless the build system agrees:
+//
+//   mismatch or misordering in the <uses-library> tags between the build
+//   system and the manifest
+//     optional libraries in build system: [] vs. in the manifest: [...]
+//
+// The lists below are from `aapt2 dump badging <apk> | grep
+// uses-library-not-required`, not guessed. Most are optional by design --
+// car/IoT/uwp/Wear integrations that are absent on a desktop. That is why
+// they must be declared optional, not required.
+//
+// Do NOT work around this with RELAX_USES_LIBRARY_CHECK (it disables
+// AOT-compilation in dexpreopt) or PRODUCT_BROKEN_VERIFY_USES_LIBRARIES (it
+// suppresses the check for every app in the product). Neither addresses the
+// real mismatch.
+android_app_import {
+    name: "GmsCore",
+    apk: "system/product/priv-app/GmsCore/GmsCore.apk",
+    product_specific: true,
+    privileged: true,
+    // Keep Google's original signature -- see the header comment.
+    presigned: true,
+    // Required alongside presigned: (see build/soong/scripts/check_prebuilt_presigned_apk.py:21-22).
+    // A presigned APK with targetSdkVersion >= 30 must be v2-signed, and the
+    // build system would otherwise rewrite it and destroy that signature.
+    // "preprocessed" tells Soong the APK is already built as it should ship.
+    preprocessed: true,
+    optional_uses_libs: [
+        "org.apache.http.legacy",
+        "android.ext.adservices",
+        "org.carconnectivity.android.digitalkey.rangingintent",
+        "org.carconnectivity.android.digitalkey.secureelement",
+        "org.carconnectivity.android.digitalkey.timesync",
+        "com.android.location.provider",
+        "com.android.media.remotedisplay",
+        "samsung.uwb",
+        "com.android.extensions.appfunctions",
+        "wear-sdk",
+        "androidx.window.extensions",
+        "androidx.window.sidecar",
+        "com.google.android.wearable",
+    ],
+}
+
+// Play Store. priv-app, same optional-library situation, and the same
+// signature requirement -- see the note on GmsCore above before adding a
+// certificate back here.
+android_app_import {
+    name: "Phonesky",
+    apk: "system/product/priv-app/Phonesky/Phonesky.apk",
+    product_specific: true,
+    privileged: true,
+    // Keep Google's original signature -- see the header comment.
+    presigned: true,
+    // Required alongside presigned: (see build/soong/scripts/check_prebuilt_presigned_apk.py:21-22).
+    // A presigned APK with targetSdkVersion >= 30 must be v2-signed, and the
+    // build system would otherwise rewrite it and destroy that signature.
+    // "preprocessed" tells Soong the APK is already built as it should ship.
+    preprocessed: true,
+    optional_uses_libs: [
+        "org.apache.http.legacy",
+        "vendor.google.libraries.desktop.serviceability",
+        "android.ext.adservices",
+        "androidx.window.extensions",
+        "androidx.window.sidecar",
+    ],
+}
+
+// GSF. priv-app in system_ext. Same signature constraint as GmsCore.
+android_app_import {
+    name: "GoogleServicesFramework",
+    apk: "system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
+    system_ext_specific: true,
+    privileged: true,
+    // Keep Google's original signature -- see the header comment.
+    presigned: true,
+    // Required alongside presigned: (see build/soong/scripts/check_prebuilt_presigned_apk.py:21-22).
+    // A presigned APK with targetSdkVersion >= 30 must be v2-signed, and the
+    // build system would otherwise rewrite it and destroy that signature.
+    // "preprocessed" tells Soong the APK is already built as it should ship.
+    preprocessed: true,
+    optional_uses_libs: [
+        "org.apache.http.legacy",
+        "androidx.window.extensions",
+        "androidx.window.sidecar",
+    ],
+}
+
+// Google Calendar and Contacts sync adapters. Ordinary (non-privileged) apps in
+// product; they exist because the AOSP Calendar/Contacts were replaced by
+// Google's and lose sync without them.
+//
+// These two are also in the GMS trust group, so they keep their original
+// signatures too -- see the GmsCore note.
+android_app_import {
+    name: "GoogleCalendarSyncAdapter",
+    apk: "system/product/app/GoogleCalendarSyncAdapter/GoogleCalendarSyncAdapter.apk",
+    product_specific: true,
+    // Keep Google's original signature -- see the header comment.
+    presigned: true,
+    // Required alongside presigned: (see build/soong/scripts/check_prebuilt_presigned_apk.py:21-22).
+    // A presigned APK with targetSdkVersion >= 30 must be v2-signed, and the
+    // build system would otherwise rewrite it and destroy that signature.
+    // "preprocessed" tells Soong the APK is already built as it should ship.
+    preprocessed: true,
+}
+
+android_app_import {
+    name: "GoogleContactsSyncAdapter",
+    apk: "system/product/app/GoogleContactsSyncAdapter/GoogleContactsSyncAdapter.apk",
+    product_specific: true,
+    // Keep Google's original signature -- see the header comment.
+    presigned: true,
+    // Required alongside presigned: (see build/soong/scripts/check_prebuilt_presigned_apk.py:21-22).
+    // A presigned APK with targetSdkVersion >= 30 must be v2-signed, and the
+    // build system would otherwise rewrite it and destroy that signature.
+    // "preprocessed" tells Soong the APK is already built as it should ship.
+    preprocessed: true,
+    optional_uses_libs: ["org.apache.http.legacy"],
+}

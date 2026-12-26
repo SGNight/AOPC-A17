@@ -1,0 +1,50 @@
+From fe2d91d497a8d104667a31e52d8134d05b59a427 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:50:09 +0530
+Subject: [PATCH] aopc: the mapper's own count does not shadow the spec's
+
+parseSpecLocked() reads the binding count out of the spec's header into a
+local named count, and the code that reads the layout below it had a local of
+its own named count as well: the number of bindings that map to one stick.
+The inner one shadowed the outer one, and the module is built with -Wshadow
+under -Werror, so the build stopped on it:
+
+    GameKeyMapper.cpp:1236:22: error: declaration shadows a local variable
+    [-Werror,-Wshadow]
+      1236 |             int32_t& count = analog ? config->axisStickCount[binding.stick]
+      1048 |     int32_t count = 0;
+
+The two are different numbers -- the outer one is how many bindings the spec
+carries, the inner one is how many of them land on this stick -- and the
+inner one is now named for what it counts.
+
+The code came in with the patch that made the stick one control, and it had
+never been compiled: the shadow is only an error when the mapper is built.
+
+Change-Id: I0cfbaf6e804040305122c0babc4f6e63599d2e1c
+---
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index 3e15244aff5..e26f0c0f364 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -1233,10 +1233,10 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         }
+         if (binding.type == BindingType::Joystick || binding.type == BindingType::AxisStick) {
+             const bool analog = binding.type == BindingType::AxisStick;
+-            int32_t& count = analog ? config->axisStickCount[binding.stick]
+-                                     : config->stickCount[binding.stick];
+-            ++count;
+-            if (count == 1) {
++            int32_t& controlCount = analog ? config->axisStickCount[binding.stick]
++                                           : config->stickCount[binding.stick];
++            ++controlCount;
++            if (controlCount == 1) {
+                 // The stick is one control, and it has one place and one throw. They are the
+                 // ones of its first key: the app draws the stick as one disc at the place of
+                 // the first of its keys, and it puts the four keys in one place when the
+-- 
+2.56.1
+

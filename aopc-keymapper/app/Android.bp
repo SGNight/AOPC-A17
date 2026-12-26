@@ -1,0 +1,268 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// The mapper's own native library.
+//
+// The model lives here and not in the framework: the wire format the engine reads, the
+// sensitivity model and the geometry the overlay and the look share. That is the point of
+// it -- a change to any of them costs an `adb install -r` and not an Android build and a
+// reboot of the machine the port runs on.
+//
+// The core is plain C with no Android in it, so tools/test-keymapper-native.sh builds it
+// and runs it on the host, in a second, and checks the numbers it computes. Only
+// jni_bridge.c knows what a JNIEnv is.
+//
+// It is C and not C++ because an app's library cannot use the C++ runtime on this tree:
+// the NDK sysroot Soong generates carries a stub of it, and an app's linker namespace
+// cannot see the platform's own libc++.so. A library that needs nothing but libc and
+// libm loads everywhere.
+//
+// It is a shared library and not a static one because it is loaded by name: the app calls
+// System.loadLibrary("aopc_keymapper") and the JVM finds the symbol.
+cc_library_shared {
+    name: "libaopc_keymapper",
+
+    srcs: [
+        "src/main/cpp/aopc_model.c",
+        "src/main/cpp/jni_bridge.c",
+    ],
+
+    cflags: [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+    ],
+
+    // jni.h, for the bridge. The model's own half includes nothing but the C library's
+    // headers, so this is the only Android header the library needs.
+    header_libs: ["jni_headers"],
+
+    // libm, for the three functions the model calls: floor and rint for the rounding,
+    // and exp2 for the curve that turns Panda's pointer-speed offset into the multiplier
+    // it means. Android's math functions live in libm and not in libc -- bionic's
+    // libc.map.txt carries no floor and libm.map.txt does -- so the library that
+    // computes the curve needs libm.
+    //
+    // There is no property here for it, and that is not an omission: Soong's bionic
+    // toolchain links every device module against libc, libm and libdl by default
+    // (build/soong/cc/config/bionic.go: bionicDefaultSharedLibraries), so libm is
+    // already in the library's DT_NEEDED. "libs" was never the property that says
+    // this: it is the JAVA library tag, a native library has no entry in it, and
+    // Soong answers "unrecognized property" for it -- which is what it did here, and
+    // it stopped the whole build at the bootstrap.
+    //
+    // And libm is a public system library, so it is there in every process that loads
+    // this one.
+
+    // The library is in the APK, so it travels with the app and is loaded from there --
+    // and nowhere else. installable: false is what says that: without it Soong installs
+    // the .so into the partition as well, and the image carries a second copy of a
+    // library that only the app ever loads.
+    installable: false,
+
+    vendor_available: false,
+    product_available: false,
+    recovery_available: false,
+}
+
+// "Games Manager". Stages the per-game key maps the framework's GameKeyMapper applies.
+//
+// platform_apis is required for InputManagerGlobal.setGameKeyMap() and
+// setGameKeyMapperActivePackage() -- both are @hide and both are the only way to reach the
+// mapper. Both check FILTER_EVENTS (protectionLevel signature), which privileged + certificate
+// "platform" grants without a privapp allowlist entry.
+android_app {
+    name: "GamesManager",
+
+    // Kotlin only. The module was Java until 2026-11-15, and the Java glob is gone on
+    // purpose: a .java file that slipped in beside the Kotlin would compile, and the two
+    // would then have to agree on every name -- which is exactly the split the conversion
+    // was meant to end.
+    srcs: [
+        "src/main/java/**/*.kt",
+    ],
+    resource_dirs: ["src/main/res"],
+    manifest: "src/main/AndroidManifest.xml",
+
+    // The built-in identity profiles travel as ASSETS and not as resources: they are
+    // files the app reads whole (the port's flat property table), and an asset is the
+    // only thing that keeps a file's bytes exactly as they are.  A resource would be
+    // renamed, compiled and (in a release build) shrunk -- and a property table that
+    // has been through any of that is not the table the port's reader parses.
+    //
+    // The directory is named here and not left to the default, because the default
+    // looks for "assets" at the module's own root and this module's sources live
+    // under src/main.
+    asset_dirs: ["src/main/assets"],
+
+    // The screens are Compose + Material 3, from the TREE'S OWN prebuilts -- the same
+    // modules the port's desktop shell is built from (prebuilts/sdk/current/androidx/
+    // m2repository). Nothing is fetched and nothing is pinned: there is no vendor
+    // directory and no sha256 list, because the artifacts are already in the tree in
+    // Google's own build.
+    //
+    // Material Components (the views) are NOT an option here, and the reason is worth
+    // knowing: a published AAR cannot be linked by aapt2. Its cross-library references
+    // are unqualified, so the package-aware merge cannot resolve them, and the
+    // package-blind merge dies on a name collision (appcompat and material each
+    // declare a SearchView styleable). See docs/21-keymapper.md.
+    // static_libs, not libs: a lib is linked against and NOT bundled -- that is what the
+    // platform's own shared libraries are for -- and the Compose classes have to travel
+    // inside the APK, the way they travel inside SystemUI's.
+    static_libs: [
+        "androidx.activity_activity",
+        "androidx.activity_activity-compose",
+        "androidx.compose.foundation_foundation",
+        "androidx.compose.material3_material3",
+        // Material's own icon set, the CORE one: fifty glyphs in 804 KB, already in the
+        // tree's own prebuilts, so nothing is fetched and nothing is pinned.  The
+        // extended set is 35 MB in the same place and is not added: the Device Manager
+        // needs the two file icons it does not carry, and those are the app's own
+        // drawables in Material's geometry.
+        "androidx.compose.material_material-icons-core",
+        "androidx.compose.runtime_runtime",
+        "androidx.compose.ui_ui",
+        "androidx.core_core-ktx",
+        "androidx.lifecycle_lifecycle-runtime-ktx",
+        "androidx.savedstate_savedstate",
+    ],
+
+    // The app's own native library: the model, the wire format and the arithmetic. It is
+    // packed into the APK and loaded by name.
+    //
+    // jni_libs and NOT libs. "libs" is the JAVA library tag: Soong asks that dependency
+    // for an "arch:common" variant, which is what a jar is and what a .so never is, and
+    // the build stops at the blueprint with "dependency libaopc_keymapper missing variant
+    // os:android,arch:common". jni_libs is the tag that means "a native library for this
+    // app": it resolves the per-arch shared variant and packs the .so into the APK's
+    // lib/<abi>/, which is where System.loadLibrary looks for it.
+    jni_libs: [
+        "libaopc_keymapper",
+    ],
+
+    // The library travels INSIDE the APK. Without this, Soong installs the .so into the
+    // partition as well and leaves a symlink to it under the app's lib/<abi>/ -- and it
+    // then makes the app "require" the .so as a TARGET module, which kati refuses when
+    // the module is not one:
+    //
+    //   TARGET module GamesManager requires non-existent TARGET module: libaopc_keymapper
+    //
+    // With the library embedded, the .so is stored uncompressed in the APK and the app
+    // loads it from there. That is the only copy in the image.
+    use_embedded_native_libs: true,
+
+    platform_apis: true,
+    privileged: true,
+    certificate: "platform",
+}
+
+// The app's own tests.
+//
+// They run on the device, against the real framework. The classes under test are
+// package-private, so the harness compiles them into itself rather than reaching across
+// a class loader, and it does not need the app's resources.
+//
+// It is an app and not an instrumentation, and that is deliberate. An instrumentation runs
+// inside the process of the app it targets, so the app's classes and the test's classes
+// share one process -- and two copies of one class in one process cannot be loaded: the
+// class loader contexts do not match and the process dies before the first test runs. This
+// tree's framework also refuses to start a self-targeting instrumentation at all. The way
+// out is to keep the two apart: the harness is its own app, it carries its own copy of the
+// classes under test, and the app under test is never in the process.
+//
+// The runner is our own (tests/MapperTestActivity.java) because this tree has neither the
+// old JUnit3 runner nor androidx. Build it with `m GamesManagerTest`, install it with
+// `adb install -r`, and run it with:
+//
+//   adb shell am start -n com.aopc.keymapper.tests/com.aopc.keymapper.MapperTestActivity
+//   adb logcat -d -s AopcMapperTest
+//
+// It is not in PRODUCT_PACKAGES: it is a harness, not a product, and it stays out of the
+// image.
+android_app {
+    name: "GamesManagerTest",
+
+    srcs: [
+        "src/main/java/com/aopc/keymapper/MapDocument.kt",
+        "src/main/java/com/aopc/keymapper/KeyCatalog.kt",
+        "src/main/java/com/aopc/keymapper/Sensitivity.kt",
+        "src/main/java/com/aopc/keymapper/GamePalette.kt",
+        "src/main/java/com/aopc/keymapper/EditorCards.kt",
+        "src/main/java/com/aopc/keymapper/StateBlob.kt",
+        "src/main/java/com/aopc/keymapper/HudGeometry.kt",
+        // The overlay's two rules: which readouts the HUD shows and which rows the control
+        // sheet shows. They are plain Kotlin with no Android in them, so the harness can
+        // carry them and the host suite can check them.
+        "src/main/java/com/aopc/keymapper/OverlayModels.kt",
+        // The control sheet's own numbers: which position a slider holds and what that
+        // position means. They call into the native library, which the harness carries, so
+        // the arithmetic under test is the real one.
+        "src/main/java/com/aopc/keymapper/SheetModel.kt",
+        // The identity list: the packages that carry the port's identity, and the switch
+        // the player turns on and off from the game page. It is plain Kotlin with no
+        // Android in it -- the file's IO is in the activity -- so the harness carries it
+        // and a test can check the round trip: the app writes the whole list back and the
+        // framework reads it at every fork.
+        "src/main/java/com/aopc/keymapper/Identity.kt",
+        // The identity's ten rows and the builder that renders them, and the
+        // catalogue the new identity picks from.  They are plain Kotlin with no
+        // Android in them, so the harness carries them and the host suite can check
+        // the rules without a device.
+        "src/main/java/com/aopc/keymapper/IdentityProfile.kt",
+        // The whole set of identities as one document: the import and the export work
+        // on the set and not on one identity, so the file that carries them all is the
+        // app's own model.  It is plain Kotlin with no Android in it, so the harness
+        // carries it and the host suite can check the round trip without a device.
+        "src/main/java/com/aopc/keymapper/IdentitySet.kt",
+        "src/main/java/com/aopc/keymapper/DeviceCatalog.kt",
+        // The guest's cpuinfo, and the three lines of it the Device Manager shows.
+        // It is plain Kotlin with no Android in it, so the harness carries it and the
+        // host suite can check it without a device.
+        "src/main/java/com/aopc/keymapper/Cpuinfo.kt",
+        // The driver's own conf: the per-package file that carries the GPU's three
+        // strings.  It is plain Kotlin with no Android in it, so the harness carries
+        // it and the host suite can check it -- the rule it holds is that the
+        // identity's three strings replace the ones that are there, so a revert
+        // puts the port's own GPU back into the same file.
+        "src/main/java/com/aopc/keymapper/IdentityDric.kt",
+        // The face of the app's own native library: the classes under test call into it,
+        // so the harness carries its own copy and the library itself.
+        "src/main/java/com/aopc/keymapper/NativeModel.kt",
+        // The type scale. It is plain Kotlin with no Android in it, so the harness can
+        // carry it and a test can check the numbers both halves read.
+        "src/main/java/com/aopc/keymapper/TypeScale.kt",
+        // The task list. RunningTasks holds the one call the app makes for the running
+        // tasks and the rule that says which task belongs to which game -- so the harness
+        // has to carry it, or the test that checks the rule has nothing to check.
+        "src/main/java/com/aopc/keymapper/RunningTasks.kt",
+        // The auto-add. AutoAdd.kt holds the part that writes a game's empty layout, and it
+        // is free of Context on purpose: the host runner has no framework, so the harness
+        // has to carry a copy of it to test it.
+        "src/main/java/com/aopc/keymapper/AutoAdd.kt",
+        // The list of apps the mapper offers. GameList.kt holds the rule -- what came with
+        // the port, what is Google's and what is the port's own are not on it -- and the
+        // harness carries it so the test can check the rule.
+        "src/main/java/com/aopc/keymapper/GameList.kt",
+        // The control daemon's wire format. ControlWire.kt holds the numbers a reply
+        // carries, and it has no framework in it, so the harness carries it and the test
+        // can check that a length which is not a length is refused.
+        "src/main/java/com/aopc/keymapper/ControlWire.kt",
+        "tests/**/*.kt",
+    ],
+    manifest: "tests/AndroidManifest.xml",
+
+    static_libs: ["junit"],
+
+    // The model, the wire format and the arithmetic: the same library the app ships.
+    jni_libs: [
+        "libaopc_keymapper",
+    ],
+
+    // The library travels inside the APK, for the reason the app module's comment gives.
+    use_embedded_native_libs: true,
+
+    platform_apis: true,
+    certificate: "platform",
+}
+

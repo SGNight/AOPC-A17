@@ -1,0 +1,2364 @@
+{
+ "version": 1,
+ "layouts": {
+  "default": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_F",
+      "name": "Attack",
+      "type": "tap",
+      "x": 0.934,
+      "y": 0.779,
+      "size": 100
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.8743,
+      "y": 0.6894,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.9,
+      "y": 0.55,
+      "size": 112
+     }
+    ]
+   },
+   "gamepad": {
+    "bindings": [
+     {
+      "key": "AXIS_X+",
+      "name": "Move",
+      "type": "analog stick",
+      "stick": 0,
+      "axisY": "AXIS_Y+",
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192
+     },
+     {
+      "key": "AXIS_RTRIGGER+",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.8743,
+      "y": 0.6894,
+      "size": 144
+     },
+     {
+      "key": "KEYCODE_BUTTON_A",
+      "name": "Aim",
+      "type": "tap",
+      "x": 0.934,
+      "y": 0.779,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_BUTTON_B",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.9,
+      "y": 0.45,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_BUTTON_X",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.82,
+      "y": 0.45,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_BUTTON_Y",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.74,
+      "y": 0.45,
+      "size": 100
+     },
+     {
+      "key": "AXIS_LTRIGGER+",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.62,
+      "y": 0.45,
+      "size": 100
+     }
+    ]
+   }
+  },
+  "com.nekki.shadowfight": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.108,
+      "y": 0.796,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_F",
+      "name": "Attack",
+      "type": "tap",
+      "x": 0.934,
+      "y": 0.779,
+      "size": 100
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.8743,
+      "y": 0.6894,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.9,
+      "y": 0.55,
+      "size": 112
+     }
+    ]
+   }
+  },
+  "com.tencent.tmgp.pubgm": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.795,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.795,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.795,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.795,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.915,
+      "y": 0.78,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.8,
+      "y": 0.63,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.795,
+      "y": 0.875,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.585,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_Z",
+      "name": "Prone",
+      "type": "tap",
+      "x": 0.915,
+      "y": 0.5,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.91,
+      "y": 0.4213,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.175,
+      "y": 0.63,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_C",
+      "name": "Weapon",
+      "type": "tap",
+      "x": 0.715,
+      "y": 0.885,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Prone",
+     "key": "KEYCODE_Z",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Weapon",
+     "key": "KEYCODE_C",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.tencent.tmgp.pubgmhd": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.135,
+      "y": 0.78,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.135,
+      "y": 0.78,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.135,
+      "y": 0.78,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.135,
+      "y": 0.78,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.885,
+      "y": 0.755,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.775,
+      "y": 0.6,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.765,
+      "y": 0.86,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.86,
+      "y": 0.56,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_Z",
+      "name": "Prone",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.48,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.4013,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.195,
+      "y": 0.61,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_C",
+      "name": "Weapon",
+      "type": "tap",
+      "x": 0.6883,
+      "y": 0.8747,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Prone",
+     "key": "KEYCODE_Z",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Weapon",
+     "key": "KEYCODE_C",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.tencent.tmgp.cf": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.9,
+      "y": 0.78,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.945,
+      "y": 0.12,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.8,
+      "y": 0.88,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.9,
+      "y": 0.6,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.81,
+      "y": 0.72,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.175,
+      "y": 0.63,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_F",
+      "name": "Attack",
+      "type": "tap",
+      "x": 0.52,
+      "y": 0.78,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_E",
+      "name": "Interact",
+      "type": "tap",
+      "x": 0.955,
+      "y": 0.3,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_C",
+      "name": "Weapon",
+      "type": "tap",
+      "x": 0.7,
+      "y": 0.89,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Attack",
+     "key": "KEYCODE_F",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Interact",
+     "key": "KEYCODE_E",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Weapon",
+     "key": "KEYCODE_C",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.tencent.tmgp.sgame": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.13,
+      "y": 0.78,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.13,
+      "y": 0.78,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.13,
+      "y": 0.78,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.13,
+      "y": 0.78,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.87,
+      "y": 0.75,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.945,
+      "y": 0.14,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.775,
+      "y": 0.86,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_1",
+      "name": "Skill 1",
+      "type": "tap",
+      "x": 0.775,
+      "y": 0.62,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_2",
+      "name": "Skill 2",
+      "type": "tap",
+      "x": 0.865,
+      "y": 0.6,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_3",
+      "name": "Skill 3",
+      "type": "tap",
+      "x": 0.945,
+      "y": 0.52,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_4",
+      "name": "Skill 4",
+      "type": "tap",
+      "x": 0.775,
+      "y": 0.5,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.9587,
+      "y": 0.6824,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.88,
+      "y": 0.86,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.19,
+      "y": 0.61,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_F",
+      "name": "Attack",
+      "type": "tap",
+      "x": 0.545,
+      "y": 0.79,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Skill 1",
+     "key": "KEYCODE_1",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_skill",
+     "size": 100
+    },
+    {
+     "name": "Skill 2",
+     "key": "KEYCODE_2",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_ultimate",
+     "size": 100
+    },
+    {
+     "name": "Skill 3",
+     "key": "KEYCODE_3",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_trick",
+     "size": 100
+    },
+    {
+     "name": "Skill 4",
+     "key": "KEYCODE_4",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_item",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Attack",
+     "key": "KEYCODE_F",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.dts.freefire": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.895,
+      "y": 0.775,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.795,
+      "y": 0.63,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.78,
+      "y": 0.88,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.6,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.93,
+      "y": 0.48,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.17,
+      "y": 0.64,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_E",
+      "name": "Interact",
+      "type": "tap",
+      "x": 0.955,
+      "y": 0.2,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_H",
+      "name": "Heal",
+      "type": "tap",
+      "x": 0.955,
+      "y": 0.3,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_1",
+      "name": "Weapon",
+      "type": "tap",
+      "x": 0.36,
+      "y": 0.12,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_G",
+      "name": "Grenade",
+      "type": "tap",
+      "x": 0.44,
+      "y": 0.12,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_F",
+      "name": "Attack",
+      "type": "tap",
+      "x": 0.52,
+      "y": 0.12,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Interact",
+     "key": "KEYCODE_E",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Heal",
+     "key": "KEYCODE_H",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Weapon",
+     "key": "KEYCODE_1",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Grenade",
+     "key": "KEYCODE_G",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Attack",
+     "key": "KEYCODE_F",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.dts.freefiremax": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.895,
+      "y": 0.775,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.795,
+      "y": 0.63,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.78,
+      "y": 0.88,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.6,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.93,
+      "y": 0.48,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.17,
+      "y": 0.64,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_E",
+      "name": "Interact",
+      "type": "tap",
+      "x": 0.955,
+      "y": 0.2,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_H",
+      "name": "Heal",
+      "type": "tap",
+      "x": 0.955,
+      "y": 0.3,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_1",
+      "name": "Weapon",
+      "type": "tap",
+      "x": 0.36,
+      "y": 0.12,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_G",
+      "name": "Grenade",
+      "type": "tap",
+      "x": 0.44,
+      "y": 0.12,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_F",
+      "name": "Attack",
+      "type": "tap",
+      "x": 0.52,
+      "y": 0.12,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Interact",
+     "key": "KEYCODE_E",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Heal",
+     "key": "KEYCODE_H",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Weapon",
+     "key": "KEYCODE_1",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Grenade",
+     "key": "KEYCODE_G",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Attack",
+     "key": "KEYCODE_F",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.dts.freefireth": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.723828,
+      "y": 0.933472,
+      "size": 144
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.141261,
+      "y": 0.777121,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.141261,
+      "y": 0.777121,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.141261,
+      "y": 0.777121,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.141261,
+      "y": 0.777121,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_X",
+      "type": "tap",
+      "x": 0.966406,
+      "y": 0.927083,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_C",
+      "type": "tap",
+      "x": 0.830859,
+      "y": 0.908333,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.964844,
+      "y": 0.685903,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.907031,
+      "y": 0.087222,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_1",
+      "name": "Weapon",
+      "type": "tap",
+      "x": 0.856641,
+      "y": 0.171389,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_2",
+      "type": "tap",
+      "x": 0.911719,
+      "y": 0.172153,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_3",
+      "type": "tap",
+      "x": 0.965234,
+      "y": 0.178333,
+      "size": 100
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.962109,
+      "y": 0.576977,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_Q",
+      "type": "tap",
+      "x": 0.962891,
+      "y": 0.337778,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.966016,
+      "y": 0.769375,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_T",
+      "type": "tap",
+      "x": 0.858619,
+      "y": 0.695625,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "tap",
+      "x": 0.964844,
+      "y": 0.84,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_E",
+      "name": "Interact",
+      "type": "tap",
+      "x": 0.765625,
+      "y": 0.274062,
+      "size": 100
+     },
+     {
+      "key": "MOUSE_FORWARD",
+      "type": "tap",
+      "x": 0.638672,
+      "y": 0.749375,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_4",
+      "type": "tap",
+      "x": 0.739062,
+      "y": 0.38125,
+      "size": 100
+     }
+    ]
+   }
+  },
+  "com.activision.callofduty.shooter": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.895,
+      "y": 0.775,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.795,
+      "y": 0.63,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.78,
+      "y": 0.88,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.6,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.93,
+      "y": 0.48,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.17,
+      "y": 0.64,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_E",
+      "name": "Interact",
+      "type": "tap",
+      "x": 0.955,
+      "y": 0.2,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_H",
+      "name": "Heal",
+      "type": "tap",
+      "x": 0.955,
+      "y": 0.3,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_1",
+      "name": "Weapon",
+      "type": "tap",
+      "x": 0.36,
+      "y": 0.12,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_G",
+      "name": "Grenade",
+      "type": "tap",
+      "x": 0.44,
+      "y": 0.12,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_F",
+      "name": "Attack",
+      "type": "tap",
+      "x": 0.52,
+      "y": 0.12,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Interact",
+     "key": "KEYCODE_E",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Heal",
+     "key": "KEYCODE_H",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Weapon",
+     "key": "KEYCODE_1",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Grenade",
+     "key": "KEYCODE_G",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Attack",
+     "key": "KEYCODE_F",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.ubisoft.rainbowsixmobile.r6.fps.pvp.shooter": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.11,
+      "y": 0.8,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.9,
+      "y": 0.78,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.795,
+      "y": 0.63,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_R",
+      "name": "Reload",
+      "type": "tap",
+      "x": 0.78,
+      "y": 0.88,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_CTRL_LEFT",
+      "name": "Crouch",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.6,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_Z",
+      "name": "Prone",
+      "type": "tap",
+      "x": 0.915,
+      "y": 0.51,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SPACE",
+      "name": "Jump",
+      "type": "tap",
+      "x": 0.94,
+      "y": 0.43,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_SHIFT_LEFT",
+      "name": "Sprint",
+      "type": "hold",
+      "x": 0.165,
+      "y": 0.63,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_X",
+      "name": "Gadget",
+      "type": "tap",
+      "x": 0.3,
+      "y": 0.72,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Reload",
+     "key": "KEYCODE_R",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Crouch",
+     "key": "KEYCODE_CTRL_LEFT",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Prone",
+     "key": "KEYCODE_Z",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Jump",
+     "key": "KEYCODE_SPACE",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Sprint",
+     "key": "KEYCODE_SHIFT_LEFT",
+     "type": "hold",
+     "size": 100
+    },
+    {
+     "name": "Gadget",
+     "key": "KEYCODE_X",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_bag",
+     "size": 100
+    }
+   ]
+  },
+  "com.tencent.ig": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.78,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.78,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.78,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.78,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.93,
+      "y": 0.76,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "MOUSE_RIGHT",
+      "name": "Zoom",
+      "type": "zoom",
+      "x": 0.96,
+      "y": 0.15,
+      "size": 112
+     },
+     {
+      "key": "KEYCODE_1",
+      "name": "Skill 1",
+      "type": "tap",
+      "x": 0.82,
+      "y": 0.68,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_2",
+      "name": "Skill 2",
+      "type": "tap",
+      "x": 0.885,
+      "y": 0.6,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_3",
+      "name": "Skill 3",
+      "type": "tap",
+      "x": 0.96,
+      "y": 0.575,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_4",
+      "name": "Skill 4",
+      "type": "tap",
+      "x": 0.775,
+      "y": 0.605,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_E",
+      "name": "Interact",
+      "type": "tap",
+      "x": 0.68,
+      "y": 0.93,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_B",
+      "name": "Recall",
+      "type": "tap",
+      "x": 0.135,
+      "y": 0.55,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Zoom",
+     "key": "MOUSE_RIGHT",
+     "type": "zoom",
+     "size": 112
+    },
+    {
+     "name": "Skill 1",
+     "key": "KEYCODE_1",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_skill",
+     "size": 100
+    },
+    {
+     "name": "Skill 2",
+     "key": "KEYCODE_2",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_ultimate",
+     "size": 100
+    },
+    {
+     "name": "Skill 3",
+     "key": "KEYCODE_3",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_trick",
+     "size": 100
+    },
+    {
+     "name": "Skill 4",
+     "key": "KEYCODE_4",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_item",
+     "size": 100
+    },
+    {
+     "name": "Interact",
+     "key": "KEYCODE_E",
+     "type": "tap",
+     "size": 100
+    },
+    {
+     "name": "Recall",
+     "key": "KEYCODE_B",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  },
+  "com.matr1x.fire": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "KEYCODE_W",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": -1
+     },
+     {
+      "key": "KEYCODE_S",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": 0,
+      "dy": 1
+     },
+     {
+      "key": "KEYCODE_A",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": -1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_D",
+      "name": "Move",
+      "type": "joystick",
+      "stick": 0,
+      "x": 0.115,
+      "y": 0.8,
+      "size": 192,
+      "dx": 1,
+      "dy": 0
+     },
+     {
+      "key": "KEYCODE_1",
+      "name": "Skill 1",
+      "type": "tap",
+      "x": 0.87,
+      "y": 0.7,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_2",
+      "name": "Skill 2",
+      "type": "tap",
+      "x": 0.93,
+      "y": 0.62,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_3",
+      "name": "Skill 3",
+      "type": "tap",
+      "x": 0.87,
+      "y": 0.55,
+      "size": 100
+     },
+     {
+      "key": "KEYCODE_4",
+      "name": "Skill 4",
+      "type": "tap",
+      "x": 0.8049,
+      "y": 0.5941,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Skill 1",
+     "key": "KEYCODE_1",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_skill",
+     "size": 100
+    },
+    {
+     "name": "Skill 2",
+     "key": "KEYCODE_2",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_ultimate",
+     "size": 100
+    },
+    {
+     "name": "Skill 3",
+     "key": "KEYCODE_3",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_trick",
+     "size": 100
+    },
+    {
+     "name": "Skill 4",
+     "key": "KEYCODE_4",
+     "type": "tap",
+     "icon": "pmp_keymap_icon_item",
+     "size": 100
+    }
+   ]
+  },
+  "com.byaliens.bidwars4": {
+   "desktop": {
+    "bindings": [
+     {
+      "key": "MOUSE_LEFT",
+      "name": "Shoot",
+      "type": "shoot",
+      "x": 0.5,
+      "y": 0.56,
+      "size": 144
+     },
+     {
+      "key": "MOUSE_MOVE",
+      "name": "POV",
+      "type": "pov",
+      "x": 0.5,
+      "y": 0.5,
+      "size": 128
+     },
+     {
+      "key": "KEYCODE_E",
+      "name": "Interact",
+      "type": "tap",
+      "x": 0.85,
+      "y": 0.85,
+      "size": 100
+     }
+    ]
+   },
+   "palette": [
+    {
+     "name": "Shoot",
+     "key": "MOUSE_LEFT",
+     "type": "shoot",
+     "size": 144
+    },
+    {
+     "name": "POV",
+     "key": "MOUSE_MOVE",
+     "type": "pov",
+     "size": 128
+    },
+    {
+     "name": "Interact",
+     "key": "KEYCODE_E",
+     "type": "tap",
+     "size": 100
+    }
+   ]
+  }
+ }
+}

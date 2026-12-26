@@ -1,0 +1,1019 @@
+From 0f74097dde2ee0a8807571f459387896e68820d4 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:19:31 +0530
+Subject: [PATCH] aopc: the zygote arms the fork and carries the identity
+
+The zygote is where the port's identity starts: it reads the table before
+the fork, the child arms itself with the uid it was given, and the run
+record says which door armed the run and which table the run was given.
+The fork carries the identity, so the app's first property read costs no
+I/O at all.
+
+The zygote also writes the incremental and the build id into the record,
+and the app reads a release platform and a retail build -- the image's own
+codename stays in the global half, because the platform's list of
+development codenames is not the device's to change.
+
+--- aopc: the zygote arms the fork, and the fork carries the identity
+
+What an armed app sees about itself was four changes in one file: the arming at the fork, the Build class, the app's own property area, and every field the identity table drives. They are one contract, so they are one patch here.
+
+The child arms itself in SpecializeCommon, and the arming is where the
+port's identity reaches the app: the property layer answers the app's reads
+from the table, and the app's own Build fields are written out of it.
+
+The AREA is the other half of it.  The area the app inherits from the
+zygote is the image's, and the image's area carries the image's values --
+the port's own "userdebug" type, the port's own uuid, the x86_64 in the ABI
+list -- and a read of the area's own bytes is not a read by name, so the
+table cannot answer it.
+
+So the child gives itself its own area, right here: the area is the
+property layer's, and the property layer is asked for a private copy of
+every area this process has mapped, with the table's values in it.  It
+happens HERE, at the top of the specialization: the child is still root,
+so it can open the area's files, and nothing of the app's own has run yet,
+so no read of the app's has been answered out of the image's area.
+
+The port's table of (field, property) pairs was a hand-picked subset of
+the tree's own build_constants table -- the tree's already had HOST and
+the port's did not -- and the identity table drives four more properties
+than the port's table covered:
+
+  ro.build.host                 -> Build.HOST
+  ro.build.date.utc             -> Build.TIME
+  ro.build.version.preview_sdk  -> Build.VERSION.PREVIEW_SDK_INT
+  gsm.version.baseband          -> Build.RADIO
+
+The property layer answered the tablet's value for all four, and the class
+kept the port's: the port's own build host (the image cannot change it --
+the build writes it in the same file as the port's own values), the port's
+own build date, the port's own "I am a preview platform" (the build
+refuses a zero preview SDK for a codename that is not REL), and
+"unknown" for a radio the port does not have.
+
+The attestation fields are rewritten too: they read a pair of properties
+(the vendor's own attestation value first, the vendor partition's value
+second), and the rewrite reads the same pair.
+
+The CPU_ABI and CPU_ABI2 now follow the framework's own rule -- a 32 bit
+process sees the 32 bit list, and the list's first entry is the CPU_ABI
+-- and not the 64 bit list always: a 32 bit app on the tablet reads
+armeabi-v7a, and the port answered arm64-v8a.
+
+The rewrite no longer stops when the table says nothing about the ABI:
+that gate kept every other field at the zygote's value.
+
+And the area's own installation is checked: when the areas cannot be made
+private, the port's own values stay in the app's memory, and the
+framework now says so.
+
+The number fields follow the rule the string fields already follow: a
+property the table declares absent is answered with the framework's own
+answer for a property that does not exist -- the default it passes in --
+and not with the zygote's value.
+
+Change-Id: Iba6ed5fdace555713941b9c94524e65134170c0b
+
+--- aopc: the app reads a release platform and a retail build
+
+Change-Id: If4601f22d741414c4bb0aaa3a2004f3933e25901
+
+--- aopc: the zygote writes the incremental too
+
+The Build.VERSION.INCREMENTAL field is the build's own number, and the
+engine's device block reports it to the server with the build id: the
+tablet's own incremental is a vendor build code, and this port's is a
+hexadecimal blob that names the port.  The identity table answers the
+property, so the zygote writes the field like the others.
+
+Change-Id: Id44b62e179e488ffb495951ce530dcd1
+
+--- aopc: the zygote writes the build id too
+
+The game's device block reports the build id next to the incremental, and
+the identity table carries the device's own: without this entry the field
+keeps the zygote's value -- the IMAGE's build id -- so the game's OS line
+mixed the image's build with the identity's incremental, and both halves
+said different things about the same build.
+
+Change-Id: Ib6edf419a0989c0ce2202d51baadbc9383c9d131
+
+--- aopc: the zygote's comments say what the code does
+
+Two comments in this file were written against the old base and no longer
+describe the code next to them.
+
+The first is the array field's.  It said that the table's answer is what
+makes the field say the port's name to every app.  It cannot: the
+platform's codename list is the platform's, the port's own daemon refuses
+a table that carries it -- "the platform's codename list is the
+platform's" -- and the write below finds no value and leaves the field
+alone.  The field keeps the framework's own value, which is the port's
+name anyway: the image's release config names the platform AOPC, and the
+framework's rule leaves the list as it is because the list does not start
+with "REL".  The comment says that now, instead of claiming an effect
+the table cannot have.
+
+The second is the line the boolean field's comment cites.  Build.java:554
+is not the rule any more -- at r2 it is :538 -- and the debuggable
+constant is at :1900, not :1903.
+
+The field's modifiers were wrong as well: ACTIVE_CODENAMES is
+public static final String[] with no annotation on it.  The write is a
+JNI field lookup and does not go through the hidden-API checks at all.
+
+Change-Id: I6b04f8c2d7e1930a5c8b47f0e2d63a91c5f0b38
+
+--- aopc: the zygote passes the uid to the arming, and writes the run record
+
+Two things at the fork.  The child arms itself with its own name AND its
+own uid, so a packer that renames itself does not walk out of the
+identity: the uid cannot be changed by the process that owns it, and no
+pid is involved anywhere in it.
+
+And every armed process start is recorded: one line with the pid, the
+uid, the package, the door the run was armed by, the number of the
+table's entries and a digest of them.  The record is written at the end
+of the specialization, while the child is still root -- the uid is
+dropped further down -- so "every run of an armed app carries the whole
+table" is a thing the port can be asked afterwards.
+
+A promise that is only kept in a log is a promise nobody can check.
+
+Change-Id: I4152a5a6e15e2a65f99d6ef798d7bc22e358d465
+---
+ core/jni/com_android_internal_os_Zygote.cpp | 818 ++++++++++++++++++++++++++++
+ 1 file changed, 818 insertions(+)
+diff --git a/core/jni/com_android_internal_os_Zygote.cpp b/core/jni/com_android_internal_os_Zygote.cpp
+index 55db71b47c252..448e1220717c1 100644
+--- a/core/jni/com_android_internal_os_Zygote.cpp
++++ b/core/jni/com_android_internal_os_Zygote.cpp
+@@ -63,7 +63,10 @@
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/system_properties.h>
++#include <errno.h>
++#include <string.h>
+ #include <sys/time.h>
++#include <time.h>
+ #include <sys/types.h>
+ #include <sys/un.h>
+ #include <sys/wait.h>
+@@ -82,6 +85,7 @@
+ #include <string>
+ #include <string_view>
+ #include <unordered_set>
++#include <vector>
+ 
+ #include "core_jni_helpers.h"
+ #include "fd_utils.h"
+@@ -93,6 +97,47 @@
+ extern "C" void android_reset_stack_guards();
+ #endif
+ 
++// The port's identity.
++//
++// The reader lives in bionic (libc/system_properties/aopc_identity.cpp) and
++// is exported from libc.so.  It is the port's own, so it has no public
++// header -- bionic's private headers are not on this module's include path
++// -- and the two entry points the zygote uses are declared here.
++//
++// The list and the table are loaded in the PARENT, before the fork, and the
++// child arms itself with its own name: the child must not do any I/O in its
++// start-up (a read there can deadlock it on the allocator or the loader
++// lock, and the device then sits in a boot loop).
++extern "C" void aopc_identity_refresh();
++// The child arms itself with its own name AND its own uid.  The name is the
++// first key and the uid is the second one, and the uid is the one a packer
++// that renames itself cannot change: the uid is assigned at install time and
++// the process cannot change it.
++extern "C" void aopc_identity_arm(const char* process_name, uid_t uid);
++// How this process was armed: 0 not armed, 1 by its name, 2 by its uid, 3 by
++// both.  The run record carries it, so a record says which door armed the
++// run.
++extern "C" int aopc_identity_arm_source();
++// The table's own numbers: how many entries it carried, how many of them are
++// absent names, and a digest of the set.  The run record carries them, so a
++// record says WHICH table the run was given.
++extern "C" int aopc_identity_table_entries();
++extern "C" int aopc_identity_table_absent();
++extern "C" unsigned long long aopc_identity_table_digest();
++// Whether THIS process carries the port's identity.  It is the gate for the
++// Java half: a process that is not armed keeps the zygote's values.
++extern "C" bool aopc_identity_armed();
++// Whether the table says a property must NOT exist.  It has to be told apart
++// from a property the table says nothing about: the first one's field must be
++// emptied, the second one's field keeps the zygote's value.
++extern "C" bool aopc_identity_absent(const char* name);
++// The port's identity, in the AREA: this process gets its own copy of every
++// property area it has mapped, with the table's values in it.  The area the
++// app inherits from the zygote is the IMAGE's, and the image's area carries
++// the image's values; a read BY NAME is answered from the table, but a read
++// of the area's OWN bytes is not.
++extern "C" bool aopc_identity_install_area();
++
+ namespace {
+ 
+ // TODO (chriswailes): Add a function to initialize native Zygote data.
+@@ -1920,6 +1965,702 @@ static void BindMountStorageDirs(JNIEnv* env, jobjectArray pkg_data_info_list,
+   }
+ }
+ 
++namespace {
++
++// The identity's Java half: android.os.Build's fields.
++//
++// WHY IT IS HERE AND NOT IN THE PROPERTY LAYER.  The framework fills
++// android.os.Build's fields in the ZYGOTE, before the app process exists:
++// the class is initialised there and the app inherits the values.  So the
++// property layer cannot reach them -- the property reads answer the
++// PROPERTIES, and the field keeps the value the zygote computed, which is
++// the HOST's: x86_64, the port's own fingerprint, userdebug.  An app that
++// asks the class -- and an app's own native library that asks through JNI,
++// which is how a detector reads it -- sees the port and not the tablet.
++//
++// The values come from the SAME table the property layer answers from, so
++// the two cannot end up saying different things: one table, one answer.
++//
++// WHY THE WRITE IS ALLOWED.  The fields are `static final`, and ART refuses
++// to write a final field from an app that targets a recent API -- with one
++// exception: android.os.Build's own static final fields are WRITE-PROTECTED
++// (art/runtime/art_field-inl.h, ArtField::IsWriteProtected()), because
++// Google overwrites some of them on dogfood builds for App Compat reasons.
++// A write-protected field is modifiable, so ART's own gate
++// (JNIInternal::EnsureModifiable) lets this through, for any app and any
++// target SDK.
++//
++// WHAT IS NOT TOUCHED.  Build.VERSION.SDK_INT and Build.VERSION.RELEASE are
++// the platform's own, and a lie there would tell the whole framework that
++// it runs on another Android.
++
++// The identity's string fields: the field in android.os.Build and the
++// property the table answers it from.  A property the table does not have is
++// a field the zygote's value is right for, and it is left alone.
++//
++// EVERY field the framework fills out of a property the table carries is in
++// here.  A field that is missing from this list keeps the PORT's own value
++// while the property layer answers the identity's: the two halves of the
++// identity would then say different things about the same fact, and the port
++// would be readable through the class.
++struct aopc_build_string_t {
++    const char* field;
++    const char* property;
++};
++
++constexpr aopc_build_string_t kAopcBuildStrings[] = {
++    { "MODEL", "ro.product.model" },
++    { "DEVICE", "ro.product.device" },
++    { "BRAND", "ro.product.brand" },
++    { "MANUFACTURER", "ro.product.manufacturer" },
++    { "PRODUCT", "ro.product.name" },
++    { "BOARD", "ro.product.board" },
++    { "HARDWARE", "ro.hardware" },
++    { "FINGERPRINT", "ro.build.fingerprint" },
++    // The build's own id.  The game reports it next to the incremental, and
++    // the table carries the identity's: without this entry the field keeps
++    // the zygote's own value -- the IMAGE's build id -- and the two halves of
++    // the identity say different things about the same build.
++    { "ID", "ro.build.id" },
++    { "TAGS", "ro.build.tags" },
++    { "TYPE", "ro.build.type" },
++    { "DISPLAY", "ro.build.display.id" },
++    // The build's own host.  The image cannot change it: the build writes
++    // ro.build.host in the same file as the port's own values, and a second
++    // value for one name is a build error.  So the field carries the port's
++    // build machine's name until the table says otherwise.
++    { "HOST", "ro.build.host" },
++    // The radio.  The port has none, so the zygote's value is "unknown",
++    // and the tablet's is the baseband string.
++    { "RADIO", "gsm.version.baseband" },
++};
++
++// The identity's attestation fields: the field in android.os.Build and the
++// PRODUCT name it is about.
++//
++// These two read a PAIR of properties: the vendor's own attestation value
++// first, and the vendor partition's value second
++// (core/java/android/os/Build.java, getVendorDeviceIdProperty).
++struct aopc_vendor_string_t {
++    const char* field;
++    const char* name;
++};
++
++constexpr aopc_vendor_string_t kAopcVendorStrings[] = {
++    { "PRODUCT_FOR_ATTESTATION", "name" },
++    { "DEVICE_FOR_ATTESTATION", "device" },
++};
++
++// The identity's version fields: the same, in android.os.Build.VERSION.
++//
++// These are the fields the port's own platform name shows through: the zygote
++// fills them in from the port's properties, and the port's codename is its
++// own.  A property the table has is the identity's answer; a property the
++// table says must not exist is an EMPTY field, because the zygote's value
++// would be the host's.
++struct aopc_version_string_t {
++    const char* field;
++    const char* property;
++};
++
++constexpr aopc_version_string_t kAopcVersionStrings[] = {
++    { "CODENAME", "ro.build.version.codename" },
++    { "RELEASE_OR_CODENAME", "ro.build.version.release_or_codename" },
++    { "RELEASE_OR_PREVIEW_DISPLAY", "ro.build.version.release_or_preview_display" },
++    { "PREVIEW_SDK_FINGERPRINT", "ro.build.version.preview_sdk_fingerprint" },
++    { "SECURITY_PATCH", "ro.build.version.security_patch" },
++    // The incremental is the build's own number, and on a phone it is the
++    // vendor's: "X910XXU6FZK2" on a Galaxy Tab S9 Ultra, and a hexadecimal
++    // blob on this port.  A game that reports its build to a server reports
++    // this one with it -- the engine's own device block reads
++    // "Android OS 17 / API-37 (CP2A.260605.016/<the incremental>)" -- and the
++    // port's own build number is the one thing in it that names the port.
++    { "INCREMENTAL", "ro.build.version.incremental" },
++};
++
++// The identity's int fields: the same, in android.os.Build.VERSION.
++struct aopc_version_int_t {
++    const char* field;
++    const char* property;
++};
++
++constexpr aopc_version_int_t kAopcVersionInts[] = {
++    // The port's image is a DEVELOPMENT platform, so its preview SDK is not
++    // zero -- the build refuses a zero one for a codename that is not REL
++    // (build/make/core/version_util.mk) -- and the field says so.  The
++    // tablet is a release platform, and its preview SDK is zero.
++    { "PREVIEW_SDK_INT", "ro.build.version.preview_sdk" },
++};
++
++// The identity's array fields: the field in android.os.Build.VERSION and
++// the property the table answers it from.
++//
++// ACTIVE_CODENAMES is the framework's own rule applied to the table's
++// answer: the framework publishes an EMPTY list when the platform's
++// codename list starts with "REL"
++// (core/java/android/os/Build.java:538), and a retail phone's list is
++// empty.
++//
++// The table cannot answer this one, and does not try: the platform's
++// codename list is the platform's, and the port's own daemon refuses a
++// table that carries it -- "the platform's codename list is the
++// platform's" -- so the write below finds no value and leaves the field
++// alone.  The field keeps the framework's own value, which is the port's
++// name anyway: the image's release config names the platform AOPC, and
++// the framework's rule leaves the list as it is because the list does not
++// start with "REL".
++//
++// The field is public static final String[], and the write is a JNI field
++// lookup, which does not go through the hidden-API checks at all.
++// ALL_CODENAMES, the private list it is computed from, is not written: it
++// is a blocked hidden API and the framework has already read it, in the
++// zygote, before the fork.
++struct aopc_version_array_t {
++    const char* field;
++    const char* property;
++};
++
++constexpr aopc_version_array_t kAopcVersionArrays[] = {
++    { "ACTIVE_CODENAMES", "ro.build.version.all_codenames" },
++};
++
++// The identity's long fields: the field in android.os.Build and the
++// property the table answers it from.
++//
++// The multiplier is there because Build.TIME is in MILLISECONDS and the
++// property is in seconds (core/java/android/os/Build.java).
++struct aopc_build_long_t {
++    const char* field;
++    const char* property;
++    jlong multiplier;
++};
++
++constexpr aopc_build_long_t kAopcBuildLongs[] = {
++    // The build's own date.  The image cannot change it either: it is the
++    // build's own timestamp, and the port's build date is not the tablet's.
++    { "TIME", "ro.build.date.utc", 1000 },
++};
++
++// The identity's boolean fields: the field in android.os.Build and the
++// property the table answers it from.
++//
++// The value is the framework's own test and not the property's own
++// number: ro.debuggable is 0 or 1 and the field is "1 means true"
++// (core/java/android/os/Build.java:1900).
++struct aopc_build_boolean_t {
++    const char* field;
++    const char* property;
++};
++
++constexpr aopc_build_boolean_t kAopcBuildBooleans[] = {
++    // The debuggable build.  The constant is computed when the class is
++    // initialised -- in the zygote, before any fork -- out of the IMAGE's
++    // ro.debuggable, which is 1 because the port builds the userdebug
++    // variant.  The fork inherits that value, so an armed app's
++    // Build.isDebuggable() says true while its own property read of
++    // ro.debuggable says 0: the two halves of the identity say different
++    // things about the same fact, and the anti-cheat reads both.
++    { "IS_DEBUGGABLE", "ro.debuggable" },
++};
++
++// The identity's answer for one property, in THIS process.
++//
++// The read goes through the property API, which is the layer the app's own
++// property reads go through: an armed process answers from the table, so the
++// values written into Build are the very values the app reads for the
++// properties, and the two cannot say different things.
++bool aopc_identity_property(const char* name, std::string* out) {
++    char value[PROP_VALUE_MAX];
++    const int length = __system_property_get(name, value);
++    if (length <= 0) return false;
++    out->assign(value, static_cast<size_t>(length));
++    return true;
++}
++
++// The identity's answer for a property the framework reads out of a PAIR:
++// the vendor's own attestation value first, and the vendor partition's value
++// second (core/java/android/os/Build.java, getVendorDeviceIdProperty).
++//
++// The first one wins only when it is there and is not the "unknown" the
++// framework falls back to, which is the framework's own rule.
++bool aopc_identity_vendor_property(const char* name, std::string* out) {
++    char property[PROP_NAME_MAX];
++    snprintf(property, sizeof(property), "ro.product.%s_for_attestation", name);
++    if (aopc_identity_property(property, out) && out->compare("unknown") != 0) return true;
++    snprintf(property, sizeof(property), "ro.product.vendor.%s", name);
++    return aopc_identity_property(property, out);
++}
++
++// Splits a comma separated list into its entries.  An empty or missing list
++// has none.
++//
++// The list is NOT capped: a cap drops the tail of a list nobody has seen, and
++// a dropped ABI is an app that picks the wrong one.  The list comes from the
++// identity table, so its length is the property system's own limit.
++//
++// An empty entry is dropped too: an empty entry in an ABI list is a hole in
++// it, and a hole is an entry the app would try to load.
++std::vector<std::string> aopc_split_list(const char* list) {
++    std::vector<std::string> items;
++    if (list == nullptr) return items;
++    const std::string rest(list);
++    size_t pos = 0;
++    while (pos < rest.size()) {
++        const size_t comma = rest.find(',', pos);
++        if (comma == std::string::npos) {
++            items.push_back(rest.substr(pos));
++            break;
++        }
++        items.push_back(rest.substr(pos, comma - pos));
++        pos = comma + 1;
++    }
++    items.erase(std::remove_if(items.begin(), items.end(),
++                               [](const std::string& item) { return item.empty(); }),
++                items.end());
++    return items;
++}
++
++// Writes one `static final String` field.
++//
++// GetStaticFieldID is what makes the write safe: ART initialises the class
++// in it (JNIInternal::FindFieldJNI calls EnsureInitialized), so the class's
++// static storage exists by the time the value is put into it.
++bool aopc_write_string_field(JNIEnv* env, jclass klass, const char* name, const char* value) {
++    jfieldID field = env->GetStaticFieldID(klass, name, "Ljava/lang/String;");
++    if (field == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    jstring text = env->NewStringUTF(value);
++    if (text == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    env->SetStaticObjectField(klass, field, text);
++    if (env->ExceptionCheck()) {
++        env->ExceptionClear();
++        return false;
++    }
++    return true;
++}
++
++// Writes one `static final String[]` field.
++bool aopc_write_array_field(JNIEnv* env, jclass klass, const char* name,
++                             const std::vector<std::string>& items) {
++    const size_t count = items.size();
++    jfieldID field = env->GetStaticFieldID(klass, name, "[Ljava/lang/String;");
++    if (field == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    jclass string_class = env->FindClass("java/lang/String");
++    if (string_class == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    jobjectArray array = env->NewObjectArray(static_cast<jsize>(count), string_class, nullptr);
++    if (array == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    for (size_t i = 0; i < count; i++) {
++        jstring item = env->NewStringUTF(items[i].c_str());
++        if (item == nullptr) {
++            env->ExceptionClear();
++            return false;
++        }
++        env->SetObjectArrayElement(array, static_cast<jsize>(i), item);
++        if (env->ExceptionCheck()) {
++            env->ExceptionClear();
++            return false;
++        }
++    }
++    env->SetStaticObjectField(klass, field, array);
++    if (env->ExceptionCheck()) {
++        env->ExceptionClear();
++        return false;
++    }
++    return true;
++}
++
++// Writes one `static final int` field.
++//
++// The int fields of Build.VERSION are write-protected like the strings are
++// (art/runtime/art_field-inl.h, ArtField::IsWriteProtected), so ART's own
++// gate lets the write through.
++bool aopc_write_int_field(JNIEnv* env, jclass klass, const char* name, jint value) {
++    jfieldID field = env->GetStaticFieldID(klass, name, "I");
++    if (field == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    env->SetStaticIntField(klass, field, value);
++    if (env->ExceptionCheck()) {
++        env->ExceptionClear();
++        return false;
++    }
++    return true;
++}
++
++// Writes one `static final boolean` field.
++//
++// The boolean fields of Build are write-protected like the strings are
++// (art/runtime/art_field-inl.h, ArtField::IsWriteProtected), so ART's own
++// gate lets the write through.
++bool aopc_write_boolean_field(JNIEnv* env, jclass klass, const char* name, jboolean value) {
++    jfieldID field = env->GetStaticFieldID(klass, name, "Z");
++    if (field == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    env->SetStaticBooleanField(klass, field, value);
++    if (env->ExceptionCheck()) {
++        env->ExceptionClear();
++        return false;
++    }
++    return true;
++}
++
++// Writes one `static final long` field.
++bool aopc_write_long_field(JNIEnv* env, jclass klass, const char* name, jlong value) {
++    jfieldID field = env->GetStaticFieldID(klass, name, "J");
++    if (field == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    env->SetStaticLongField(klass, field, value);
++    if (env->ExceptionCheck()) {
++        env->ExceptionClear();
++        return false;
++    }
++    return true;
++}
++
++// Reads one field back, so that the log says what the app WILL read and not
++// only that a write was accepted.
++bool aopc_read_string_field(JNIEnv* env, jclass klass, const char* name, std::string* out) {
++    jfieldID field = env->GetStaticFieldID(klass, name, "Ljava/lang/String;");
++    if (field == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    jstring text = static_cast<jstring>(env->GetStaticObjectField(klass, field));
++    if (text == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    const char* chars = env->GetStringUTFChars(text, nullptr);
++    if (chars == nullptr) {
++        env->ExceptionClear();
++        return false;
++    }
++    out->assign(chars);
++    env->ReleaseStringUTFChars(text, chars);
++    return true;
++}
++
++// The identity's values for android.os.Build, written in THIS process.
++//
++// The lookup returns nothing for a process that is not armed, so the whole
++// function is a no-op for every app the port does not carry an identity for.
++bool aopc_identity_apply_build(JNIEnv* env) {
++    if (!aopc_identity_armed()) return false;   // the zygote's values are right
++
++    jclass build = env->FindClass("android/os/Build");
++    if (build == nullptr) {
++        env->ExceptionClear();
++        ALOGW("aopc: android.os.Build was not found; it keeps the zygote's values");
++        return false;
++    }
++
++    // The ABI list, and the CPU_ABI and CPU_ABI2 that go with it.
++    //
++    // The framework's own rule (core/java/android/os/Build.java, the static
++    // block): a 32 bit process sees the 32 bit list, and CPU_ABI is that
++    // list's first entry.  So the list is chosen by the PROCESS's bitness
++    // and not by the table's: a 32 bit app on the tablet reads armeabi-v7a,
++    // and a 64 bit one reads arm64-v8a.
++    std::string abilist;
++    std::string abilist32;
++    std::string abilist64;
++    std::string cpu_abi;
++    const bool has_abilist = aopc_identity_property("ro.product.cpu.abilist", &abilist);
++    const bool has_abilist32 = aopc_identity_property("ro.product.cpu.abilist32", &abilist32);
++    const bool has_abilist64 = aopc_identity_property("ro.product.cpu.abilist64", &abilist64);
++    const bool has_cpu_abi = aopc_identity_property("ro.product.cpu.abi", &cpu_abi);
++    if (has_abilist || has_abilist32 || has_abilist64 || has_cpu_abi) {
++        if (has_abilist) {
++            const auto items = aopc_split_list(abilist.c_str());
++            if (items.empty() || !aopc_write_array_field(env, build, "SUPPORTED_ABIS", items)) {
++                ALOGW("aopc: Build.SUPPORTED_ABIS was not written");
++            }
++        }
++        if (has_abilist32) {
++            const auto items = aopc_split_list(abilist32.c_str());
++            if (items.empty() ||
++                !aopc_write_array_field(env, build, "SUPPORTED_32_BIT_ABIS", items)) {
++                ALOGW("aopc: Build.SUPPORTED_32_BIT_ABIS was not written");
++            }
++        }
++        if (has_abilist64) {
++            const auto items = aopc_split_list(abilist64.c_str());
++            if (items.empty() ||
++                !aopc_write_array_field(env, build, "SUPPORTED_64_BIT_ABIS", items)) {
++                ALOGW("aopc: Build.SUPPORTED_64_BIT_ABIS was not written");
++            }
++        }
++        // The list THIS process sees, and the CPU_ABI and CPU_ABI2 that go
++        // with it: the list's first entry, and its second one (the empty
++        // string when the list has a single entry).
++        std::vector<std::string> own;
++        if (sizeof(void*) == 8) {
++            if (has_abilist64) {
++                own = aopc_split_list(abilist64.c_str());
++            } else if (has_abilist) {
++                own = aopc_split_list(abilist.c_str());
++            }
++        } else {
++            if (has_abilist32) {
++                own = aopc_split_list(abilist32.c_str());
++            } else if (has_abilist) {
++                own = aopc_split_list(abilist.c_str());
++            }
++        }
++        const std::string first = own.empty() ? cpu_abi : own[0];
++        const std::string second = own.size() > 1 ? own[1] : std::string();
++        if (!aopc_write_string_field(env, build, "CPU_ABI", first.c_str())) {
++            ALOGW("aopc: Build.CPU_ABI was not written");
++        }
++        if (!aopc_write_string_field(env, build, "CPU_ABI2", second.c_str())) {
++            ALOGW("aopc: Build.CPU_ABI2 was not written");
++        }
++    }
++
++    // The identity's own strings: the fields the framework builds out of the
++    // properties, and the properties the table answers from.
++    for (const auto& entry : kAopcBuildStrings) {
++        std::string value;
++        if (!aopc_identity_property(entry.property, &value)) {
++            if (aopc_identity_absent(entry.property)) {
++                // The table says the property must NOT exist, so the field
++                // must be EMPTY: the zygote's value is the host's, and the
++                // host's is the leak the table exists to close.
++                if (!aopc_write_string_field(env, build, entry.field, "")) {
++                    ALOGW("aopc: Build.%s was not emptied", entry.field);
++                }
++            }
++            continue;   // the table says nothing about it
++        }
++        if (!aopc_write_string_field(env, build, entry.field, value.c_str())) {
++            ALOGW("aopc: Build.%s was not written", entry.field);
++        }
++    }
++
++    // The identity's boolean fields: the same, and the value is the
++    // framework's own test of the property's number.
++    for (const auto& entry : kAopcBuildBooleans) {
++        std::string value;
++        if (!aopc_identity_property(entry.property, &value)) continue;
++        const long long number = atoll(value.c_str());
++        if (!aopc_write_boolean_field(env, build, entry.field,
++                                      number == 1 ? JNI_TRUE : JNI_FALSE)) {
++            ALOGW("aopc: Build.%s was not written", entry.field);
++        }
++    }
++
++    // The attestation fields: the same, out of the vendor's pair.
++    for (const auto& entry : kAopcVendorStrings) {
++        std::string value;
++        if (!aopc_identity_vendor_property(entry.name, &value)) continue;
++        if (!aopc_write_string_field(env, build, entry.field, value.c_str())) {
++            ALOGW("aopc: Build.%s was not written", entry.field);
++        }
++    }
++
++    // The identity's long fields: Build.TIME and the like.
++    for (const auto& entry : kAopcBuildLongs) {
++        std::string value;
++        if (!aopc_identity_property(entry.property, &value)) {
++            if (aopc_identity_absent(entry.property)) {
++                // The table says the property must NOT exist, so the field must
++                // be the framework's own answer for a property that does not:
++                // the property layer answers an absent property with an empty
++                // string, and the framework cannot read a number out of that --
++                // getLong returns -1 for a value it cannot read, and the field
++                // is that times the multiplier.
++                if (!aopc_write_long_field(env, build, entry.field,
++                                           static_cast<jlong>(-1 * entry.multiplier))) {
++                    ALOGW("aopc: Build.%s was not emptied", entry.field);
++                }
++            }
++            continue;   // the table says nothing about it
++        }
++        const long long number = atoll(value.c_str());
++        if (!aopc_write_long_field(env, build, entry.field,
++                                    static_cast<jlong>(number * entry.multiplier))) {
++            ALOGW("aopc: Build.%s was not written", entry.field);
++        }
++    }
++
++    // Build.VERSION's own fields, in the nested class.
++    jclass version = env->FindClass("android/os/Build$VERSION");
++    if (version == nullptr) {
++        env->ExceptionClear();
++        ALOGW("aopc: android.os.Build.VERSION was not found; it keeps the zygote's values");
++    } else {
++        for (const auto& entry : kAopcVersionStrings) {
++            std::string value;
++            if (!aopc_identity_property(entry.property, &value)) {
++                if (aopc_identity_absent(entry.property)) {
++                    if (!aopc_write_string_field(env, version, entry.field, "")) {
++                        ALOGW("aopc: Build.VERSION.%s was not emptied", entry.field);
++                    }
++                }
++                continue;   // the table says nothing about it
++            }
++            if (!aopc_write_string_field(env, version, entry.field, value.c_str())) {
++                ALOGW("aopc: Build.VERSION.%s was not written", entry.field);
++            }
++        }
++        // The identity's int fields: the same, in the nested class.
++        for (const auto& entry : kAopcVersionInts) {
++            std::string value;
++            if (!aopc_identity_property(entry.property, &value)) {
++                if (aopc_identity_absent(entry.property)) {
++                    // The table says the property must NOT exist, so the field
++                    // must be the framework's own answer for a property that
++                    // does not: the default the framework passes in, because it
++                    // cannot read a number out of the empty string the property
++                    // layer answers with (SystemProperties.getInt's 0).
++                    if (!aopc_write_int_field(env, version, entry.field, 0)) {
++                        ALOGW("aopc: Build.VERSION.%s was not emptied", entry.field);
++                    }
++                }
++                continue;   // the table says nothing about it
++            }
++            const long long number = atoll(value.c_str());
++            if (!aopc_write_int_field(env, version, entry.field,
++                                      static_cast<jint>(number))) {
++                ALOGW("aopc: Build.VERSION.%s was not written", entry.field);
++            }
++        }
++        // The identity's array fields: the same, in the nested class, and
++        // with the framework's own rule applied to the answer.
++        for (const auto& entry : kAopcVersionArrays) {
++            std::string value;
++            if (!aopc_identity_property(entry.property, &value)) continue;
++            auto items = aopc_split_list(value.c_str());
++            // The framework's own rule: an empty list when the list starts
++            // with "REL", and the list itself otherwise.
++            if (!items.empty() && items[0] == "REL") items.clear();
++            if (!aopc_write_array_field(env, version, entry.field, items)) {
++                ALOGW("aopc: Build.VERSION.%s was not written", entry.field);
++            }
++        }
++    }
++
++    // The read-back: what the app will read, in one line.
++    //
++    // The answer is TRUE only when the table carried the ABI, so the flag
++    // says "the Build fields were written from the table" and not "a field
++    // was there to read": a table without the ABI leaves the zygote's own
++    // values in Build, and that is not a written identity.
++    std::string abi;
++    if (aopc_read_string_field(env, build, "CPU_ABI", &abi)) {
++        ALOGI("aopc: the identity's Build fields were written; Build.CPU_ABI is now %s",
++              abi.c_str());
++        return has_abilist || has_cpu_abi;
++    }
++    return false;
++}
++
++// A name, safe to put in the record.
++//
++// The characters a package name can have, and nothing else: so a name can
++// never split the line, and the line is always one line.
++void aopc_safe_name(const char* src, char* dst, size_t size, bool stop_at_colon) {
++    size_t i = 0;
++
++    if (src == nullptr) {
++        dst[0] = '\0';
++        return;
++    }
++    for (; src[i] != '\0'; i++) {
++        const char c = src[i];
++        const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                           (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':';
++        if (stop_at_colon && c == ':') break;
++        if (i + 1 >= size) break;
++        dst[i] = plain ? c : '?';
++    }
++    dst[i] = '\0';
++}
++
++// The RUN RECORD: one line per armed process start.
++//
++// The port's promise is that an armed app carries the identity, and a promise
++// that is only kept in a log is a promise nobody can check afterwards.  This
++// is the check: one line per run, with the table that was applied, how much
++// of it, and the door the run was armed by -- so "every run of an armed app
++// carries the whole table" is a thing the port can be asked.
++//
++// It is written HERE, at the end of the specialization, because the child is
++// still root here: the uid is dropped further down (setresuid), and the
++// directory the record lives in is root's.
++void aopc_record_run(uid_t uid, const char* process_name, bool area, bool build) {
++    if (!aopc_identity_armed()) return;
++    const int fd = open("/data/aopc/identity/runs.log",
++                        O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
++    if (fd < 0) {
++        ALOGW("aopc: the run record could not be opened (errno %d)", errno);
++        return;
++    }
++    // The package: the app list holds packages, and a secondary process is
++    // named "package:remote".
++    char package[256];
++    aopc_safe_name(process_name, package, sizeof(package), true);
++    char name[256];
++    aopc_safe_name(process_name, name, sizeof(name), false);
++    struct timespec now;
++    clock_gettime(CLOCK_REALTIME, &now);
++    char line[1024];
++    const int n = snprintf(line, sizeof(line),
++                           "ts=%lld pid=%d uid=%u pkg=%s name=%s armed=%d entries=%d "
++                           "absent=%d digest=%llu area=%d build=%d\n",
++                           static_cast<long long>(now.tv_sec), static_cast<int>(getpid()),
++                           static_cast<unsigned>(uid), package, name,
++                           aopc_identity_arm_source(), aopc_identity_table_entries(),
++                           aopc_identity_table_absent(), aopc_identity_table_digest(),
++                           area ? 1 : 0, build ? 1 : 0);
++    if (n < 0 || static_cast<size_t>(n) >= sizeof(line)) {
++        // The line does not fit.  snprintf() says how long it WOULD be, and
++        // a name that long is not a name the port has -- so the record is
++        // not written at all, rather than written out of the stack.
++        ALOGW("aopc: the run record does not fit (%d bytes) and was not written", n);
++        close(fd);
++        return;
++    }
++    const char* p = line;
++    size_t left = static_cast<size_t>(n);
++    while (left > 0) {
++        const ssize_t written = write(fd, p, left);
++        if (written < 0) {
++            if (errno == EINTR) continue;   // a signal in the child's start-up
++            break;
++        }
++        if (written == 0) break;
++        p += written;
++        left -= static_cast<size_t>(written);
++    }
++    if (left > 0) {
++        // A record that is cut in half is a record that says something else.
++        ALOGW("aopc: the run record was cut short (%zu byte(s) missing)", left);
++    }
++    close(fd);
++}
++
++}  // namespace
++
+ // Utility routine to specialize a zygote child process.
+ static void SpecializeCommon(JNIEnv* env, uid_t uid, uid_t cgroup_uid, gid_t gid,
+                              jintArray gids, jint runtime_flags,
+@@ -1940,6 +2681,47 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, uid_t cgroup_uid, gid_t gid
+     auto instruction_set = extract_fn(managed_instruction_set);
+     auto app_data_dir = extract_fn(managed_app_data_dir);
+ 
++    /*
++     * The port's identity.
++     *
++     * The child arms itself HERE: this is the first moment at which the app's
++     * own process name is known, and the list and the table the parent loaded
++     * before the fork are already in place.  The arming is what the app's
++     * first property read finds, and everything the app does from here on is
++     * downstream of it.
++     */
++    aopc_identity_arm(nice_name ? nice_name->c_str() : nullptr, uid);
++
++    /*
++     * The port's identity, in the AREA.
++     *
++     * The child gets its OWN copy of every property area it has mapped, with
++     * the table's values in it.  The area the app inherits from the zygote is
++     * the IMAGE's, and the image's area carries the image's values -- the
++     * port's own "userdebug" type, the port's own uuid, the x86_64 in the ABI
++     * list.  A property read BY NAME is answered from the table, but a read
++     * of the area's OWN bytes is not, and no table can answer that.
++     *
++     * It happens HERE, at the top of the specialization: the child is still
++     * root, so it can open the area's files, and nothing of the app's own has
++     * run yet, so no read of the app's has been answered out of the image's
++     * area.
++     */
++    bool area_installed = false;
++    if (aopc_identity_armed()) {
++      area_installed = aopc_identity_install_area();
++      if (!area_installed) {
++        // The area is the image's own then, and the image's area carries the
++        // image's values: the port's own "userdebug" type, the port's own
++        // uuid, the x86_64 in the ABI list.  A read by name is answered from
++        // the table, but a read of the area's OWN bytes is not, so the port
++        // is still in this process's memory.  The libc side says it too; this
++        // says what it costs.
++        ALOGW("aopc: the property area was not made private; the port's own "
++              "values are still in this process's memory");
++      }
++    }
++
+     // Permit bounding capabilities
+     permitted_capabilities |= bounding_capabilities;
+ 
+@@ -1992,6 +2774,25 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, uid_t cgroup_uid, gid_t gid
+         MountInitOverride(fail_fn, env);
+     }
+ 
++    /*
++     * The Java half of the identity: android.os.Build's fields are filled in
++     * by the zygote, so the app inherits the zygote's values -- and those are
++     * the host's.  They are rewritten here, in the app's own process, from the
++     * same table the property layer answers from.
++     *
++     * It happens HERE, at the end of the specialization: the class is
++     * already initialised (the zygote initialised it), and nothing after
++     * this point writes to it.  It also happens AFTER the sysprop override,
++     * and that order is load-bearing: the override reloads the properties
++     * and writes Build.FINGERPRINT out of them, so a write made before it
++     * would be overwritten by the reload.
++     */
++    const bool build_written = aopc_identity_apply_build(env);
++
++    // The RUN RECORD: one line for this run, with the table it was given.
++    aopc_record_run(uid, nice_name ? nice_name->c_str() : nullptr, area_installed,
++                    build_written);
++
+     // If this zygote isn't root, it won't be able to create a process group,
+     // since the directory is owned by root.
+     if (getuid() == 0) {
+@@ -2546,6 +3347,23 @@ pid_t zygote::ForkCommon(JNIEnv* env, bool is_system_server,
+     }
+   }
+ 
++  /*
++   * The port's identity.
++   *
++   * The list and the table are loaded HERE, in the parent, before the fork:
++   * the child inherits both and does no I/O at all in its start-up.  The child
++   * arms itself in SpecializeCommon, where the app's own process name is
++   * known.
++   *
++   * The load is here and not in a caller because there is more than one
++   * caller.  Android 17 forks an app either from nativeForkAndSpecialize or
++   * from the session loop in nativeForkRepeatedly -- ZygoteConnection picks
++   * between them -- and this function is the only one on both paths.  A hook
++   * on one of the two is a hook that is reached once, at boot, and never
++   * again.
++   */
++  aopc_identity_refresh();
++
+   pid_t pid = fork();
+ 
+   if (pid == 0) {

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Setup Wizard's privileged permissions. The signature half comes from the
+     platform certificate; the privileged half comes from this file.
+
+     WRITE_SECURE_SETTINGS is here because it is not a plain signature
+     permission: the tree declares it
+     "signature|privileged|development|role|installer"
+     (frameworks/base/core/res/AndroidManifest.xml:5768), and the port sets
+     ro.control_privapp_permissions=enforce, so a privileged app that is not
+     allowlisted for it does NOT get it
+     (AppIdPermissionPolicy.checkPrivilegedPermissionAllowlistIfNeeded
+     returns !CONTROL_PRIVAPP_PERMISSIONS_ENFORCE, which is false here).
+     Without this entry the wizard loses the device name, both provisioning
+     bits and the IME subtype, and a device whose provisioning bits were
+     never written is a device whose Settings refuses to open.
+
+     The other three are privileged for the same reason. -->
+<permissions>
+    <privapp-permissions package="com.aopc.setupwizard">
+        <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
+        <permission name="android.permission.CHANGE_CONFIGURATION"/>
+        <permission name="android.permission.SET_TIME_ZONE"/>
+        <permission name="android.permission.MODIFY_DAY_NIGHT_MODE"/>
+    </privapp-permissions>
+</permissions>

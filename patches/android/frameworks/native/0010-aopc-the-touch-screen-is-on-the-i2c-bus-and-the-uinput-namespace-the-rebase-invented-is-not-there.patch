@@ -1,0 +1,99 @@
+From bb8e3728a3d0192b3bf704707adcce392e82596a Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 01:28:35 +0530
+Subject: [PATCH] aopc: the touch screen is on the i2c bus, and the uinput namespace the rebase invented is not there
+
+The tablet's touch screen is on the i2c bus, and the uinput namespace that
+a rebase invented is not there any more -- a namespace that does not exist
+is a namespace no device is ever found in.
+
+--- aopc: the touch screen is on the i2c bus
+
+The port carries a touch screen, and /proc/bus/input/devices says it is on
+no bus at all: a uinput device has no bus of its own, so AOSP answers
+BUS_VIRTUAL for every device it makes and the file carries "Bus=0006" --
+the word "virtual" where a phone panel says "Bus=0018".
+
+The kernel pairs an i2c device with the i2c bus, and it pairs it in the
+phys: the laptop own touch pad on this machine says "Phys=i2c-FTCS0038:00"
+and "Bus=0018" in the same entry. A device whose phys names an i2c panel
+reports the i2c bus here as well, and every other device keeps AOSP answer.
+
+The port panel phys is "i2c-SM-X910", so it is now the i2c bus, which is
+what the phys says it is.
+
+Change-Id: I0897db6e2d42966726eed31b080d757f30183895
+
+--- aopc: the uinput namespace the rebase invented is not there any more
+
+r2 flattened upstream's file: openUinput and the rest of that block moved
+into the anonymous namespace, and the nested "namespace android {" that
+used to hold them is gone.  The hand rebase of 0036 put the pair back,
+and the file stopped compiling:
+
+    frameworks/native/libs/input/VirtualInputDevice.cpp:551:12: error:
+    use of undeclared identifier 'openUinput'; did you mean
+    '::android::android::openUinput'?
+
+The nested namespace is the problem.  Inside the outer "namespace android",
+the name android now resolves to the nested one, so the helpers below it
+can no longer see openUinput -- it lives in android::android -- and
+android::base::unique_fd resolves to android::android::base, which does
+not exist.
+
+The port's own change is the bus type: busTypeForPhys and the two bustype
+lines it feeds.  It needs no namespace of its own.  busTypeForPhys sits in
+the anonymous namespace, and so does openUinput at r2, so the helper is
+one scope away from its user and the pair the rebase added goes, and the
+file is upstream's shape again.
+I3ffd34969b1b4143d7049976f171313f19d17130
+---
+ libs/input/VirtualInputDevice.cpp | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+diff --git a/libs/input/VirtualInputDevice.cpp b/libs/input/VirtualInputDevice.cpp
+index a9fc7f2ea1c..d543b299747 100644
+--- a/libs/input/VirtualInputDevice.cpp
++++ b/libs/input/VirtualInputDevice.cpp
+@@ -308,6 +308,24 @@ enum class DeviceType {
+     TOUCHPAD,
+ };
+ 
++/**
++ * AOPC: the bus type follows the phys.
++ *
++ * A uinput device has no bus of its own, so every device AOSP makes says
++ * BUS_VIRTUAL, and /proc/bus/input/devices then carries "Bus=0006" -- the
++ * word "virtual" where a phone's panel carries "Bus=0018". The kernel pairs
++ * an i2c device's phys with the i2c bus: the laptop's own touch pad on this
++ * machine says "Phys=i2c-FTCS0038:00" and "Bus=0018". A device whose phys
++ * names an i2c panel reports the i2c bus here too, and every other device
++ * keeps AOSP's answer.
++ */
++uint16_t busTypeForPhys(const char* phys) {
++    if (phys != nullptr && std::strncmp(phys, "i2c-", 4) == 0) {
++        return BUS_I2C;
++    }
++    return BUS_VIRTUAL;
++}
++
+ /** Creates a new uinput device and assigns a file descriptor. */
+ unique_fd openUinput(const char* readableName, int32_t vendorId, int32_t productId,
+                      const char* phys, DeviceType deviceType, std::optional<ui::Size> screenSize,
+@@ -428,7 +446,7 @@ unique_fd openUinput(const char* readableName, int32_t vendorId, int32_t product
+         memset(&setup, 0, sizeof(setup));
+         std::strncpy(setup.name, readableName, UINPUT_MAX_NAME_SIZE);
+         setup.id.version = 1;
+-        setup.id.bustype = BUS_VIRTUAL;
++        setup.id.bustype = busTypeForPhys(phys);
+         setup.id.vendor = vendorId;
+         setup.id.product = productId;
+         if (deviceType == DeviceType::TOUCHSCREEN) {
+@@ -473,7 +491,7 @@ unique_fd openUinput(const char* readableName, int32_t vendorId, int32_t product
+         memset(&fallback, 0, sizeof(fallback));
+         std::strncpy(fallback.name, readableName, UINPUT_MAX_NAME_SIZE);
+         fallback.id.version = 1;
+-        fallback.id.bustype = BUS_VIRTUAL;
++        fallback.id.bustype = busTypeForPhys(phys);
+         fallback.id.vendor = vendorId;
+         fallback.id.product = productId;
+         if (deviceType == DeviceType::TOUCHSCREEN) {

@@ -1,0 +1,544 @@
+From 6de7b1ea830aa044d4c423474d08eb26652ac329 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:16:51 +0530
+Subject: [PATCH] kernel: the apps are told the phone's own release string and
+ machine
+
+The port's kernel names itself everywhere a kernel names itself, and
+every one of those answers is the port's own:
+
+  /proc/sys/kernel/osrelease   7.3.7-android17-9-00042-GSM.gc2a9c6a6d4b9-abi64
+  /proc/sys/kernel/version     Linux version 7.3.7-android17-... (lenovo@fedora) ...
+  /proc/sys/kernel/arch        x86_64
+  uname -r                     7.3.7-android17-9-00042-GSM.gc2a9c6a6d4b9-abi64
+  uname -m                     x86_64
+
+A phone's answers are its own kernel's name, in the shape Android builds
+them: 6.6.75-android17-11-00034-g8f3c1d9a2b-ab12345678 and aarch64.
+The port's string is not that shape, and the parts of it that are not
+are the give-away: the kernel version (7.3.7 -- no phone ships it),
+the build number, the git hash, and the "abi64" suffix, which is the
+Android EMULATOR's kernel suffix.
+
+Two command line parameters, two answers:
+
+  aopc_release=6.6.75-android17-11-00034-g8f3c1d9a2b-ab12345678
+  aopc_fake_uname
+
+and both are served to the port's OWN apps only -- the packages on the
+identity list -- and to nothing else.  That is the rule the port's
+other per-app answers use (the meminfo body, the cpuinfo redirect),
+and it is the only safe one: every app on the port would break if the
+machine and the release were faked for all of them, and the port's own
+tools have to keep the port's own truth.
+
+The guest is covered by that rule: the translator runs INSIDE the
+game's own process, so the guest's reads carry the game's name and the
+game's uid, and the guest is armed with the game.
+
+/proc/sys/kernel/version becomes root only.  It is the same content as
+/proc/version, which patch 0018 made root only: the build host's name
+-- the machine the kernel was compiled on -- and the port's own kernel
+string.
+
+The aopc_fake_uname knob moves out of kernel/sys.c into aopc_release.c,
+so that one place owns the port's answers for the kernel's name.
+
+The parameters are off unless the command line says so, and the command
+line is out of the app's reach: /proc/cmdline is root only (patch 0018)
+and the kernel log is dmesg_restrict=1.
+
+THE VERSION FIELD
+
+The third field of the utsname is the banner, and the banner was the
+kernel's own: "Linux version 7.3.7-android17-...-abi64 (lenovo@fedora)
+(gcc ...)". It carries the port's kernel string, the build number, the git
+hash, the "abi64" suffix AND the name of the machine the port was built
+on -- and it was served to every app, in the same struct as the two fields
+this patch fakes. The port hides the same banner in /proc/version (root
+only) and then served it through the syscall.
+
+So the banner is faked too, and it is built from the fake release: the
+release, and not the port's own string, and not the build host's name. A
+phone's banner names the phone's own build; this one names the tablet's.
+---
+ kernel/Makefile         |   3 +
+ kernel/aopc_release.c   | 191 ++++++++++++++++++++++++++++++++++++++++
+ kernel/aopc_release.h   |  22 +++++
+ kernel/sys.c            |  69 +++++++++++++++
+ kernel/utsname_sysctl.c |  73 +++++++++++++--
+ 5 files changed, 353 insertions(+), 5 deletions(-)
+ create mode 100644 kernel/aopc_release.c
+ create mode 100644 kernel/aopc_release.h
+
+diff --git a/kernel/Makefile b/kernel/Makefile
+index f067e115eeee..979f867d1ae1 100644
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -18,6 +18,9 @@ obj-$(CONFIG_VHOST_TASK) += vhost_task.o
+ # The port's opt-in syscall tracer (aopc_trace= on the kernel command line).
+ obj-y += aopc_trace.o
+ 
++# The release string the apps are told (aopc_release= on the kernel command line).
++obj-y += aopc_release.o
++
+ ifdef CONFIG_FUNCTION_TRACER
+ # Do not trace internal ftrace files
+ CFLAGS_REMOVE_irq_work.o = $(CC_FLAGS_FTRACE)
+diff --git a/kernel/aopc_release.c b/kernel/aopc_release.c
+new file mode 100644
+index 000000000000..349e34b66096
+--- /dev/null
++++ b/kernel/aopc_release.c
+@@ -0,0 +1,191 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * aopc_release: the answers an app gets for the kernel's own name.
++ *
++ * WHY THIS EXISTS
++ *
++ * The port's kernel names itself everywhere a kernel names itself, and
++ * every one of those answers is the port's own:
++ *
++ *   /proc/sys/kernel/osrelease   7.3.11-android17-9-00042-GSM.gc2a9c6a6d4b9-abi64
++ *   /proc/sys/kernel/version     Linux version 7.3.11-android17-... (lenovo@fedora) ...
++ *   /proc/sys/kernel/arch        x86_64
++ *   uname -r                     7.3.11-android17-9-00042-GSM.gc2a9c6a6d4b9-abi64
++ *   uname -m                     x86_64
++ *   the os.version property      7.3.11-android17-9-00042-GSM.gc2a9c6a6d4b9-abi64
++ *
++ * A phone's answers are its own kernel's name, in the shape Android
++ * builds them:
++ *
++ *   release  6.6.75-android17-11-00034-g8f3c1d9a2b-ab12345678
++ *   machine  aarch64
++ *
++ * The port's string is not that shape, and the parts of it that are
++ * not are the give-away: the kernel version (7.3.11 -- no phone ships
++ * it), the build number, the git hash, and the "abi64" suffix, which
++ * is the Android EMULATOR's kernel suffix.  The port's own leak census
++ * counts it, as the last of the files that give the port away.
++ *
++ * WHAT IT DOES
++ *
++ * Two answers, two command line parameters:
++ *
++ *   aopc_release=6.6.75-android17-11-00034-g8f3c1d9a2b-ab12345678
++ *   aopc_fake_uname
++ *
++ * and both are served to the APPS only -- a process with an app's uid
++ * (10000 and up).  The framework, lmkd and the port's own tools keep
++ * the port's own truth: the port's own answer has to stay readable to
++ * the person who is debugging it.
++ *
++ * The command line is the right place for them: they need no image
++ * (the GRUB entries carry them, and the ESP is written without a
++ * rebuild), and they are out of the app's reach -- /proc/cmdline is
++ * root only (patch 0018) and the kernel log is dmesg_restrict=1.
++ *
++ * They are OFF unless the command line says so.  Without the
++ * parameters every answer is the port's own, exactly as it was before.
++ */
++
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/uidgid.h>
++#include <linux/utsname.h>
++#include "../fs/aopc_path_policy.h"
++#include "aopc_release.h"
++
++/* The release field of a utsname is __NEW_UTS_LEN bytes: 64 and a NUL. */
++#define AOPC_RELEASE_LEN	__NEW_UTS_LEN
++
++/*
++ * The machine an arm64 phone answers.
++ *
++ * It is "aarch64" and not "arm64": the kernel's own UTS machine
++ * string on an arm64 Linux is aarch64, and the phone's
++ * /proc/sys/kernel/arch and uname -m are that string.
++ */
++#define AOPC_MACHINE		"aarch64"
++
++static char aopc_release_value[AOPC_RELEASE_LEN];
++/*
++ * The version banner, built once from the release: "Linux version
++ * <release>".  The banner is the third field of the utsname, and the
++ * kernel's own one carries the port's kernel string and the BUILD HOST's
++ * name -- so it says as much about the port as the release does.
++ */
++static char aopc_version_value[128];
++static bool aopc_release_set;
++static bool aopc_machine_set;
++
++/*
++ * The parameters.
++ *
++ * The name ends with '=', and the handler returns non-zero for
++ * "handled" -- the two things the tree's own comment in kernel/sys.c
++ * warns about, and the port paid for both once already.
++ */
++static int __init aopc_release_setup(char *s)
++{
++	if (!s || !*s)
++		return 1;
++
++	strscpy(aopc_release_value, s, sizeof(aopc_release_value));
++	/*
++	 * The banner is built HERE, at the boot, and read afterwards: the
++	 * answer is the same for every process, so there is nothing to
++	 * build per fork and nothing to lock.
++	 *
++	 * It carries the release and not the port's own kernel string, and it
++	 * does not name the machine the port was built on: that name is the
++	 * build host's, and a phone's banner names the phone's own build.
++	 */
++	scnprintf(aopc_version_value, sizeof(aopc_version_value),
++		   "Linux version %s", aopc_release_value);
++	aopc_release_set = true;
++	pr_info("aopc_release: the apps are told %s\n", aopc_release_value);
++	return 1;
++}
++__setup("aopc_release=", aopc_release_setup);
++
++static int __init aopc_fake_uname_setup(char *s)
++{
++	aopc_machine_set = true;
++	return 1;
++}
++__setup("aopc_fake_uname", aopc_fake_uname_setup);
++
++/*
++ * Is the process that is asking one of the port's OWN apps?
++ *
++ * The answer is the path policy's: the process's own name is in the
++ * table's package column -- the list of the packages that carry the
++ * identity (identity.apps).  That list is the port's OWN set, and
++ * the answer has to be that set and nothing wider:
++ *
++ *   * every app on the port would break.  The framework, ART, the
++ *     WebView and the translator itself read the machine and the
++ *     release, and an x86_64 answer that says aarch64 -- or a
++ *     release that is not the port's -- is the OS breaking itself.
++ *   * the port's own tools must keep the port's own truth: the
++ *     answer has to stay readable to the person debugging it.
++ *
++ * The guest is covered by this: the translator runs INSIDE the
++ * game's own process, so the guest's reads carry the game's name
++ * and the game's uid, and the guest is armed with the game.
++ */
++static bool aopc_app(void)
++{
++	return aopc_path_policy_armed_current();
++}
++
++/* Does the release answer apply to the process that is asking? */
++bool aopc_release_for_app(void)
++{
++	return aopc_release_set && aopc_app();
++}
++
++/* Does the machine answer apply to the process that is asking? */
++bool aopc_machine_for_app(void)
++{
++	return aopc_machine_set && aopc_app();
++}
++
++/* The strings themselves. */
++const char *aopc_release_string(void)
++{
++	return aopc_release_value;
++}
++
++const char *aopc_machine_string(void)
++{
++	return AOPC_MACHINE;
++}
++
++/* The version banner: the release, and not the port's own string. */
++const char *aopc_version_string(void)
++{
++	return aopc_version_value;
++}
++
++/*
++ * Copy a string into a utsname field in USER space.
++ *
++ * The field is in the caller's memory, so it cannot be written with
++ * strscpy(): that would fault.  The whole field is copied, and the
++ * tail after the string's NUL is zeros -- the port's own string must
++ * not be left behind it in the field.
++ */
++int aopc_uts_copy(void __user *dst, size_t len, const char *src)
++{
++	char buf[AOPC_RELEASE_LEN];
++
++	if (len > sizeof(buf))
++		len = sizeof(buf);
++
++	memset(buf, 0, sizeof(buf));
++	strscpy(buf, src, sizeof(buf));
++
++	return copy_to_user(dst, buf, len);
++}
+\ No newline at end of file
+diff --git a/kernel/aopc_release.h b/kernel/aopc_release.h
+new file mode 100644
+index 000000000000..543098a97b16
+--- /dev/null
++++ b/kernel/aopc_release.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _KERNEL_AOPC_RELEASE_H
++#define _KERNEL_AOPC_RELEASE_H
++
++#include <linux/types.h>
++
++/*
++ * The answers an app gets for the kernel's own name.
++ *
++ * aopc_release_for_app() and aopc_machine_for_app() say whether the
++ * answer applies to the process that is asking; the two strings are
++ * what it is told; and aopc_uts_copy() puts one of them into a
++ * utsname field in user space.
++ */
++bool aopc_release_for_app(void);
++bool aopc_machine_for_app(void);
++const char *aopc_release_string(void);
++const char *aopc_machine_string(void);
++const char *aopc_version_string(void);
++int aopc_uts_copy(void __user *dst, size_t len, const char *src);
++
++#endif /* _KERNEL_AOPC_RELEASE_H */
+\ No newline at end of file
+diff --git a/kernel/sys.c b/kernel/sys.c
+index 755bfa5ccd92..c77acbb68277 100644
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -9,6 +9,7 @@
+ #include <linux/mm.h>
+ #include <linux/mm_inline.h>
+ #include <linux/utsname.h>
++#include "aopc_release.h"
+ #include <linux/mman.h>
+ #include <linux/reboot.h>
+ #include <linux/prctl.h>
+@@ -1310,6 +1311,12 @@ SYSCALL_DEFINE0(setsid)
+ 
+ DECLARE_RWSEM(uts_sem);
+ 
++/*
++ * The port's own answers for the kernel's name live in aopc_release.c:
++ * the machine (aopc_fake_uname) and the release string
++ * (aopc_release=).  Both are served to the apps only.
++ */
++
+ #ifdef COMPAT_UTS_MACHINE
+ #define override_architecture(name) \
+ 	(personality(current->personality) == PER_LINUX32 && \
+@@ -1361,10 +1368,36 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
+ 	if (copy_to_user(name, &tmp, sizeof(tmp)))
+ 		return -EFAULT;
+ 
++	if (aopc_machine_for_app())
++		(void)copy_to_user(name->machine, aopc_machine_string(),
++				   strlen(aopc_machine_string()) + 1);
++
+ 	if (override_release(name->release, sizeof(name->release)))
+ 		return -EFAULT;
+ 	if (override_architecture(name))
+ 		return -EFAULT;
++
++	/*
++	 * The release string the apps are told (aopc_release=).
++	 *
++	 * It comes last, so that it wins over the "2.6.x" string
++	 * override_release() serves to the programs that cannot handle
++	 * a modern one: the port's own answer is the one that matters
++	 * here, and the field must not keep the port's string behind
++	 * the new one's NUL.
++	 */
++	if (aopc_release_for_app() &&
++	    aopc_uts_copy(name->release, sizeof(name->release),
++			  aopc_release_string()))
++		return -EFAULT;
++	/*
++	 * The version banner, the third field: the kernel's own one names
++	 * the port's kernel string and the machine the port was built on.
++	 */
++	if (aopc_release_for_app() && aopc_version_string()[0] != '\0' &&
++	    aopc_uts_copy(name->version, sizeof(name->version),
++			  aopc_version_string()))
++		return -EFAULT;
+ 	return 0;
+ }
+ 
+@@ -1385,10 +1418,28 @@ SYSCALL_DEFINE1(uname, struct old_utsname __user *, name)
+ 	if (copy_to_user(name, &tmp, sizeof(tmp)))
+ 		return -EFAULT;
+ 
++	if (aopc_machine_for_app())
++		(void)copy_to_user(name->machine, aopc_machine_string(),
++				   strlen(aopc_machine_string()) + 1);
++
+ 	if (override_release(name->release, sizeof(name->release)))
+ 		return -EFAULT;
+ 	if (override_architecture(name))
+ 		return -EFAULT;
++
++	/* The release string the apps are told (aopc_release=). */
++	if (aopc_release_for_app() &&
++	    aopc_uts_copy(name->release, sizeof(name->release),
++			  aopc_release_string()))
++		return -EFAULT;
++	/*
++	 * The version banner, the third field: the kernel's own one names
++	 * the port's kernel string and the machine the port was built on.
++	 */
++	if (aopc_release_for_app() && aopc_version_string()[0] != '\0' &&
++	    aopc_uts_copy(name->version, sizeof(name->version),
++			  aopc_version_string()))
++		return -EFAULT;
+ 	return 0;
+ }
+ 
+@@ -1411,10 +1462,28 @@ SYSCALL_DEFINE1(olduname, struct oldold_utsname __user *, name)
+ 	if (copy_to_user(name, &tmp, sizeof(tmp)))
+ 		return -EFAULT;
+ 
++	if (aopc_machine_for_app())
++		(void)copy_to_user(name->machine, aopc_machine_string(),
++				   strlen(aopc_machine_string()) + 1);
++
+ 	if (override_architecture(name))
+ 		return -EFAULT;
+ 	if (override_release(name->release, sizeof(name->release)))
+ 		return -EFAULT;
++
++	/* The release string the apps are told (aopc_release=). */
++	if (aopc_release_for_app() &&
++	    aopc_uts_copy(name->release, sizeof(name->release),
++			  aopc_release_string()))
++		return -EFAULT;
++	/*
++	 * The version banner, the third field: the kernel's own one names
++	 * the port's kernel string and the machine the port was built on.
++	 */
++	if (aopc_release_for_app() && aopc_version_string()[0] != '\0' &&
++	    aopc_uts_copy(name->version, sizeof(name->version),
++			  aopc_version_string()))
++		return -EFAULT;
+ 	return 0;
+ }
+ #endif
+diff --git a/kernel/utsname_sysctl.c b/kernel/utsname_sysctl.c
+index 6c1522201e39..0206d9e17ef2 100644
+--- a/kernel/utsname_sysctl.c
++++ b/kernel/utsname_sysctl.c
+@@ -12,6 +12,7 @@
+ #include <linux/sysctl.h>
+ #include <linux/wait.h>
+ #include <linux/rwsem.h>
++#include "aopc_release.h"
+ 
+ #ifdef CONFIG_SYSCTL
+ 
+@@ -71,8 +72,61 @@ static int proc_do_uts_string(const struct ctl_table *table, int write,
+ #define proc_do_uts_string NULL
+ #endif
+ 
+-static DEFINE_CTL_TABLE_POLL(hostname_poll);
+-static DEFINE_CTL_TABLE_POLL(domainname_poll);
++/*
++ * The answer an app gets instead of the port's own.
++ *
++ * The sysctl table points at the UTS structure, and the string the
++ * kernel would answer with is copied out of it the way
++ * proc_do_uts_string() does it.  When the process that is asking is
++ * one of the apps, the answer is the phone's instead: the release
++ * string (aopc_release=) or the machine (aopc_fake_uname).
++ *
++ * Everything else -- the framework, lmkd, the port's own tools --
++ * keeps the port's own answer.
++ */
++static int aopc_do_uts_answer(const struct ctl_table *table, int write,
++			       void *buffer, size_t *lenp, loff_t *ppos,
++			       const char *answer)
++{
++	struct ctl_table uts_table;
++	char tmp_data[__NEW_UTS_LEN + 1];
++
++	if (write)
++		return proc_do_uts_string(table, write, buffer, lenp, ppos);
++
++	memcpy(&uts_table, table, sizeof(uts_table));
++
++	if (answer) {
++		memset(tmp_data, 0, sizeof(tmp_data));
++		strscpy(tmp_data, answer, sizeof(tmp_data));
++	} else {
++		down_read(&uts_sem);
++		memcpy(tmp_data, get_uts(table), sizeof(tmp_data));
++		up_read(&uts_sem);
++	}
++
++	uts_table.data = tmp_data;
++
++	return proc_dostring(&uts_table, write, buffer, lenp, ppos);
++}
++
++static int aopc_do_uts_release(const struct ctl_table *table, int write,
++				void *buffer, size_t *lenp, loff_t *ppos)
++{
++	return aopc_do_uts_answer(table, write, buffer, lenp, ppos,
++				  aopc_release_for_app() ?
++				  aopc_release_string() : NULL);
++}
++
++static int aopc_do_uts_machine(const struct ctl_table *table, int write,
++				void *buffer, size_t *lenp, loff_t *ppos)
++{
++	return aopc_do_uts_answer(table, write, buffer, lenp, ppos,
++				  aopc_machine_for_app() ?
++				  aopc_machine_string() : NULL);
++}
++
++static DEFINE_CTL_TABLE_POLL(hostname_poll);static DEFINE_CTL_TABLE_POLL(domainname_poll);
+ 
+ // Note: update 'enum uts_proc' to match any changes to this table
+ static const struct ctl_table uts_kern_table[] = {
+@@ -81,7 +135,7 @@ static const struct ctl_table uts_kern_table[] = {
+ 		.data		= init_uts_ns.name.machine,
+ 		.maxlen		= sizeof(init_uts_ns.name.machine),
+ 		.mode		= 0444,
+-		.proc_handler	= proc_do_uts_string,
++		.proc_handler	= aopc_do_uts_machine,
+ 	},
+ 	{
+ 		.procname	= "ostype",
+@@ -95,13 +149,22 @@ static const struct ctl_table uts_kern_table[] = {
+ 		.data		= init_uts_ns.name.release,
+ 		.maxlen		= sizeof(init_uts_ns.name.release),
+ 		.mode		= 0444,
+-		.proc_handler	= proc_do_uts_string,
++		.proc_handler	= aopc_do_uts_release,
+ 	},
++	/*
++ * The full version banner, and it is ROOT ONLY.
++ *
++ * It is the same content as /proc/version, which the port made
++ * root only in patch 0018: the build host's name -- the machine
++ * the kernel was compiled on -- and the port's own kernel string.
++ * A phone denies /proc/version to apps (AOSP's SELinux has a
++ * neverallow for proc_version), and this is the same bytes.
++ */
+ 	{
+ 		.procname	= "version",
+ 		.data		= init_uts_ns.name.version,
+ 		.maxlen		= sizeof(init_uts_ns.name.version),
+-		.mode		= 0444,
++		.mode		= 0400,
+ 		.proc_handler	= proc_do_uts_string,
+ 	},
+ 	{

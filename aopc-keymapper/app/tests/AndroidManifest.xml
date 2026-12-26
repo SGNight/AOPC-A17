@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     The Games Manager's own tests.
+
+     The package name is different from the app's, because two APKs cannot share one
+     package name. The Java classes live in the app's package, though: the classes under
+     test are package-private, and the harness compiles them into itself so that they are
+     in the same class loader as the test.
+
+     This is an app, not an instrumentation. An instrumentation runs inside the process of
+     the app it targets, so the app's classes and the test's classes would share one
+     process, and this tree's framework does not start a self-targeting instrumentation
+     at all. The harness is its own app: it carries its own copy of the classes under test
+     and the app under test is never in the process. One copy of every class, no class
+     loader mismatch.
+
+     The runner is ours, because this tree has neither the old JUnit3 runner nor androidx:
+     MapperTestActivity hands the test classes to JUnit4 and reports the result to logcat
+     under the tag AopcMapperTest.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.aopc.keymapper.tests">
+
+    <!-- The live engine tests talk to the engine itself: the framework's key mapper is
+         behind FILTER_EVENTS, the same signature permission the app holds, and the
+         harness is signed with the platform certificate. Without it the engine's own
+         tests cannot run, and a harness that cannot ask the engine anything is a
+         harness that only tests the model. -->
+    <uses-permission android:name="android.permission.FILTER_EVENTS" />
+
+    <application
+        android:label="Games Manager tests"
+        android:debuggable="true">
+
+        <activity
+            android:name="com.aopc.keymapper.MapperTestActivity"
+            android:exported="true"
+            android:label="Games Manager tests" />
+    </application>
+</manifest>

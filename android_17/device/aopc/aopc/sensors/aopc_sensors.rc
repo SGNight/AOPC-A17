@@ -1,0 +1,16 @@
+# The port's sensors HAL.
+#
+# It answers the framework's android.hardware.sensors interface, which the
+# framework's compatibility matrix asks every device for. The domain is the
+# tree's own hal_sensors_default: the binary is a vendor file, and init runs
+# it in that domain because the rc says so.
+#
+# class hal puts it up before the framework looks for it. The framework waits
+# for the service anyway (AServiceManager_waitForService), so a slow start
+# costs nothing -- but a service that never starts costs the whole sensor
+# stack, and the framework logs that as a fatal error.
+service aopc-sensors /vendor/bin/hw/aopc_sensors
+    class hal
+    user system
+    group system
+    seclabel u:r:hal_sensors_default:s0

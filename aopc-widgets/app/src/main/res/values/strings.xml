@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aopc_widgets_label">AOPC Widgets</string>
+    <string name="aopc_widget_calendar_label">Calendar</string>
+    <string name="aopc_widget_world_clock_label">World Clock</string>
+    <string name="aopc_widget_reminders_label">Reminders</string>
+    <string name="aopc_widget_weather_label">Weather</string>
+
+    <!--
+      What the widget picker says about each widget. Without these the picker shows the
+      label alone, which tells a user who is adding a widget nothing about what it will
+      show.
+    -->
+    <string name="aopc_widget_calendar_description">The month at a glance, with a dot on days that have events</string>
+    <string name="aopc_widget_world_clock_description">Four cities and the time there</string>
+    <string name="aopc_widget_reminders_description">A short to-do list you tick off</string>
+    <string name="aopc_widget_weather_description">Today\'s temperature and the hours ahead</string>
+
+    <!-- The world clock's cities and their zones. -->
+    <string name="aopc_widget_city_bengaluru">Bengaluru</string>
+    <string name="aopc_widget_city_london">London</string>
+    <string name="aopc_widget_city_new_york">New York</string>
+    <string name="aopc_widget_city_tokyo">Tokyo</string>
+
+    <!-- The reminders widget. -->
+    <string name="aopc_widget_reminders_empty">Nothing to do</string>
+
+    <!-- The weather widget. -->
+    <string name="aopc_widget_weather_no_data">No reading yet</string>
+    <string name="aopc_widget_weather_stale">Last reading: %1$s</string>
+    <string name="aopc_widget_weather_updated">Updated %1$s</string>
+    <string name="aopc_widget_weather_city">Bengaluru</string>
+
+    <!--
+      The weather widget's failures. The error is rendered in the status line and not thrown:
+      an exception in a widget takes the launcher down with it.
+    -->
+    <string name="aopc_widget_weather_error_offline">Can\'t reach the weather service</string>
+    <string name="aopc_widget_weather_error_answer">The weather service sent an error</string>
+
+    <!-- The month and the year, under the day. -->
+    <string name="aopc_widget_calendar_month_year">%1$s %2$d</string>
+
+    <!--
+      The previews the widget picker shows. They are static: the picker inflates the
+      preview layout on its own, so the sample content is in the layout.
+    -->
+    <string name="aopc_widget_calendar_preview_month">November 2026</string>
+    <string name="aopc_widget_preview_time_bengaluru">7:30 PM</string>
+    <string name="aopc_widget_preview_reminder_one">Call the workshop</string>
+    <string name="aopc_widget_preview_reminder_two">Send the invoice</string>
+    <string name="aopc_widget_preview_reminder_three">Book the flights</string>
+    <string name="aopc_widget_preview_temperature">30°</string>
+    <string name="aopc_widget_preview_condition">Partly cloudy</string>
+    <string name="aopc_widget_preview_updated">Updated 12:45</string>
+    <string name="aopc_widget_preview_hour_one">01:00</string>
+    <string name="aopc_widget_preview_hour_two">02:00</string>
+    <string name="aopc_widget_preview_hour_three">03:00</string>
+    <string name="aopc_widget_preview_temp_one">22°</string>
+    <string name="aopc_widget_preview_temp_two">22°</string>
+    <string name="aopc_widget_preview_temp_three">21°</string>
+</resources>

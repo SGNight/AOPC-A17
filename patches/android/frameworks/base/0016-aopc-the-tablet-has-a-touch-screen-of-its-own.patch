@@ -1,0 +1,350 @@
+From f07241dcfe6aad9511aab4a40b24a2cc76a0f994 Mon Sep 17 00:00:00 2001
+From: AOPC Port <port@localhost>
+Date: Fri, 4 Dec 2026 09:35:29 +0530
+Subject: [PATCH] aopc: the tablet has a touch screen of its own
+
+The port is a tablet. ro.product.model says SM-X910 and the identity is a
+Galaxy Tab S9 Ultra, and the hardware under it is a PC: a mouse, a keyboard
+and a touch pad, and no panel that can be touched.
+
+An app that asks the framework which input devices there are finds a mouse,
+a keyboard and no touch screen at all. A tablet without a touch screen is
+not a tablet, and the game's own managed code reads exactly that pair of
+facts -- Input.touchSupported and Input.mousePresent -- so the list is not
+a cosmetic detail.
+
+So the port carries a touch screen of its own. It is a uinput device, the
+same kind AOSP creates for a companion device's virtual screen, so it is a
+real device in the reader: the EventHub picks it up, it is in the device
+list, it reports a touch screen's sources, and it is associated with the
+built-in display. Every app and every game reads it, and the port's kernel
+already has CONFIG_INPUT_UINPUT, so nothing in the kernel changes.
+
+Nothing in the name says what it is. "virtual" is the word an app that
+looks for one is looking for, so it is not in the name and not in the
+phys, and AOSP's own "virtualTouchscreen:N" phys is replaced with the
+port's. The name can be changed on a running port:
+
+    setprop persist.aopc.touchscreen_name "Some Touchscreen"
+
+The name is watched, and the device is replaced when it changes: the name
+is part of what identifies a device, so it cannot be changed in place. The
+new device has a new id, and the apps are told about the change. A
+property changed in another process is not announced here -- the callback
+only fires in the process that wrote it -- so the name is looked at
+instead.
+
+The panel is a physical device in the framework's own list. AOSP makes
+every device it creates a virtual device port, and the reader reads that
+registration: a device whose location is in the virtual device ports list
+is a virtual device, so InputDevice.isPhysicalDevice() answers false for it
+and dumpsys input prints "IsVirtualDevice: true". The port's touch screen
+is the tablet's panel -- its own name, its own phys, its own bus, its own
+display -- so it is not registered at all, and it is a physical device in
+the list.
+
+Not registering it is the point: registering the panel and taking the
+registration away again would leave it virtual for the whole time it is
+being made, and the name is watched, so the panel is made again while a
+game is running.
+
+The touch screen carries no touches of its own yet. The game plays with the
+touches the key mapper injects, and those arrive under the mapper's own
+device id; feeding them through this device instead is the next step, and
+it is the step that makes the device's id and the touches the same id.
+
+Change-Id: Icc2a134a2ddd40587f1f86e38e0d3745c1851b6a
+---
+ .../server/input/InputManagerService.java     | 135 ++++++++++++++++++
+ .../input/VirtualInputDeviceController.java   |  72 +++++++++-
+ 2 files changed, 203 insertions(+), 4 deletions(-)
+
+diff --git a/services/core/java/com/android/server/input/InputManagerService.java b/services/core/java/com/android/server/input/InputManagerService.java
+index 4239a765beab2..f03ba3e3bfab6 100644
+--- a/services/core/java/com/android/server/input/InputManagerService.java
++++ b/services/core/java/com/android/server/input/InputManagerService.java
+@@ -50,6 +50,7 @@ import android.hardware.SensorPrivacyManager.Sensors;
+ import android.hardware.SensorPrivacyManagerInternal;
+ import android.hardware.devicestate.DeviceState;
+ import android.hardware.devicestate.DeviceStateManager;
++import android.hardware.display.DisplayManager;
+ import android.hardware.display.DisplayManagerInternal;
+ import android.hardware.display.DisplayTopologyGraph;
+ import android.hardware.display.DisplayViewport;
+@@ -101,6 +102,7 @@ import android.hardware.lights.Light;
+ import android.hardware.lights.LightState;
+ import android.media.AudioManager;
+ import android.os.Binder;
++import android.os.SystemProperties;
+ import android.os.CombinedVibration;
+ import android.os.Environment;
+ import android.os.Handler;
+@@ -734,6 +736,136 @@ public class InputManagerService extends IInputManager.Stub
+         Watchdog.getInstance().addMonitor(this);
+     }
+ 
++    // AOPC: the port's touch screen.
++    //
++    // The port is a tablet -- ro.product.model says so -- and the hardware
++    // under it is a PC: a mouse, a keyboard and a touch pad, and no panel that
++    // can be touched. An app that asks the framework which input devices
++    // there are finds a mouse, a keyboard and no touch screen, and a tablet
++    // without a touch screen is not a tablet.
++    //
++    // So the port carries a touch screen of its own: a uinput device, the
++    // same kind AOSP creates for a companion device's virtual screen, and a
++    // real device in the reader -- it is in the device list, it reports a
++    // touch screen's sources, and it is associated with the built-in display.
++    // Every app and every game reads it.
++    //
++    // Nothing in the name says what it is. "virtual" is the word an app that
++    // looks for one is looking for, so it is not in the name and not in the
++    // phys, and the name can be changed on a running port:
++    //
++    //     setprop persist.aopc.touchscreen_name "Some Touchscreen"
++    private static final String AOPC_TOUCHSCREEN_NAME = "Samsung SM-X910 Touchscreen";
++    private static final String AOPC_TOUCHSCREEN_NAME_PROPERTY = "persist.aopc.touchscreen_name";
++    private static final String AOPC_TOUCHSCREEN_PHYS = "i2c-SM-X910";
++    // Samsung's vendor id, and a product id of our own.
++    private static final int AOPC_TOUCHSCREEN_VENDOR_ID = 0x1259;
++    private static final int AOPC_TOUCHSCREEN_PRODUCT_ID = 0x0001;
++    // How often the name is looked at. The name is a property, and a property
++    // changed in another process is not announced here, so it is watched.
++    private static final long AOPC_TOUCHSCREEN_WATCH_MILLIS = 2000;
++    // How long to wait before a device that could not be made is tried again.
++    private static final long AOPC_TOUCHSCREEN_RETRY_MILLIS = 30000;
++
++    // The token the device belongs to. It is never handed out and never dies,
++    // so the device is there for as long as system_server is.
++    private final IBinder mAopcTouchscreenToken = new Binder();
++
++    // The touch screen, the name it was made with, and when it was last tried.
++    // All three are only touched on the touch screen's own thread.
++    private IVirtualTouchscreen mAopcTouchscreen;
++    private String mAopcTouchscreenName;
++    private long mAopcTouchscreenLastAttempt;
++
++    /**
++     * AOPC: give the port the touch screen it says it has, and give it the
++     * name the port asks for.
++     *
++     * The name can be changed on a running port:
++     *
++     *     setprop persist.aopc.touchscreen_name "Some Touchscreen"
++     *
++     * The device is replaced when the name changes: the name is part of what
++     * identifies a device, so it cannot be changed in place. The new device
++     * has a new id, and the apps are told about the change.
++     */
++    private void updateAopcTouchscreen() {
++        final String name =
++                SystemProperties.get(AOPC_TOUCHSCREEN_NAME_PROPERTY, AOPC_TOUCHSCREEN_NAME);
++        if (name.equals(mAopcTouchscreenName) && mAopcTouchscreen != null) {
++            // The same name, and the device is there: nothing to do.
++            return;
++        }
++        final long now = System.currentTimeMillis();
++        if (now - mAopcTouchscreenLastAttempt < AOPC_TOUCHSCREEN_RETRY_MILLIS) {
++            // The last try did not work. Do not spin on it.
++            return;
++        }
++        mAopcTouchscreenLastAttempt = now;
++
++        // The old device goes first.
++        if (mAopcTouchscreen != null) {
++            try {
++                mAopcTouchscreen.close();
++            } catch (Exception e) {
++                Slog.w(TAG, "The port's old touch screen would not close", e);
++            }
++            mAopcTouchscreen = null;
++        }
++
++        final DisplayManager displayManager = mContext.getSystemService(DisplayManager.class);
++        final Display display =
++                displayManager == null ? null : displayManager.getDisplay(Display.DEFAULT_DISPLAY);
++        if (display == null) {
++            Slog.w(TAG, "The port's touch screen was not created: there is no display");
++            return;
++        }
++        final int displayId = display.getDisplayId();
++        // The size the app sees, not the panel's: the axes have to be the
++        // display's own coordinates, or a touch lands in the wrong place.
++        final int width = display.getWidth();
++        final int height = display.getHeight();
++
++        try {
++            mAopcTouchscreen = mVirtualInputDeviceController.createAopcTouchscreen(name,
++                    AOPC_TOUCHSCREEN_VENDOR_ID, AOPC_TOUCHSCREEN_PRODUCT_ID,
++                    mAopcTouchscreenToken, displayId, height, width, AOPC_TOUCHSCREEN_PHYS);
++            mAopcTouchscreenName = name;
++            Slog.i(TAG, "The port's touch screen is there: " + name);
++        } catch (Exception e) {
++            Slog.w(TAG, "The port's touch screen could not be created", e);
++        }
++    }
++
++    /**
++     * AOPC: keep the port's touch screen there, and watch its name.
++     *
++     * The device is made and watched on a thread of its own. Making a device
++     * blocks until the framework has seen it, and that notification is
++     * delivered on the main thread, so the making must not be done from
++     * there; and systemRunning() runs on the display thread, which must not
++     * be blocked either.
++     */
++    private void watchAopcTouchscreen() {
++        final Thread thread = new Thread(() -> {
++            while (true) {
++                try {
++                    updateAopcTouchscreen();
++                } catch (Throwable t) {
++                    Slog.w(TAG, "The port's touch screen could not be updated", t);
++                }
++                try {
++                    Thread.sleep(AOPC_TOUCHSCREEN_WATCH_MILLIS);
++                } catch (InterruptedException e) {
++                    Thread.currentThread().interrupt();
++                    return;
++                }
++            }
++        }, "aopc-touchscreen");
++        thread.setDaemon(true);
++        thread.start();
++    }
++
+     private void onBootPhase(int phase) {
+         // On ActivityManager thread, shift to handler to avoid blocking other system services in
+         // this boot phase.
+@@ -750,6 +882,9 @@ public class InputManagerService extends IInputManager.Stub
+ 
+         mDisplayManagerInternal = LocalServices.getService(DisplayManagerInternal.class);
+ 
++        // AOPC: the tablet's touch screen.
++        watchAopcTouchscreen();
++
+         mSettingsObserver.registerAndUpdate();
+ 
+         synchronized (mLidSwitchLock) {
+diff --git a/services/core/java/com/android/server/input/VirtualInputDeviceController.java b/services/core/java/com/android/server/input/VirtualInputDeviceController.java
+index 44349eadb1068..7e67725cd8c98 100644
+--- a/services/core/java/com/android/server/input/VirtualInputDeviceController.java
++++ b/services/core/java/com/android/server/input/VirtualInputDeviceController.java
+@@ -258,6 +258,43 @@ class VirtualInputDeviceController {
+         }
+     }
+ 
++    // AOPC: the port's own touch screen.
++    //
++    // AOSP gives every virtual touch screen a phys of "virtualTouchscreen:N",
++    // and the phys is what /proc/bus/input/devices carries. The port's touch
++    // screen is not a virtual one in any sense an app can see, and "virtual"
++    // is the word an app that looks for one is looking for, so the phys is
++    // the caller's and nothing else here decides it.
++    IVirtualTouchscreen createAopcTouchscreen(@NonNull String deviceName, int vendorId,
++            int productId, @NonNull IBinder deviceToken, int displayId, int height, int width,
++            @NonNull String phys) {
++        // AOPC: the panel is a physical device.
++        //
++        // AOSP makes every device it creates a virtual device port, and that
++        // registration is what the reader reads: a device whose location is
++        // in the virtual device ports list is a virtual device, so
++        // InputDevice.isPhysicalDevice() answers false for it and dumpsys
++        // input prints "IsVirtualDevice: true".
++        //
++        // The port's touch screen is the tablet's panel -- it has a name of
++        // its own, a phys of its own and a bus of its own, and it is the
++        // display's -- so it is not registered, and it is a physical device
++        // in the list. Registering it and taking the registration away again
++        // would leave the panel virtual for the whole time it is being made,
++        // and the rename path makes it while a game is running.
++        try {
++            final InputDeviceDescriptor device = createDeviceInternal(
++                    InputDeviceDescriptor.TYPE_TOUCHSCREEN, deviceName, vendorId, productId,
++                    deviceToken, displayId, phys, /* viewBehaviorConfig= */ null,
++                    () -> mNativeWrapper.openUinputTouchscreen(deviceName, vendorId, productId,
++                            phys, height, width),
++                    /* registerAsVirtualDevice= */ false);
++            return new VirtualTouchscreenDevice(device);
++        } catch (DeviceCreationException e) {
++            throw new IllegalArgumentException(e);
++        }
++    }
++
+     IVirtualNavigationTouchpad createNavigationTouchpad(@NonNull String deviceName, int vendorId,
+             int productId, @NonNull IBinder deviceToken, int displayId, int height, int width,
+             @Nullable AidlViewBehaviorConfig viewBehaviorConfig) {
+@@ -817,13 +854,18 @@ class VirtualInputDeviceController {
+     private class WaitForDevice implements AutoCloseable {
+         private final CountDownLatch mDeviceAddedLatch = new CountDownLatch(1);
+         private final String mDeviceName;
++        // AOPC: whether the device being waited for is a virtual device. A
++        // device that is not one is a physical device, and the check in
++        // isMatchingDevice() must not throw it away.
++        private final boolean mRegisterAsVirtualDevice;
+         private final InputDeviceListener mListener;
+ 
+         private int mInputDeviceId = IInputConstants.INVALID_INPUT_DEVICE_ID;
+ 
+         WaitForDevice(@NonNull String phys, @NonNull String deviceName, int vendorId, int productId,
+-                int associatedDisplayId) {
++                int associatedDisplayId, boolean registerAsVirtualDevice) {
+             mDeviceName = deviceName;
++            mRegisterAsVirtualDevice = registerAsVirtualDevice;
+             mListener = new InputDeviceListener() {
+                 @Override
+                 public void onInputDeviceAdded(int deviceId) {
+@@ -860,7 +902,8 @@ class VirtualInputDeviceController {
+                     if (device.getAssociatedDisplayId() != associatedDisplayId) {
+                         return false;
+                     }
+-                    if (disableSettingsForVirtualDevices() && device.isPhysicalDevice()) {
++                    if (mRegisterAsVirtualDevice && disableSettingsForVirtualDevices()
++                            && device.isPhysicalDevice()) {
+                         return false;
+                     }
+                     return true;
+@@ -939,6 +982,24 @@ class VirtualInputDeviceController {
+             String deviceName, int vendorId, int productId, IBinder deviceToken, int displayId,
+             String phys, AidlViewBehaviorConfig viewBehaviorConfig,
+             Supplier<Long> deviceOpener) throws DeviceCreationException {
++        return createDeviceInternal(type, deviceName, vendorId, productId, deviceToken, displayId,
++                phys, viewBehaviorConfig, deviceOpener, /* registerAsVirtualDevice= */ true);
++    }
++
++    /**
++     * Creates a device, and says whether it is a virtual device.
++     *
++     * <p>A virtual device is one the framework made in userspace, and it is
++     * registered as a virtual device port: the reader reads that list and
++     * marks a device whose location is in it as a virtual device, so
++     * {@link InputDevice#isPhysicalDevice()} answers false for it. A device
++     * that is a panel is not registered, and it is a physical device.
++     */
++    private InputDeviceDescriptor createDeviceInternal(@InputDeviceDescriptor.Type int type,
++            String deviceName, int vendorId, int productId, IBinder deviceToken, int displayId,
++            String phys, AidlViewBehaviorConfig viewBehaviorConfig,
++            Supplier<Long> deviceOpener, boolean registerAsVirtualDevice)
++            throws DeviceCreationException {
+         if (!mThreadVerifier.isValidThread()) {
+             throw new IllegalStateException(
+                     "Virtual input device creation should happen on an auxiliary thread (e.g. "
+@@ -972,13 +1033,16 @@ class VirtualInputDeviceController {
+             setDeviceConfiguration(phys, deviceType, viewBehaviorConfig);
+             cleanupStack.add(() -> mService.unsetConfigurationOverride(phys));
+ 
+-            if (disableSettingsForVirtualDevices()) {
++            // AOPC: a device that is not a virtual one is the port's own touch screen:
++            // it is the tablet's panel, so it is not registered as a virtual device
++            // port, and the reader reads it as a physical device.
++            if (registerAsVirtualDevice && disableSettingsForVirtualDevices()) {
+                 mService.addVirtualDevice(phys);
+                 cleanupStack.add(() -> mService.removeVirtualDevice(phys));
+             }
+ 
+             try (WaitForDevice waiter = new WaitForDevice(phys, deviceName, vendorId, productId,
+-                    resolvedDisplayId)) {
++                    resolvedDisplayId, registerAsVirtualDevice)) {
+                 ptr = deviceOpener.get();
+                 // See INVALID_PTR in libs/input/VirtualInputDevice.cpp.
+                 if (ptr == 0) {

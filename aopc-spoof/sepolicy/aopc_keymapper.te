@@ -1,0 +1,75 @@
+# The Games Manager's own domain.
+#
+# The app cannot stay in the stock privileged-app domain. The port's control
+# daemon runs in init's domain, and AOSP neverallows every privileged app from
+# connecting to init's unix stream socket:
+#
+#     neverallow priv_app_all init:unix_stream_socket connectto;
+#     # system/sepolicy/private/priv_app_all.te:249
+#
+# The rule exists because init's socket is also the property service's, and an
+# app that can reach it can set properties. The daemon is not the property
+# service, but the policy cannot tell the two apart -- both are init's
+# unix_stream_socket -- so the whole privileged-app class is shut out.
+#
+# The stock appdomain is no better: it covers the privileged apps and the
+# untrusted ones, so an appdomain-wide allow trips three neverallows at once
+# (priv_app_all.te:249, app_neverallows.te:45 and sdk_sandbox_all.te:143).
+#
+# A domain of its own is the way out: aopc_keymapper is in neither priv_app_all
+# nor all_untrusted_apps nor sdk_sandbox_all, so the allow below passes the
+# policy build and still reaches the daemon. This is the same shape as Termux's
+# domain (termux_app.te), which the port has had from the start.
+#
+# coredomain is required, not decoration: every platform seapp entry -- the
+# system_ext ones included -- must resolve to a coredomain type, or the treble
+# labeling test fails the other way.
+type aopc_keymapper, domain, coredomain;
+app_domain(aopc_keymapper)
+
+# The app is signed with the platform certificate (seinfo=platform), so it keeps
+# the platform app's service access. platform_app_all carries the
+# app_api_service find that ActivityManager and InputManager need -- without it
+# the app cannot even look the input service up.
+platform_app_domain(aopc_keymapper)
+
+# The app fetches the game catalog over the network (INTERNET).
+net_domain(aopc_keymapper)
+
+# --- The control socket ----------------------------------------------------
+# The app connects to the port's control daemon, which runs in init's domain
+# (init.aopc.rc). The socket is /data/aopc/control.sock and the daemon
+# authorises the caller by its uid, not by the socket's mode.
+#
+# A connected socket carries the SERVER's context, so the app's reads and
+# writes on it are checked against init and not against itself -- the same
+# shape as the adbd rules in system/sepolicy/private/app.te:528.
+allow aopc_keymapper init:unix_stream_socket connectto;
+allow aopc_keymapper init:unix_stream_socket { getattr getopt ioctl read write shutdown };
+
+# The socket file itself. The app opens it by path, so it needs write on the
+# sock_file, and a sock_file is a different class from a file -- the rule in
+# aopc_runtime.te that opens the runtime files does not cover it.
+allow aopc_keymapper aopc_runtime_file:sock_file { getattr write };
+
+# --- The daemon's restart ---------------------------------------------------
+# The app restarts the control daemon through init's ctl.restart property, and init
+# checks the caller's context before it acts on it
+# (system/core/init/property_service.cpp:468, CheckControlPropertyPerms).
+#
+# The property's label is the check, and the label names one service:
+# ctl.restart$aopc-control is ctl_aopc_control_prop (property_contexts, in this
+# directory), and every other ctl.restart falls back to ctl_restart_prop, which the
+# app is not allowed to set. So the app can restart the port's own daemon and nothing
+# else on the device.
+#
+# The port boots SELinux permissive, so this rule is not what makes the restart work
+# today: init's check passes because nothing is enforced.
+#
+# And the rule does not reach the app as it runs today either, which is measured and
+# not guessed: the Games Manager's process is u:r:zygote:s0 -- as every app on this
+# port is (AGENTS.md, 2026-11-14) -- and init's check is on the caller's domain. So
+# under enforcing SELinux the restart would be refused with or without this rule.
+# The rule is one step of the real fix, the port's own aopc_keymapper domain, and not
+# the step that makes the restart work.
+allow aopc_keymapper ctl_aopc_control_prop:property_service set;

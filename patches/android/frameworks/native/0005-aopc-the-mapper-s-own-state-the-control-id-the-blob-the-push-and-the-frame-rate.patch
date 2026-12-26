@@ -1,0 +1,2582 @@
+From 05adcbdc1edb15cb48bda721537df14810825839 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 5 Nov 2026 23:49:00 +0530
+Subject: [PATCH] aopc: the mapper's own state: the control id, the blob, the push and the frame rate
+
+The state the mapper keeps and the app watches, in one piece.
+
+The layout carries a control id and the engine reports the controls, the
+live state is packed into one blob, and the blob is pushed to whoever is
+watching -- the engine owns the state and pushes it, so the app draws it
+and never has to poll. The engine asks SurfaceFlinger for the game's frame
+rate, and the frame rate and the blob are pinned: the blob is one snapshot,
+and a control is not left lit. A cancel says that it is one, and the
+touches have a device of their own.
+
+--- input: the shoot type and the hold type are one case
+
+The shoot type used to hold the look down by itself, which made the fire a
+second way into the look. It is the hold type now, and the two were two copies
+of the same nine lines -- nothing kept them the same, which is the one thing
+that has to hold.
+
+One case says so.
+
+Change-Id: I4cfcb558c12cc8e04f7e00dcb06cc8e5c5a9e42f
+
+--- aopc: the layout carries a control id, and the engine reports the controls
+
+The engine had no idea that the four keys of a stick belong together. Its
+bindings live in a map keyed by code, because the same code may own several
+bindings, and a stick is four codes -- so an index into that map cannot
+describe the group the player sees as one thing.
+
+The control is a first-class thing now, and its identity is an id the layout
+carries explicitly. A key code is not an identity and a position is not
+either: the app drops the bindings the engine cannot use, and so does the
+engine, so the two sides' binding lists do not agree in length or in order.
+The id is the only thing they can agree on.
+
+The wire format grows a version. AOPCKEYMAP4 is the fifteen fields of
+AOPCKEYMAP3 plus the script, the parameter block and the control id; the
+first two are reserved, as there is no macro engine yet. The engine still
+reads AOPCKEYMAP3, so an app that has not been updated keeps working, and a
+v3 layout carries no ids, so it has no controls.
+
+The engine reports the state of every control: idle, pressed when this
+control's own binding went down, or held when the control owns a finger.
+Pressed is per control and not per key code: one key bound twice with
+different modifiers fires one of the two, and the other control has to stay
+dark, so the state reads the bindings that fired rather than the keys that
+are down. Held beats pressed, because a finger on the screen is the more
+informative fact, and a steered stick reads as held rather than as a pressed
+key.
+
+Change-Id: I12513a9b315758059f75fbfabb30371b8148b652
+
+--- aopc: the engine packs its live state into one blob
+
+The overlay has to know what the engine is doing, and the only thing that
+knows is the engine. It has been told so far by asking: the app polled
+stats() for the counters and controlStates() for the controls, and both
+answers are a snapshot taken at a different moment from the other.
+
+So the engine writes the whole state down once, as a blob: the flags, the
+counters, the look's offset, the armed package's name and every control's
+state. The app reads that blob instead of asking, and the two sides can no
+longer disagree because there is only one of it.
+
+The blob is whole rather than a diff. A diff would need a sequence number
+and would need to handle a missed one; the whole state is idempotent, so a
+blob that arrives late simply replaces an older one. It is versioned, so a
+blob the app does not know is refused rather than guessed at, and it is
+little-endian, so the Java reader and the C++ writer agree on it without
+either of them caring which machine wrote it.
+
+The count of controls is a u16 and not a u8: the app draws one control per
+document binding, and a document can carry more than 255 controls, so a u8
+would truncate them silently.
+
+The blob does not carry the control's kind. The app reads it off its own
+document, where it already is, and a second copy would have to be kept in
+step across two languages for nothing. It carries the armed package's name
+rather than a flag, because the app compares that name with the package it
+was started for to decide that the game closed, and a flag cannot say which
+package. It does not carry the battery or the network rate: those are
+device facts the app reads itself. It carries the game's frame rate, which
+only the engine can know.
+
+controlStates() is split in two, so the blob can be built without taking
+the lock twice: the public one takes the lock, and controlStatesLocked()
+does not. The push in the next patch builds the blob while it already holds
+the lock. The lock order does not change: mMutex, then mFocusMutex through
+activeConfigLocked().
+
+Change-Id: I6e2a97eca18837b38d79c023149d493a6fa667c3
+
+--- aopc: the engine pushes its live state to whoever is watching
+
+The overlay has to know what the engine is doing, and so far it could only
+ask: the app polled stats() for the counters and controlStates() for the
+controls, and each of those answers was a snapshot taken at a different
+moment from the other.
+
+Now the engine pushes. It owns the state, so it knows when the state
+changed, and it says so: a flag goes up wherever a value the blob carries
+moves, and the timer thread -- the one that is not on the dispatcher's
+path -- pushes the whole blob to whoever is watching.
+
+The push happens with the engine's lock released. The observer is called
+from outside the lock, because the observer ends in a binder call, and a
+binder call made with the lock held would put the dispatcher's hot path
+behind the app.
+
+The engine does not know who the observer is. It has a callback interface
+and nothing else, and the native input manager hands it down; the JNI half
+in frameworks/base is what turns the callback into a call on Java.
+
+The flag is not mDirty: the engine already has one of those, and it means
+something else -- that the pointer coordinates moved and need a flush.
+
+Change-Id: I81038675afe3376b382e8eeefe52afc5c41128d8
+
+--- aopc: the engine asks surfaceflinger for the game's frame rate
+
+Change-Id: I3431e890684002552fda174f811254e9ccf943b9
+
+--- aopc: the engine's frame rate and its state blob are pinned
+
+The frame rate rides the state blob, so the push rate has to be bounded and the
+sink has to outlive the manager that owns it:
+
+- the frame-rate sink is held by a shared pointer, so a report that is already on
+  its way cannot reach a destroyed manager;
+- the state push is rate-limited to one every 16 ms, so the push rate does not
+  follow the input rate;
+- the packed state is written from plain values, so the layout can be checked
+  against a golden byte vector that the app's own test reads too;
+- the package name's length is clamped to what one byte can hold;
+- the blob's flags and version are named constants rather than raw hex.
+
+Change-Id: I1b4ea706c652bc08e0b3472dfcae59d940a1cf6f
+
+--- aopc: the blob is one snapshot, and a control is not left lit
+
+The blob has to be one snapshot, and a control must not be left lit:
+
+- the blob reads the active config once and hands it to the control walk, so the
+  flag and the control list cannot come from two different layouts;
+- a control does not read as held while a refused cancel is pending: the mapper
+  has let go of the fingers, and the ids are reused by every layout;
+- the mixed-kind control is covered by a test;
+- the warning about a control that carries two kinds is written in the file's
+  stream style, like the other warnings;
+- memcpy is spelled std::memcpy.
+
+Change-Id: I2ee1f2c0966732ab9b80ab3bf2312654960b2863
+
+--- aopc: a cancel says that it is one, and the touches have a device of their own
+
+The mapper's touches were injected under device 0, and on a desktop device 0
+is a real device -- an audio device on this port. A touch that claims to come
+from a real device shares that device's stream: the dispatcher's own view of
+which pointers are down, and the verifier's. The mapper's cancel was built
+without FLAG_CANCELED, and the dispatcher refuses a cancel that does not say
+it is one. A refused cancel never releases the finger, so the pointer stayed
+down in that stream for good: every later press in it was refused as an
+inconsistent one, and nothing on a desktop resets a stream. The map was dead
+for the rest of the session -- no key, no mouse, no fire.
+
+So the cancel says that it is one, the touches go under a device of their
+own, and a stream that cannot be cleaned up is left behind rather than
+carried: the next gesture is injected under the next device id, which is
+clean. The mapper cannot repair a stream it does not own, and this is the
+only self-heal there is.
+
+The hardware is classified too. The framework's own sources do not tell a
+mouse from a touchpad: a mouse that carries a few extra keys is reported as
+a keyboard, and a touchpad reports an absolute position under the mouse's
+own source. The dispatcher already holds the device list, so it says what
+each device is -- sources, and the touchpad's gesture offsets, which is what
+tells the two apart -- and the mapper asks what a device is before it takes
+anything from it. A touchpad's taps are the desktop's, a touch screen's
+touches are the player's, and only a keyboard or a gamepad's own buttons
+drive a binding. A device the framework has not classified keeps the old
+behaviour, so nothing stops working.
+
+The tests: twelve new ones, and two that were failing for the wrong reason
+are fixed. The framework rounds a transformed coordinate to a thousandth of
+a pixel, so an exact comparison of an anchor fails on it. And the mouse's
+button release comes before the click's up, so a test that skipped it left
+the button down and the next press was taken for a repeat -- the lock could
+not be let go.
+
+Change-Id: I8d8c0a643c2ba4a4198a41a237bdd459358c3024
+---
+ services/inputflinger/Android.bp                   |  19 +
+ services/inputflinger/GameKeyMapperFpsListener.cpp |  67 ++
+ services/inputflinger/GameKeyMapperFpsListener.h   |  41 ++
+ services/inputflinger/InputManager.cpp             |  60 ++
+ services/inputflinger/InputManager.h               |  40 ++
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 579 ++++++++++++++++-
+ services/inputflinger/dispatcher/GameKeyMapper.h   | 281 ++++++++-
+ .../inputflinger/dispatcher/InputDispatcher.cpp    |  47 +-
+ .../include/GameKeyMapperObserverInterface.h       |  44 ++
+ services/inputflinger/tests/GameKeyMapper_test.cpp | 687 ++++++++++++++++++++-
+ 10 files changed, 1839 insertions(+), 26 deletions(-)
+diff --git a/services/inputflinger/Android.bp b/services/inputflinger/Android.bp
+index 15a4213cac0..7789452bbe7 100644
+--- a/services/inputflinger/Android.bp
++++ b/services/inputflinger/Android.bp
+@@ -106,6 +106,22 @@ filegroup {
+     ],
+ }
+ 
++filegroup {
++    name: "libinputflinger_fps_listener_sources",
++    srcs: [
++        // The frame-rate listener needs libgui, which is not host-supported, so it
++        // is compiled only for the device. The host build of the input stack --
++        // and the tests -- must not see it.
++        //
++        // A filegroup, because this defaults module is consumed by modules in
++        // more than one directory (libinputflinger and inputflinger_tests), and a
++        // relative path in a defaults' srcs is resolved against the CONSUMING
++        // module's directory. The filegroup's own srcs are resolved against the
++        // filegroup's directory.
++        "GameKeyMapperFpsListener.cpp",
++    ],
++}
++
+ cc_defaults {
+     name: "libinputflinger_defaults",
+     srcs: [":libinputflinger_sources"],
+@@ -156,6 +172,9 @@ cc_defaults {
+     export_shared_lib_headers: ["com.android.server.inputflinger-ndk"],
+     target: {
+         android: {
++            srcs: [
++                ":libinputflinger_fps_listener_sources",
++            ],
+             shared_libs: [
+                 "libgui",
+             ],
+diff --git a/services/inputflinger/GameKeyMapperFpsListener.cpp b/services/inputflinger/GameKeyMapperFpsListener.cpp
+new file mode 100644
+index 00000000000..34ca652a511
+--- /dev/null
++++ b/services/inputflinger/GameKeyMapperFpsListener.cpp
+@@ -0,0 +1,67 @@
++#include "GameKeyMapperFpsListener.h"
++
++#include <android/gui/BnFpsListener.h>
++#include <binder/Status.h>
++#include <gui/SurfaceComposerClient.h>
++#include <utils/Errors.h>
++#include <utils/RefBase.h>
++
++#include <mutex>
++
++namespace android::inputdispatcher {
++
++namespace {
++
++/**
++ * The listener.
++ *
++ * <p>SurfaceFlinger answers on its own thread, and the number is folded into the engine's
++ * state there -- the sink is the engine's, and the engine takes its own lock.
++ */
++class FpsListener : public gui::BnFpsListener {
++public:
++    explicit FpsListener(std::function<void(float)> sink) : mSink(std::move(sink)) {}
++
++    ::android::binder::Status onFpsReported(float fps) override {
++        if (mSink) {
++            mSink(fps);
++        }
++        return ::android::binder::Status::ok();
++    }
++
++private:
++    std::function<void(float)> mSink;
++};
++std::mutex gFpsMutex;
++sp<gui::IFpsListener> gFpsListener;
++
++} // namespace
++
++bool startFpsListener(int32_t taskId, std::function<void(float)> sink) {
++    std::lock_guard<std::mutex> lock(gFpsMutex);
++    if (gFpsListener != nullptr) {
++        SurfaceComposerClient::removeFpsListener(gFpsListener);
++        gFpsListener = nullptr;
++    }
++    if (taskId <= 0) {
++        return false;
++    }
++    gFpsListener = sp<FpsListener>::make(std::move(sink));
++    // The gate is READ_FRAME_BUFFER, a signature permission, and system_server holds it.
++    const status_t status = SurfaceComposerClient::addFpsListener(taskId, gFpsListener);
++    if (status != OK) {
++        gFpsListener = nullptr;
++        return false;
++    }
++    return true;
++}
++
++void stopFpsListener() {
++    std::lock_guard<std::mutex> lock(gFpsMutex);
++    if (gFpsListener != nullptr) {
++        SurfaceComposerClient::removeFpsListener(gFpsListener);
++        gFpsListener = nullptr;
++    }
++}
++
++} // namespace android::inputdispatcher
+diff --git a/services/inputflinger/GameKeyMapperFpsListener.h b/services/inputflinger/GameKeyMapperFpsListener.h
+new file mode 100644
+index 00000000000..5fcc2cbfeb5
+--- /dev/null
++++ b/services/inputflinger/GameKeyMapperFpsListener.h
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (C) 2026 The Android-Portable Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <functional>
++#include <cstdint>
++
++namespace android::inputdispatcher {
++
++/**
++ * Listens for a task's frame rate.
++ *
++ * <p>This file is compiled **only for the android target**: libgui is not host-supported,
++ * and the host build of the input stack must not see it.
++ *
++ * <p>The listener is SurfaceFlinger's per-task frame listener: SurfaceFlinger walks the
++ * layer hierarchy, finds the layers whose metadata carries the task id, and computes the
++ * rate from the frame timeline. The task id is the framework's own -- the same number the
++ * framework stamps on the task's layer -- so a third-party game has to cooperate with
++ * nothing.
++ */
++bool startFpsListener(int32_t taskId, std::function<void(float)> sink);
++
++/** Stops the listener. */
++void stopFpsListener();
++
++} // namespace android::inputdispatcher
+diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
+index c4082d5e12a..059cc0b8e6a 100644
+--- a/services/inputflinger/InputManager.cpp
++++ b/services/inputflinger/InputManager.cpp
+@@ -27,6 +27,10 @@
+ #include "UnwantedInteractionBlocker.h"
+ #include "dispatcher/InputDispatcher.h"
+ 
++#ifndef __ANDROID_HOST__
++#include "GameKeyMapperFpsListener.h"
++#endif
++
+ #include <aidl/com/android/server/inputflinger/IInputFlingerRust.h>
+ #include <android-base/properties.h>
+ #include <android/binder_interface_utils.h>
+@@ -196,6 +200,17 @@ InputManager::InputManager(const sp<InputReaderPolicyInterface>& readerPolicy,
+ }
+ 
+ InputManager::~InputManager() {
++    {
++        // The sink reaches the mapper, which lives in the dispatcher this destructor is
++        // about to take down. It goes first, so a report that is already on its way
++        // finds no function and does nothing.
++        std::lock_guard<std::mutex> lock(mFpsSink->mutex);
++        mFpsSink->fn = nullptr;
++    }
++#ifndef __ANDROID_HOST__
++    // The listener goes before the dispatcher does.
++    inputdispatcher::stopFpsListener();
++#endif
+     stop();
+ }
+ 
+@@ -281,6 +296,51 @@ std::string InputManager::getGameKeyMapperStats() const {
+     return dispatcher->getGameKeyMapper().stats();
+ }
+ 
++void InputManager::setGameKeyMapperObserver(
++        std::shared_ptr<GameKeyMapperObserverInterface> observer) {
++    auto* dispatcher = static_cast<inputdispatcher::InputDispatcher*>(mDispatcher.get());
++    if (observer == nullptr) {
++        dispatcher->getGameKeyMapper().setStateObserver(nullptr);
++        return;
++    }
++    dispatcher->getGameKeyMapper().setStateObserver(
++            [observer](const std::vector<uint8_t>& state) {
++                observer->onGameKeyMapperState(state);
++            });
++}
++
++void InputManager::setGameKeyMapperTaskId(int32_t taskId) {
++    auto* dispatcher = static_cast<inputdispatcher::InputDispatcher*>(mDispatcher.get());
++#ifndef __ANDROID_HOST__
++    const std::shared_ptr<FpsSink> sink = mFpsSink;
++    {
++        // The sink reaches the mapper, so it is cleared under its own lock when this
++        // manager goes away. A report that is already on its way then finds no function
++        // and does nothing, instead of calling a mapper that has been destroyed.
++        std::lock_guard<std::mutex> lock(sink->mutex);
++        sink->fn = [dispatcher](float fps) {
++            dispatcher->getGameKeyMapper().setFps(fps);
++        };
++    }
++    const bool started = inputdispatcher::startFpsListener(taskId, [sink](float fps) {
++        // The function is called with the lock held: that is what makes the clear in the
++        // destructor and this call mutually exclusive.
++        std::lock_guard<std::mutex> lock(sink->mutex);
++        if (sink->fn) {
++            sink->fn(fps);
++        }
++    });
++    if (!started) {
++        // The old number must not stay on the HUD: it belongs to another game.
++        ALOGW("GameKeyMapper: no frame-rate listener for task %d", taskId);
++        dispatcher->getGameKeyMapper().setFps(0.f);
++    }
++#else
++    (void) taskId;
++    (void) dispatcher;
++#endif
++}
++
+ InputFilterInterface& InputManager::getInputFilter() {
+     return *mInputFilter;
+ }
+diff --git a/services/inputflinger/InputManager.h b/services/inputflinger/InputManager.h
+index ab8582feaac..0f883139268 100644
+--- a/services/inputflinger/InputManager.h
++++ b/services/inputflinger/InputManager.h
+@@ -27,6 +27,7 @@
+ #include "InteractionReporterInterface.h"
+ #include "PointerChoreographer.h"
+ #include "MotionButtonInterceptor.h"
++#include "include/GameKeyMapperObserverInterface.h"
+ #include "include/UnwantedInteractionBlockerInterface.h"
+ 
+ #include <InputDispatcherInterface.h>
+@@ -39,9 +40,13 @@
+ #include <aidl/com/android/server/inputflinger/IInputFlingerRust.h>
+ #include <android/os/BnInputFlinger.h>
+ #include <jni.h>
++#include <functional>
++#include <memory>
++#include <mutex>
+ #include <utils/Errors.h>
+ #include <utils/RefBase.h>
+ #include <utils/Timers.h>
++#include <vector>
+ 
+ using android::os::BnInputFlinger;
+ 
+@@ -132,6 +137,23 @@ public:
+     virtual void setGameKeyMapperEnabled(bool enabled) = 0;
+     virtual std::string getGameKeyMapperStats() const = 0;
+ 
++    /**
++     * The task id of the game being mapped, for the frame-rate listener.
++     *
++     * <p>The listener is per-task: SurfaceFlinger matches the id against the metadata the
++     * framework stamps on the task's layer.
++     */
++    virtual void setGameKeyMapperTaskId(int32_t taskId) = 0;
++
++    /**
++     * The observer that gets the mapper's live state.
++     *
++     * <p>The engine pushes; nothing polls. The observer is called on the engine's timer
++     * thread, with the engine's lock released.
++     */
++    virtual void setGameKeyMapperObserver(
++            std::shared_ptr<GameKeyMapperObserverInterface> observer) = 0;
++
+     /* Check that the input stages have not deadlocked. */
+     virtual void monitor() = 0;
+ 
+@@ -179,6 +201,10 @@ public:
+             override;
+     void setGameKeyMapperEnabled(bool enabled) override;
+     std::string getGameKeyMapperStats() const override;
++    void setGameKeyMapperTaskId(int32_t taskId) override;
++
++    void setGameKeyMapperObserver(
++            std::shared_ptr<GameKeyMapperObserverInterface> observer) override;
+ 
+     status_t dump(int fd, const Vector<String16>& args) override;
+     binder::Status createInputChannel(const std::string& name,
+@@ -205,6 +231,20 @@ private:
+ 
+     std::unique_ptr<InputDispatcherInterface> mDispatcher;
+ 
++    /**
++     * The frame-rate listener's sink.
++     *
++     * <p>It is held by a shared pointer so that a report which is already on its way
++     * cannot reach a destroyed manager: the listener's own copy of the pointer keeps the
++     * holder alive until the listener is gone.
++     */
++    struct FpsSink {
++        std::mutex mutex;
++        std::function<void(float)> fn;
++    };
++
++    std::shared_ptr<FpsSink> mFpsSink = std::make_shared<FpsSink>();
++
+     std::shared_ptr<IInputFlingerRust> mInputFlingerRust;
+ 
+     std::vector<std::unique_ptr<TracedInputListener>> mTracingStages;
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index 23981e4ae3c..ee726aea3c2 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -20,14 +20,18 @@
+ #include <android-base/logging.h>
+ #include <android-base/stringprintf.h>
+ #include <android/keycodes.h>
++#include <android/log.h>
+ 
+ #include <algorithm>
+ #include <cctype>
+ #include <cerrno>
+ #include <cmath>
+ #include <cstdlib>
++#include <cstring>
+ #include <utility>
+ 
++#include "KeyCodeClassifications.h"
++
+ namespace android::inputdispatcher {
+ 
+ using android::base::StringPrintf;
+@@ -69,8 +73,32 @@ constexpr float AXIS_THRESHOLD = 0.5f;
+ constexpr int32_t RETRY_MS = 20;
+ /** How many times a refused lift is tried before the mapper gives up on it. */
+ constexpr int32_t MAX_RETRIES = 50;
++/**
++ * The device id the mapper's own touches are injected under.
++ *
++ * <p>Below zero, because the ids above it belong to real devices. The framework's own virtual
++ * devices are -1 (the virtual keyboard) and -2 (the built-in keyboard), so the mapper starts
++ * at -3.
++ */
++constexpr int32_t MAPPER_DEVICE_ID = -3;
++/**
++ * How many streams the mapper may leave behind before it starts over.
++ *
++ * <p>It is the number of device ids it may use, and it is small: a stream is only left behind
++ * when the dispatcher refused a lift fifty times in a row, which is not something that happens
++ * twice in a game.
++ */
++constexpr int32_t MAX_DEVICE_GENERATIONS = 16;
+ 
+-constexpr const char* SPEC_MAGIC = "AOPCKEYMAP3";
++constexpr const char* SPEC_MAGIC = "AOPCKEYMAP4";
++/**
++ * The version before the control id.
++ *
++ * <p>The app is installed on its own during development, and an app that writes v4 onto a
++ * v3 engine would have its whole layout rejected. The engine keeps reading v3 so that
++ * the hot-swap path works; a v3 record has no control id, so it has no controls.
++ */
++constexpr const char* SPEC_MAGIC_LEGACY = "AOPCKEYMAP3";
+ 
+ float clampf(float v, float lo, float hi) {
+     return v < lo ? lo : (v > hi ? hi : v);
+@@ -147,6 +175,35 @@ bool parseFloat(const std::string& text, float* out) {
+     return true;
+ }
+ 
++void putU8(std::vector<uint8_t>* out, uint8_t value) {
++    out->push_back(value);
++}
++
++void putU32(std::vector<uint8_t>* out, uint32_t value) {
++    for (int i = 0; i < 4; ++i) {
++        out->push_back(static_cast<uint8_t>((value >> (8 * i)) & 0xff));
++    }
++}
++
++void putU16(std::vector<uint8_t>* out, uint16_t value) {
++    for (int i = 0; i < 2; ++i) {
++        out->push_back(static_cast<uint8_t>((value >> (8 * i)) & 0xff));
++    }
++}
++
++void putI64(std::vector<uint8_t>* out, int64_t value) {
++    const auto bits = static_cast<uint64_t>(value);
++    for (int i = 0; i < 8; ++i) {
++        out->push_back(static_cast<uint8_t>((bits >> (8 * i)) & 0xff));
++    }
++}
++
++void putF32(std::vector<uint8_t>* out, float value) {
++    uint32_t bits = 0;
++    std::memcpy(&bits, &value, sizeof(bits));
++    putU32(out, bits);
++}
++
+ } // namespace
+ 
+ enum class BindingType : int32_t {
+@@ -212,6 +269,39 @@ struct GameKeyMapper::Binding {
+     /** Gamepad axis bindings only: which axis, and which way past the threshold counts. */
+     int32_t axis = 0;
+     bool axisPositive = true;
++    /**
++     * The control this binding belongs to, from the layout.
++     *
++     * <p>Zero means no control: a v3 record has no id, and a binding the engine has no
++     * use for is in no control either.
++     */
++    int32_t controlId = 0;
++};
++
++/**
++ * One control: the group of bindings the player sees as one thing.
++ *
++ * <p>The four keys of a stick are four bindings that share a pointer, and the app draws
++ * them as one disc. The id is what says so: it comes from the layout, it is explicit, and
++ * it is the only thing the two sides can agree on -- a key code is not an identity (a
++ * stick is four codes) and a position is not either (the app drops the bindings the
++ * engine cannot use, and so does the engine).
++ */
++struct GameKeyMapper::Control {
++    int32_t id = 0;
++    BindingType kind = BindingType::Tap;
++    /**
++     * Each binding of the control, and its index in the code's deque.
++     *
++     * <p>The index is what says *this* binding went down: the engine remembers the
++     * bindings that fired by their index in the code's deque, so a key bound twice with
++     * different modifiers can tell the two controls apart.
++     */
++    struct Member {
++        const Binding* binding = nullptr;
++        size_t index = 0;
++    };
++    std::vector<Member> bindings;
+ };
+ 
+ struct GameKeyMapper::Config {
+@@ -244,6 +334,13 @@ struct GameKeyMapper::Config {
+      */
+     Binding* look = nullptr;
+     bool mouseController = false;
++    /**
++     * The controls, in the order the layout first mentions them.
++     *
++     * <p>The pointers stay valid because the bindings live in deques, and a deque does not
++     * move its elements when it grows.
++     */
++    std::vector<Control> controls;
+ };
+ 
+ struct GameKeyMapper::Timer {
+@@ -283,6 +380,66 @@ void GameKeyMapper::setScreenSize(int32_t width, int32_t height) {
+     mScreenH = height;
+ }
+ 
++void GameKeyMapper::setDeviceKinds(const std::map<int32_t, DeviceKind>& kinds) {
++    std::lock_guard<std::mutex> lock(mMutex);
++    mDeviceKinds = kinds;
++    LOG(INFO) << "GameKeyMapper: " << mDeviceKinds.size() << " devices are known now";
++}
++
++GameKeyMapper::DeviceKind GameKeyMapper::classifyDevice(uint32_t sources, bool hasGestureOffsets) {
++    // The order matters, and it is the order of what a device is rather than what it says it
++    // is. A device that reports the mouse's source and publishes the touchpad's gesture
++    // offsets is a touchpad: its position is not a movement, and its taps are the desktop's.
++    if ((sources & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN) {
++        return DeviceKind::TOUCHSCREEN;
++    }
++    if ((sources & AINPUT_SOURCE_TOUCHPAD) == AINPUT_SOURCE_TOUCHPAD || hasGestureOffsets) {
++        return DeviceKind::TOUCHPAD;
++    }
++    if ((sources & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE) {
++        return DeviceKind::MOUSE;
++    }
++    // The hat is not a gamepad on its own: a keyboard with arrow keys reports one too, and it
++    // is a keyboard.
++    if ((sources & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD ||
++        (sources & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
++        return DeviceKind::GAMEPAD;
++    }
++    if ((sources & AINPUT_SOURCE_KEYBOARD) == AINPUT_SOURCE_KEYBOARD) {
++        return DeviceKind::KEYBOARD;
++    }
++    return DeviceKind::UNKNOWN;
++}
++
++GameKeyMapper::DeviceKind GameKeyMapper::deviceKindLocked(int32_t deviceId) const {
++    const auto it = mDeviceKinds.find(deviceId);
++    if (it == mDeviceKinds.end()) {
++        return DeviceKind::UNKNOWN;
++    }
++    return it->second;
++}
++
++bool GameKeyMapper::mayDriveBinding(DeviceKind kind, int32_t code) {
++    switch (kind) {
++        case DeviceKind::UNKNOWN:
++        case DeviceKind::KEYBOARD:
++            // A keyboard is what a layout is written for. An unknown device is taken the old
++            // way, so a machine whose devices the framework has not classified still works.
++            return true;
++        case DeviceKind::GAMEPAD:
++            // A gamepad's own buttons and its hat may drive a binding. The rest of its keys
++            // are the system's.
++            return GAMEPAD_KEYCODES.count(code) != 0 || DPAD_ALL_KEYCODES.count(code) != 0;
++        case DeviceKind::MOUSE:
++        case DeviceKind::TOUCHPAD:
++        case DeviceKind::TOUCHSCREEN:
++            // Not a key device: the keys it reports are the system's, and the mapper's own
++            // mouse buttons arrive as motion events, not as keys.
++            return false;
++    }
++    return true;
++}
++
+ void GameKeyMapper::setFocusedPackage(const std::string& pkg) {
+     // Deliberately not under mMutex: the dispatcher calls this while it holds its own lock, and
+     // the mapper may be holding mMutex while it injects, which takes the dispatcher's lock. Two
+@@ -302,6 +459,21 @@ void GameKeyMapper::setFocusedPackage(const std::string& pkg) {
+     // cannot be missed.
+     mFocusChanged.store(true);
+     mTimerSignal.notify_all();
++    // The focused package is in the blob -- the mapper is armed for the package that has the
++    // focus -- so a change of it is a change of the state. The flag goes up without the lock,
++    // exactly as the focus flag does, because this is a leaf.
++    //
++    // The flag cannot be lost. The focused package is set before the flag goes up, and the
++    // flag is only ever cleared under the lock, inside pushState(): either the flag goes up
++    // after the flag was cleared, and the next push carries the new state, or it goes up
++    // before the blob was built, and the blob already carries the new package.
++    //
++    // The wake-up can be lost, though. This is not the lock the timer thread waits under,
++    // so a notification that lands between the timer thread's predicate and its wait goes
++    // nowhere. The idle wait is bounded (IDLE_BACKSTOP_MS), so the push is late rather than
++    // never: the thread looks again on its own.
++    mStateStale.store(true);
++    mTimerSignal.notify_all();
+ }
+ 
+ std::string GameKeyMapper::focusedPackage() const {
+@@ -366,6 +538,8 @@ void GameKeyMapper::setEnabled(bool enabled) {
+         return;
+     }
+     mEnabled = enabled;
++    // The enabled flag is in the blob.
++    markStateStaleLocked();
+     if (!enabled) {
+         // Switching off has to lift every finger it is holding, or the game keeps a touch that
+         // will never end.
+@@ -373,6 +547,32 @@ void GameKeyMapper::setEnabled(bool enabled) {
+     }
+ }
+ 
++void GameKeyMapper::setStateObserver(StateObserver observer) {
++    std::lock_guard<std::mutex> lock(mMutex);
++    mObserver = std::move(observer);
++    // A new observer gets the state as it is now, not the state as it was when it was
++    // installed: the flag and the notification wake the timer thread, and the push that
++    // follows carries the current state.
++    markStateStaleLocked();
++}
++
++void GameKeyMapper::setFps(float fps) {
++    {
++        std::lock_guard<std::mutex> lock(mMutex);
++        // The HUD shows whole frames per second, and the blob is small: a number that has
++        // not moved is not worth a push. A rate that is not positive is not a rate.
++        const int32_t rounded = fps > 0.0f ? static_cast<int32_t>(fps + 0.5f) : 0;
++        if (rounded == mFps) {
++            return;
++        }
++        mFps = rounded;
++    }
++    // The push is on the timer thread: the state is dirty and the thread is woken.
++    // This is the variant that takes the lock -- the number arrives on SurfaceFlinger's
++    // own thread, so the lock is not held here.
++    markStateStale();
++}
++
+ std::string GameKeyMapper::stats() const {
+     std::lock_guard<std::mutex> lock(mMutex);
+     const Config* config = activeConfigLocked();
+@@ -387,6 +587,130 @@ std::string GameKeyMapper::stats() const {
+                         mPovDown ? "true" : "false", mPovDx, mPovDy);
+ }
+ 
++std::vector<GameKeyMapper::ControlState> GameKeyMapper::controlStates() const {
++    std::lock_guard<std::mutex> lock(mMutex);
++    return controlStatesLocked();
++}
++
++std::vector<GameKeyMapper::ControlState> GameKeyMapper::controlStatesLocked() const {
++    return controlStatesLocked(activeConfigLocked());
++}
++
++std::vector<GameKeyMapper::ControlState> GameKeyMapper::controlStatesLocked(
++        const Config* config) const {
++    std::vector<ControlState> out;
++    if (config == nullptr) {
++        return out;
++    }
++    out.reserve(config->controls.size());
++    for (const Control& control : config->controls) {
++        bool pressed = false;
++        bool held = false;
++        for (const Control::Member& member : control.bindings) {
++            const Binding* binding = member.binding;
++            // Pressed: *this* binding went down. The engine remembers the bindings that
++            // fired by their index in the code's deque (mFired), not by the code alone:
++            // one key bound twice with different modifiers fires one of them, and the
++            // other control must not light up. mDown says only that the mapper owns the
++            // key, which is not the same fact.
++            const auto fired = mFired.find(binding->code);
++            if (fired != mFired.end() &&
++                    std::find(fired->second.begin(), fired->second.end(), member.index) !=
++                            fired->second.end()) {
++                pressed = true;
++            }
++            // Held: the control owns a finger. A stick's four keys share one pointer id,
++            // so the stick is one finger and not four.
++            //
++            // A pending cancel means the mapper has let go of the fingers: they are only
++            // kept in the map so the cancel can be retried, and they are not a live
++            // state. The ids are reused by every layout, so a new layout's binding can
++            // land on one of them, and the control would read as held when nothing is.
++            if (!mPendingCancel && mPointers.count(binding->pointerId) != 0) {
++                held = true;
++            }
++        }
++        ControlState state;
++        state.id = control.id;
++        // Held beats pressed: a finger on the screen is the more informative fact.
++        state.state = held ? 2 : (pressed ? 1 : 0);
++        out.push_back(state);
++    }
++    return out;
++}
++
++std::vector<uint8_t> GameKeyMapper::stateBlob() const {
++    std::lock_guard<std::mutex> lock(mMutex);
++    return stateBlobLocked();
++}
++
++void GameKeyMapper::writeStateBlob(const BlobState& state, std::vector<uint8_t>* out) {
++    putU8(out, BLOB_VERSION);                          // the version
++    uint8_t flags = 0;
++    if (state.armed) {
++        flags |= FLAG_ARMED;
++    }
++    if (state.enabled) {
++        flags |= FLAG_ENABLED;
++    }
++    if (state.look) {
++        flags |= FLAG_LOOK;
++    }
++    putU8(out, flags);
++    // The counters are 32 bits in the blob on purpose: they are read as a number in the
++    // HUD, not as a total, and 4 billion is 50 days of continuous play at a thousand
++    // events a second.
++    putU32(out, state.injected);
++    putU32(out, state.dropped);
++    putI64(out, state.lastMs);
++    putF32(out, state.lookX);
++    putF32(out, state.lookY);
++    putF32(out, state.fps);
++    // The length is one byte, so a name that does not fit in one byte cannot be
++    // written: the length would wrap and the app would read the name as empty and the
++    // control count from the name's own bytes. An empty name is the honest answer:
++    // there is no armed package.
++    const std::string& name = state.pkg;
++    if (name.size() > 255) {
++        putU8(out, 0);          // the length
++    } else {
++        putU8(out, static_cast<uint8_t>(name.size()));
++        out->insert(out->end(), name.begin(), name.end());
++    }
++    putU16(out, static_cast<uint16_t>(state.controls.size()));
++    for (const auto& control : state.controls) {
++        putU32(out, control.first);
++        putU8(out, control.second);
++    }
++}
++
++std::vector<uint8_t> GameKeyMapper::stateBlobLocked() const {
++    // One config for the whole blob: the focus can change between two reads of the
++    // active config, and a blob whose flag and control list come from two different
++    // layouts is a snapshot of a state that never existed.
++    const Config* config = activeConfigLocked();
++    BlobState state;
++    state.armed = config != nullptr;
++    state.enabled = mEnabled;
++    state.look = mPovDown;
++    state.injected = static_cast<uint32_t>(mInjected);
++    state.dropped = static_cast<uint32_t>(mDropped);
++    const int64_t last = mLastInjectMs;
++    state.lastMs = last == 0 ? -1 : std::max<int64_t>(0, nowMs() - last);
++    state.lookX = mPovDx;
++    state.lookY = mPovDy;
++    state.fps = static_cast<float>(mFps);
++    state.pkg = config == nullptr ? std::string() : config->pkg;
++    for (const ControlState& control : controlStatesLocked(config)) {
++        state.controls.emplace_back(static_cast<uint32_t>(control.id),
++                                    static_cast<uint8_t>(control.state));
++    }
++    std::vector<uint8_t> out;
++    out.reserve(64);
++    writeStateBlob(state, &out);
++    return out;
++}
++
+ // -------------------------------------------------------------------------------------------
+ // Configuration
+ // -------------------------------------------------------------------------------------------
+@@ -398,7 +722,12 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         *error = "empty spec";
+         return false;
+     }
+-    if (tokens[0] != SPEC_MAGIC) {
++    size_t fieldsPerRecord = 0;
++    if (tokens[0] == SPEC_MAGIC) {
++        fieldsPerRecord = 15;
++    } else if (tokens[0] == SPEC_MAGIC_LEGACY) {
++        fieldsPerRecord = 12;
++    } else {
+         *error = "unknown spec version " + tokens[0];
+         return false;
+     }
+@@ -414,7 +743,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+     config->pkg = pkg;
+     int32_t nextPointerId = 1;
+     for (int32_t i = 0; i < count; ++i) {
+-        if (index + 12 > tokens.size()) {
++        if (index + fieldsPerRecord > tokens.size()) {
+             *error = StringPrintf("binding %d is truncated", i);
+             return false;
+         }
+@@ -431,7 +760,19 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             *error = StringPrintf("binding %d has a malformed field", i);
+             return false;
+         }
+-        index += 12;
++        if (fieldsPerRecord == 15) {
++            // scriptId and paramId are reserved: the macro engine does not exist yet, so
++            // there is no script to point at and no parameter block to carry. They are
++            // still parsed, because a malformed field has to be refused.
++            int32_t reserved = 0;
++            if (!parseInt(tokens[index + 12], &reserved) ||
++                    !parseInt(tokens[index + 13], &reserved) ||
++                    !parseInt(tokens[index + 14], &binding.controlId)) {
++                *error = StringPrintf("binding %d has a malformed field", i);
++                return false;
++            }
++        }
++        index += fieldsPerRecord;
+         if (type < 0 || type > static_cast<int32_t>(BindingType::Zoom)) {
+             *error = StringPrintf("binding %d has an unknown type %d", i, type);
+             return false;
+@@ -490,6 +831,30 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         if (isAxis) {
+             config->axes.push_back(&config->byCode.find(binding.code)->second.back());
+         }
++        if (binding.controlId != 0) {
++            // The control is the group of bindings that share an id. The app draws them as
++            // one thing, and the id is the only thing the two sides agree on.
++            Control* control = nullptr;
++            for (auto& candidate : config->controls) {
++                if (candidate.id == binding.controlId) {
++                    control = &candidate;
++                    break;
++                }
++            }
++            if (control == nullptr) {
++                config->controls.push_back(Control{binding.controlId, binding.type, {}});
++                control = &config->controls.back();
++            } else if (control->kind != binding.type) {
++                // The app must not mix kinds in one control. The first one wins, and the
++                // layout is still accepted: a control that draws as the wrong thing is
++                // better than a layout that is refused.
++                LOG(WARNING) << "GameKeyMapper: control " << binding.controlId
++                             << " carries two kinds (" << static_cast<int>(control->kind)
++                             << " and " << static_cast<int>(binding.type) << ")";
++            }
++            auto& codeBindings = config->byCode.find(binding.code)->second;
++            control->bindings.push_back({&codeBindings.back(), codeBindings.size() - 1});
++        }
+         if (binding.type == BindingType::Aim || binding.type == BindingType::Pov ||
+             binding.type == BindingType::Lock ||
+             binding.code == KEY_MOUSE_LEFT ||
+@@ -536,6 +901,9 @@ void GameKeyMapper::refreshLocked() {
+         // fingers down, or its stick deflected.
+         resetStateLocked();
+     }
++    // The armed flag, the package's name and the control list are in the blob, so a change
++    // of the layout or of the armed package is a change of the state.
++    markStateStaleLocked();
+ }
+ 
+ const GameKeyMapper::Config* GameKeyMapper::activeConfigLocked() const {
+@@ -599,6 +967,12 @@ bool GameKeyMapper::onKey(const KeyEvent& event) {
+     if (it == config->byCode.end()) {
+         return false;
+     }
++    // The key is only the map's if it came from a device that may drive a binding. A mouse's
++    // extra keys and a gamepad's own keys are the system's or the game's, and a layout that
++    // happens to name one of them does not make it the map's.
++    if (!mayDriveBinding(deviceKindLocked(event.getDeviceId()), code)) {
++        return false;
++    }
+     if (event.getRepeatCount() == 0) {
+         // The mapper decides whether it owns the key: a binding that wanted a modifier the
+         // player is not holding does not make the key ours, and the game has to see it.
+@@ -628,6 +1002,15 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy,
+         handleJoystickAxesLocked(*config, event);
+         return false;
+     }
++    // What the device is decides what may be taken from it. A touchpad reports a position
++    // under the mouse's own source, so a mapper that reads the source alone takes the
++    // touchpad's taps for clicks and drives the view with a position that is not a movement.
++    const DeviceKind kind = deviceKindLocked(event.getDeviceId());
++    if (kind == DeviceKind::TOUCHSCREEN || kind == DeviceKind::TOUCHPAD) {
++        // A screen's touches are the player's own, and a touchpad's taps are the desktop's.
++        // Neither is the map's to take.
++        return false;
++    }
+     if (!isFromSource(source, AINPUT_SOURCE_CLASS_POINTER) ||
+         isFromSource(source, AINPUT_SOURCE_TOUCHSCREEN)) {
+         return false;
+@@ -922,6 +1305,8 @@ bool GameKeyMapper::onKeyLocked(const Config& config, int32_t code, bool down, i
+         // The key is down -- the keyboard says so -- but nothing of it reached the screen. The
+         // release has to lift nothing, and the next press has to start a new gesture.
+         mFired[code] = pressed;
++        // A control's state is in the blob, and this press is what lights it up.
++        markStateStaleLocked();
+         return true;
+     }
+     if (held == mDown.end() || !held->second) {
+@@ -937,6 +1322,8 @@ bool GameKeyMapper::onKeyLocked(const Config& config, int32_t code, bool down, i
+         onBindingLocked(config, it->second[i], false);
+     }
+     mFired.erase(fired);
++    // And the release puts the control out again, so the state has changed here too.
++    markStateStaleLocked();
+     // The release is consumed exactly when the press was, so the game never sees one half
+     // of a key. The entry being here is what says the press was ours: a press whose
+     // injection was refused is consumed as well, and its release has to be consumed too.
+@@ -958,6 +1345,11 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             }
+             break;
+         case BindingType::Hold:
++        case BindingType::Shoot:
++            // The fire holds the finger down, and it does not hold the view down with it:
++            // the lock is the only way into the look. The shoot type used to hold the view
++            // down by itself, which made the fire a second way into the look; it is the
++            // hold type now, and one case says so.
+             if (down) {
+                 pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
+             } else {
+@@ -1017,15 +1409,6 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             }
+             updatePovLocked(config);
+             break;
+-        case BindingType::Shoot:
+-            // The fire holds the finger down. It does not hold the view down with it:
+-            // the lock is the only way into the look.
+-            if (down) {
+-                pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
+-            } else {
+-                pointerUpLocked(binding.pointerId);
+-            }
+-            break;
+         case BindingType::Swipe:
+             if (down) {
+                 swipeLocked(binding);
+@@ -1244,6 +1627,9 @@ void GameKeyMapper::updatePovLocked(const Config& config) {
+         return;
+     }
+     mPovDown = want;
++    // Whether the look is in force is in the blob, and so is its offset -- which goes back
++    // to the anchor here.
++    markStateStaleLocked();
+     setCursorVisibleLocked(!want);
+     if (want) {
+         mPovDx = 0.f;
+@@ -1278,11 +1664,16 @@ void GameKeyMapper::movePovLocked(const Binding& pov, float dxPx, float dyPx) {
+         pointerUpLocked(pov.pointerId);
+         mPovDx = 0.f;
+         mPovDy = 0.f;
++        // The offset goes back to the anchor, and the offset is in the blob.
++        markStateStaleLocked();
+         pointerDownLocked(pov.pointerId, pov.x, pov.y);
+         return;
+     }
+     mPovDx = nextX;
+     mPovDy = nextY;
++    // The offset is in the blob, and this is where it moves. The injection below pushes the
++    // touch out, but it is not what pushes the offset: that is the mark here.
++    markStateStaleLocked();
+     pointerSetLocked(pov.pointerId, pov.x + mPovDx, pov.y + mPovDy);
+     flushLocked();
+ }
+@@ -1388,6 +1779,8 @@ bool GameKeyMapper::pointerDownLocked(int32_t id, float x, float y) {
+         return false;
+     }
+     mDirty = false;
++    // A finger that goes down is what makes a control held, and that is in the blob.
++    markStateStaleLocked();
+     return true;
+ }
+ 
+@@ -1444,6 +1837,8 @@ void GameKeyMapper::pointerUpLocked(int32_t id) {
+         mPendingUp.insert(id);
+         queueRetryLocked();
+     }
++    // A finger that comes up is what makes a control idle again, and that is in the blob.
++    markStateStaleLocked();
+ }
+ 
+ void GameKeyMapper::flushLocked() {
+@@ -1494,6 +1889,8 @@ void GameKeyMapper::resetStateLocked() {
+     if (mPendingCancel || !mPendingUp.empty()) {
+         queueRetryLocked();
+     }
++    // The control states and the counters are cleared, and the blob carries both.
++    markStateStaleLocked();
+ }
+ 
+ /**
+@@ -1540,11 +1937,37 @@ void GameKeyMapper::retryPendingLocked() {
+         mDownTime = 0;
+         mDirty = false;
+         mRetries = 0;
++        // The dispatcher is still holding the finger, and it holds it in the stream of the
++        // device the mapper's touches are injected under. Every later press on that stream is
++        // refused as an inconsistent one, so the mapper would be dead for the rest of the
++        // session -- on a desktop there is no touch device to reset, so nothing would clear
++        // it. The stream is left behind instead: the next gesture is injected under a device
++        // of its own, which is clean.
++        leaveDeviceStreamLocked();
+         return;
+     }
+     queueRetryLocked();
+ }
+ 
++/**
++ * Leaves the stream the mapper's touches were injected under.
++ *
++ * <p>The stream cannot be repaired from here: the dispatcher's view of which pointers are
++ * down is its own, and the only thing that clears it is a device reset. What the mapper can
++ * do is stop using it.
++ */
++void GameKeyMapper::leaveDeviceStreamLocked() {
++    mDeviceGeneration++;
++    if (mDeviceGeneration > MAX_DEVICE_GENERATIONS) {
++        // The ids are finite and the mapper has no way of knowing whether the one it is
++        // leaving is dirty, so it starts over rather than running out of them.
++        mDeviceGeneration = 0;
++    }
++    mDeviceId = MAPPER_DEVICE_ID - mDeviceGeneration;
++    LOG(WARNING) << "GameKeyMapper: the touches move to device " << mDeviceId
++                 << "; the dispatcher is still holding a finger in the old stream";
++}
++
+ /** Queues one retry of the refused lifts, so the queue never grows. */
+ void GameKeyMapper::queueRetryLocked() {
+     if (mRetryQueued) {
+@@ -1583,9 +2006,18 @@ bool GameKeyMapper::injectLocked(int32_t action) {
+         i++;
+     }
+     MotionEvent event;
+-    event.initialize(InputEvent::nextId(), /*deviceId=*/0, AINPUT_SOURCE_TOUCHSCREEN,
++    // A cancel has to say that it is one. The dispatcher refuses an ACTION_CANCEL that comes
++    // without the flag, and a refused cancel never releases the finger: the pointer stays down
++    // in the dispatcher's own view of the stream, every later press on that stream is refused
++    // as an inconsistent one, and the mapper is dead until the device is reset. A desktop has
++    // no touch device to reset, so the leak would last until the machine was rebooted.
++    ftl::Flags<MotionFlag> flags;
++    if (action == AMOTION_EVENT_ACTION_CANCEL) {
++        flags |= MotionFlag::CANCELED;
++    }
++    event.initialize(InputEvent::nextId(), /*deviceId=*/mDeviceId, AINPUT_SOURCE_TOUCHSCREEN,
+                      ui::LogicalDisplayId::DEFAULT, /*hmac=*/{}, action, /*actionButton=*/0,
+-                     /*flags=*/{}, /*edgeFlags=*/0, /*metaState=*/0, /*buttonState=*/0,
++                     flags, /*edgeFlags=*/0, /*metaState=*/0, /*buttonState=*/0,
+                      MotionClassification::NONE, /*transform=*/ui::Transform(), /*xPrecision=*/1.f,
+                      /*yPrecision=*/1.f, /*xCursorPosition=*/0.f, /*yCursorPosition=*/0.f,
+                      /*rawTransform=*/ui::Transform(), mDownTime, eventTime, count,
+@@ -1606,6 +2038,8 @@ bool GameKeyMapper::injectLocked(int32_t action) {
+         LOG(WARNING) << "GameKeyMapper: the dispatcher refused an injected "
+                      << MotionEvent::actionToString(action);
+     }
++    // The injected and dropped counters, and the time of the last injection, are in the blob.
++    markStateStaleLocked();
+     return ok;
+ }
+ 
+@@ -1640,6 +2074,87 @@ void GameKeyMapper::cancelTimersLocked() {
+     mTimerSignal.notify_all();
+ }
+ 
++/**
++ * Pushes the live state, if it changed.
++ *
++ * <p>The blob is built under the lock and the observer is called without it. A binder
++ * call made with the lock held would put the dispatcher's hot path behind the app.
++ */
++void GameKeyMapper::pushState() {
++    std::vector<uint8_t> blob;
++    StateObserver observer;
++    {
++        std::lock_guard<std::mutex> lock(mMutex);
++        if (!mStateStale.load()) {
++            return;
++        }
++        // The push rate must not follow the injection rate. A mouse that reports a
++        // thousand moves a second would otherwise make a thousand blobs and a
++        // thousand calls a second. The state stays stale and a timer brings it back
++        // at the next slot.
++        const int64_t now = nowMs();
++        if (mLastPushMs != 0 && now - mLastPushMs < PUSH_INTERVAL_MS) {
++            schedulePushLocked(PUSH_INTERVAL_MS - (now - mLastPushMs));
++            return;
++        }
++        mLastPushMs = now;
++        mStateStale.store(false);
++        blob = stateBlobLocked();
++        observer = mObserver;
++    }
++    if (!observer) {
++        return;
++    }
++    observer(blob);
++}
++
++/**
++ * Queues the push that the rate limit deferred.
++ *
++ * <p>Only one is ever queued: an older one is cancelled, so a burst of events does not
++ * leave a queue of pushes behind it.
++ */
++void GameKeyMapper::schedulePushLocked(int64_t delayMs) {
++    if (mPushTimerId != 0) {
++        cancelTimerLocked(mPushTimerId);
++    }
++    mPushTimerId = scheduleLocked(delayMs, [this] {
++        std::lock_guard<std::mutex> lock(mMutex);
++        mPushTimerId = 0;
++        markStateStaleLocked();
++    });
++}
++
++/**
++ * Marks the state dirty, with the lock already held.
++ *
++ * <p>The flag goes up before the notification. A notification that arrives while the
++ * timer thread is busy is lost, and the thread would then go to sleep without ever
++ * looking at the change -- so the flag is what the thread reads before it sleeps.
++ */
++void GameKeyMapper::markStateStaleLocked() {
++    mStateStale.store(true);
++    mTimerSignal.notify_all();
++}
++
++/**
++ * Marks the state dirty, taking the lock.
++ *
++ * <p>This one is for callers that do not hold the lock -- the FPS arrives on
++ * SurfaceFlinger's own thread. Taking the lock is what makes the notification safe: the
++ * timer thread evaluates its predicate under the lock, so the flag is either set before
++ * the predicate is read or the thread is already asleep and the notification wakes it.
++ * A caller that sets the flag without the lock can lose the notification in the gap
++ * between the predicate and the wait.
++ */
++void GameKeyMapper::markStateStale() {
++    {
++        std::lock_guard<std::mutex> lock(mMutex);
++        mStateStale.store(true);
++    }
++    mTimerSignal.notify_all();
++}
++
+ void GameKeyMapper::timerLoop() {
+     std::unique_lock<std::mutex> lock(mMutex);
+     while (!mTimerQuit) {
+@@ -1650,15 +2165,29 @@ void GameKeyMapper::timerLoop() {
+         // sleeps, so the change cannot be missed.
+         if (mTimers.empty()) {
+             // The wait has a predicate, because a notification that arrives while this thread
+-            // is busy is lost, and two things are worth missing: a new timer and a new focused
+-            // package. A new timer makes the list non-empty, and the focused package sets the
+-            // flag before the notification goes out, so neither can be lost.
+-            mTimerSignal.wait(lock, [this] {
+-                return mTimerQuit || mFocusChanged.load() || !mTimers.empty();
++            // is busy is lost, and three things are worth missing: a new timer, a new focused
++            // package and a state that has to be pushed. A new timer makes the list non-empty,
++            // the focused package and the stale flag both set the flag before the notification
++            // goes out, so none of them can be lost.
++            //
++            // The wait is bounded anyway. setFocusedPackage() sets the flag without the lock,
++            // and a notification that lands between this thread's predicate and its wait is
++            // lost: the flag would be up and the thread asleep, with nothing to wake it. The
++            // bound is what keeps the push from being deferred for ever -- the thread looks
++            // again on its own, and the flag tells it whether there is anything to push.
++            mTimerSignal.wait_for(lock, std::chrono::milliseconds(IDLE_BACKSTOP_MS), [this] {
++                return mTimerQuit || mFocusChanged.load() || mStateStale.load() ||
++                        !mTimers.empty();
+             });
+             // The game may have lost the focus while we slept, and a finger that was down
+             // then is still down now. Let go of it.
+             releaseIfNotFocusedLocked();
++            // The push takes the lock itself, so it has to happen with the lock released:
++            // a binder call made with the lock held would put the dispatcher's hot path
++            // behind the app.
++            lock.unlock();
++            pushState();
++            lock.lock();
+             continue;
+         }
+         int64_t next = INT64_MAX;
+@@ -1672,6 +2201,12 @@ void GameKeyMapper::timerLoop() {
+             // only delays the focus release until the next deadline.
+             mTimerSignal.wait_for(lock, std::chrono::milliseconds(next - current));
+             releaseIfNotFocusedLocked();
++            // The push takes the lock itself, so it has to happen with the lock released:
++            // a binder call made with the lock held would put the dispatcher's hot path
++            // behind the app.
++            lock.unlock();
++            pushState();
++            lock.lock();
+             continue;
+         }
+         std::vector<Timer> expired;
+@@ -1689,6 +2224,10 @@ void GameKeyMapper::timerLoop() {
+                 timer.action();
+             }
+         }
++        // The push takes the lock itself, so it has to happen with the lock released:
++        // a binder call made with the lock held would put the dispatcher's hot path
++        // behind the app.
++        pushState();
+         lock.lock();
+     }
+ }
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index b49eb893177..90691ddcc8f 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -29,6 +29,7 @@
+ #include <string>
+ #include <thread>
+ #include <unordered_map>
++#include <utility>
+ #include <vector>
+ 
+ namespace android::inputdispatcher {
+@@ -59,6 +60,9 @@ public:
+     /** Injects a synthesised touch. Returns false when the dispatcher refused the event. */
+     using Injector = std::function<bool(const MotionEvent& event)>;
+ 
++    /** Receives the packed live state. Called on the timer thread. */
++    using StateObserver = std::function<void(const std::vector<uint8_t>&)>;
++
+     GameKeyMapper();
+     ~GameKeyMapper();
+ 
+@@ -77,8 +81,9 @@ public:
+      * documents, and this keeps a parser out of the input stack.
+      *
+      * <pre>
+-     *   AOPCKEYMAP3 &lt;count&gt;
++     *   AOPCKEYMAP4 &lt;count&gt;
+      *   &lt;code&gt; &lt;type&gt; &lt;x&gt; &lt;y&gt; &lt;r&gt; &lt;dx&gt; &lt;dy&gt; &lt;sensX&gt; &lt;ms&gt; &lt;stick&gt; &lt;sensY&gt; &lt;modifier&gt;
++     *          &lt;scriptId&gt; &lt;paramId&gt; &lt;controlId&gt;
+      * </pre>
+      *
+      * <p>One binding per line. {@code x} and {@code y} are fractions of the screen, {@code r} the
+@@ -88,6 +93,13 @@ public:
+      * direction feeds, and {@code modifier} the keycode of the modifier that has to be held for
+      * the binding to fire -- zero for none.
+      *
++     * <p>The last three fields are the script and the parameter block a macro would use -- both
++     * reserved, as there is no macro engine yet -- and the id of the control the binding belongs
++     * to. A control id of zero means the binding is in no control.
++     *
++     * <p>The older twelve-field form, {@code AOPCKEYMAP3}, is still read, so an app that has not
++     * been updated keeps working. A v3 layout carries no control ids, so it has no controls.
++     *
+      * <p>The two sensitivities are the number of screen pixels the touch moves for every mouse
+      * pixel the mouse moves. They are split because a 16:9 desktop is not square: the same mouse
+      * movement covers more of the screen vertically than horizontally, so one value cannot serve
+@@ -119,9 +131,101 @@ public:
+      */
+     void setEnabled(bool enabled);
+ 
++    /**
++     * The observer that gets the live state, or none.
++     *
++     * <p>The push happens on the timer thread. The observer is called with the state
++     * lock released, so a binder call never sits behind the engine's own work.
++     */
++    void setStateObserver(StateObserver observer);
++
++    /**
++     * The frame rate of the game being mapped.
++     *
++     * <p>The number comes from SurfaceFlinger, on its own thread. It is folded into the
++     * state the engine pushes.
++     */
++    void setFps(float fps);
++
+     /** Live counters for the manager's status line, as a JSON object. */
+     std::string stats() const;
+ 
++    /**
++     * One control's live state, as the overlay draws it.
++     *
++     * <p>The id is the one the layout gave the control; the state is 0 idle, 1 pressed,
++     * 2 held. There is no kind here: the app draws a control from its own
++     * document, which already knows what it is, and a second copy of that fact would
++     * have to be kept in step across two languages for nothing.
++     *
++     * <p>Pressed means *this* control's own binding went down. One key bound twice with
++     * different modifiers fires one of the two, and the other control stays dark.
++     */
++    struct ControlState {
++        int32_t id = 0;
++        int32_t state = 0;
++    };
++
++    /** The version of the packed state. The app refuses a version it does not know. */
++    static constexpr uint8_t BLOB_VERSION = 1;
++
++    /** The flag bits in the packed state's flags byte. */
++    static constexpr uint8_t FLAG_ARMED = 0x01;
++    static constexpr uint8_t FLAG_ENABLED = 0x02;
++    static constexpr uint8_t FLAG_LOOK = 0x04;
++
++    /**
++     * The state the blob carries, as plain values.
++     *
++     * <p>The blob's layout is shared knowledge with the app, which reads it in Java.
++     * The values are split out from the mapper so that the layout can be written down
++     * once, as a byte vector, and checked on both sides.
++     */
++    struct BlobState {
++        bool armed = false;
++        bool enabled = false;
++        bool look = false;
++        uint32_t injected = 0;
++        uint32_t dropped = 0;
++        int64_t lastMs = -1;
++        float lookX = 0.f;
++        float lookY = 0.f;
++        float fps = 0.f;
++        std::string pkg;
++        /** Each control's id and its state, in the order they are written. */
++        std::vector<std::pair<uint32_t, uint8_t>> controls;
++    };
++
++    /**
++     * Writes the packed state.
++     *
++     * <p>This is the whole layout, in one place. The app's reader is written against
++     * it, and the engine's own test checks the bytes against a golden vector, so the
++     * two sides cannot drift apart without a test failing.
++     */
++    static void writeStateBlob(const BlobState& state, std::vector<uint8_t>* out);
++
++    /**
++     * The live state of every control in the armed layout.
++     *
++     * <p>Empty when nothing is armed, or when the layout carries no control ids -- a v3
++     * layout has none.
++     */
++    std::vector<ControlState> controlStates() const;
++
++    /**
++     * The live state, packed.
++     *
++     * <p>The whole state in one blob: the flags, the counters, the look's offset, the armed
++     * package's name and every control's state. It is versioned and little-endian, and it is
++     * whole rather than a diff, so a blob that arrives late simply replaces an older one
++     * instead of having to be merged into it.
++     *
++     * <p>The reader is the app's own: the engine writes the blob and the app makes sense of
++     * it, and the two are pinned to the same layout.
++     */
++    std::vector<uint8_t> stateBlob() const;
++
+     // -------------------------------------------------------------------------------------------
+     // Hot path. Called on the dispatcher thread.
+     // -------------------------------------------------------------------------------------------
+@@ -171,9 +275,59 @@ public:
+      */
+     void setFocusedPackage(const std::string& pkg);
+ 
++    // -------------------------------------------------------------------------------------------
++    // Hardware
++    // -------------------------------------------------------------------------------------------
++
++    /**
++     * What a device is.
++     *
++     * <p>The framework's own sources do not tell a mouse from a touchpad. A mouse that carries a
++     * few extra keys is reported as a keyboard, and a touchpad reports an absolute position
++     * under the mouse's own source, so a mapper that reads the source alone takes the touchpad's
++     * taps for clicks and drives the view with a position that is not a movement. The mapper
++     * therefore asks what each device is and decides from that.
++     */
++    enum class DeviceKind : int32_t {
++        /** Nothing is known about it: the mapper takes it the old way, on the source alone. */
++        UNKNOWN = 0,
++        /** A keyboard: letters, arrows, function keys. */
++        KEYBOARD = 1,
++        /** A mouse: a relative pointing device with a click. */
++        MOUSE = 2,
++        /** A touchpad: an absolute pointing device that is not a screen. */
++        TOUCHPAD = 3,
++        /** A touch screen: an absolute multi-touch surface. */
++        TOUCHSCREEN = 4,
++        /** A gamepad: buttons, a hat and sticks. */
++        GAMEPAD = 5,
++    };
++
++    /**
++     * The kind of every device, by device id.
++     *
++     * <p>The dispatcher knows the devices: it is told when the list changes, and the list says
++     * what each device is. A device that is not in the map is unknown, and the mapper takes it
++     * the old way, so a device the framework has not classified yet never stops the map.
++     */
++    void setDeviceKinds(const std::map<int32_t, DeviceKind>& kinds);
++
++    /**
++     * The kind of a device, from the sources the framework reports and from the axes it
++     * publishes.
++     *
++     * <p>A touchpad publishes gesture offsets and a touch screen does not, so the two are told
++     * apart even when the sources are the same.
++     *
++     * @param sources the device's sources, as the framework reports them.
++     * @param hasGestureOffsets whether the device publishes the touchpad's gesture offsets.
++     */
++    static DeviceKind classifyDevice(uint32_t sources, bool hasGestureOffsets);
++
+ private:
+     struct Binding;
+     struct Config;
++    struct Control;
+     struct Timer;
+ 
+     /** One live pointer: a finger the mapper is holding down, in screen fractions. */
+@@ -198,6 +352,29 @@ private:
+     bool parseSpecLocked(const std::string& pkg, const std::string& spec, std::string* error);
+     void refreshLocked();
+     const Config* activeConfigLocked() const;
++    /**
++     * The live state, packed, with the lock already held.
++     *
++     * <p>The push builds the blob while it already holds the lock, so the blob is written
++     * in two halves: the public one takes the lock, this one does not.
++     */
++    std::vector<uint8_t> stateBlobLocked() const;
++    /**
++     * The control states, with the lock already held.
++     *
++     * <p>The body of {@link #controlStates()}, split out so the blob can be built without
++     * taking the lock twice.
++     */
++    std::vector<ControlState> controlStatesLocked() const;
++    /**
++     * The controls' states, for the config the caller already has.
++     *
++     * <p>The active config depends on the focused package, and the focus can change
++     * while the caller holds the mapper's lock, so a blob that read the config twice
++     * could carry one layout's flag and another layout's controls. The caller reads it
++     * once and hands it here.
++     */
++    std::vector<ControlState> controlStatesLocked(const Config* config) const;
+     /**
+      * The package of the window that has the focus, or empty when nothing has it.
+      *
+@@ -271,11 +448,58 @@ private:
+     bool injectLocked(int32_t action);
+     void cancelTimersLocked();
+ 
++    /**
++     * Leaves the stream the mapper's touches were injected under.
++     *
++     * <p>The stream cannot be repaired from here, so it is left behind: the next gesture is
++     * injected under a device of its own.
++     */
++    void leaveDeviceStreamLocked();
++
++    /**
++     * The kind of a device, or {@link DeviceKind::UNKNOWN} when the framework has not said.
++     */
++    DeviceKind deviceKindLocked(int32_t deviceId) const;
++
++    /**
++     * Whether a key from a device of this kind may drive a binding.
++     *
++     * <p>An unknown device may: the map keeps working on a machine whose devices the framework
++     * has not classified, which is the whole point of a fallback.
++     */
++    static bool mayDriveBinding(DeviceKind kind, int32_t code);
++
+     // Timers.
+     void timerLoop();
+     uint64_t scheduleLocked(int32_t delayMs, std::function<void()> action);
+     void cancelTimerLocked(uint64_t id);
+ 
++    /**
++     * How long the idle wait blocks before it looks again.
++     *
++     * <p>It is a bound on latency, not a poll: the thread wakes, finds the flag clear, and
++     * goes back to sleep. A push still happens only when the state changed.
++     */
++    static constexpr int64_t IDLE_BACKSTOP_MS = 500;
++
++    /** The shortest gap between two pushes. The push rate must not follow the input rate. */
++    static constexpr int64_t PUSH_INTERVAL_MS = 16;
++
++    /**
++     * Pushes the live state, if it changed. Called with the lock released.
++     *
++     * <p>The blob is built under the lock and the observer is called without it.
++     */
++    void pushState();
++    /** Marks the state stale. The lock is already held. */
++    void markStateStaleLocked();
++
++    /** Queues the push that the rate limit deferred. */
++    void schedulePushLocked(int64_t delayMs);
++
++    /** Marks the state stale, taking the lock. */
++    void markStateStale();
++
+     /**
+      * The state lock. It is held for the duration of one event, and never while the dispatcher's
+      * own lock is held.
+@@ -303,12 +527,32 @@ private:
+      * game that is no longer in front is a touch the game never gets the end of.
+      */
+     std::atomic<bool> mFocusChanged{false};
++    /**
++     * Set when the state changed and the timer thread has to push it.
++     *
++     * <p>It is not called mDirty: the engine already has one of those, and it means
++     * something else -- that the pointer coordinates moved and need a flush.
++     */
++    std::atomic<bool> mStateStale{false};
++
++    /** When the last push went out, so the next one can be spaced out from it. */
++    int64_t mLastPushMs = 0;
++    /** The timer that brings a rate-limited push back, so there is only ever one. */
++    uint64_t mPushTimerId = 0;
+ 
+     std::condition_variable mTimerSignal;
+     std::thread mTimerThread;
+     bool mTimerQuit = false;
+ 
+     Injector mInjector;
++    /**
++     * The observer that gets the live state.
++     *
++     * <p>It is read under the state lock and **called without it**, so there is no lock of
++     * its own: a binder call made with the lock held would put the dispatcher's hot path
++     * behind the app, and the state lock is already the one that guards everything else.
++     */
++    StateObserver mObserver;
+ 
+     std::unordered_map<std::string, std::shared_ptr<Config>> mConfigs;
+     std::string mActivePackage;
+@@ -408,10 +652,45 @@ private:
+     int32_t mScreenW = 0;
+     int32_t mScreenH = 0;
+ 
++    /**
++     * The kind of every device the framework has told the mapper about, by device id.
++     *
++     * <p>A device that is not in the map is unknown, and an unknown device is taken the old way:
++     * the map keeps working on a machine whose devices the framework has not classified.
++     */
++    std::map<int32_t, DeviceKind> mDeviceKinds;
++
++    /**
++     * The device id the mapper's own touches are injected under.
++     *
++     * <p>It is not a real device: the mapper makes touches out of keys, and a touch that claims
++     * to come from a real device shares that device's stream -- the dispatcher's own view of
++     * which pointers are down, and the verifier's. A finger left down in one stream would then
++     * refuse every later press in it. The ids below zero are the framework's own virtual
++     * devices (the virtual keyboard is -1, the built-in keyboard is -2), so the mapper takes
++     * -3 and moves away from it when a stream is ever left dirty.
++     */
++    int32_t mDeviceId = -3;
++
++    /**
++     * How many times the mapper has moved away from a stream it could not clean up.
++     *
++     * <p>It is the tail of the device id: a stream that was left dirty is left behind, and the
++     * next gesture starts on a clean one.
++     */
++    int32_t mDeviceGeneration = 0;
++
+     // Counters, for the status line.
+     int64_t mInjected = 0;
+     int64_t mDropped = 0;
+     int64_t mLastInjectMs = 0;
++    /**
++     * The armed game's frame rate, whole frames per second.
++     *
++     * <p>Only the engine can know it, so it is the engine that carries it in the state
++     * blob. SurfaceFlinger's listener writes it.
++     */
++    int32_t mFps = 0;
+ };
+ 
+ } // namespace android::inputdispatcher
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index 0da65a7d06b..e4d66280d12 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -4902,11 +4902,50 @@ std::unique_ptr<MotionEntry> InputDispatcher::splitMotionEvent(
+     return splitMotionEntry;
+ }
+ 
++namespace {
++
++/**
++ * What each device is, by device id.
++ *
++ * <p>The framework's own sources are not enough to tell a mouse from a touchpad: a mouse that
++ * carries a few extra keys is reported as a keyboard, and a touchpad reports an absolute
++ * position under the mouse's own source. The touchpad is the one that publishes the gesture
++ * offsets, and that is what tells the two apart.
++ */
++std::map<int32_t, GameKeyMapper::DeviceKind> classifyDevices(
++        const std::vector<InputDeviceInfo>& devices) {
++    std::map<int32_t, GameKeyMapper::DeviceKind> kinds;
++    for (const InputDeviceInfo& info : devices) {
++        bool hasGestureOffsets = false;
++        for (const InputDeviceInfo::MotionRange& range : info.getMotionRanges()) {
++            if (range.axis == AMOTION_EVENT_AXIS_GESTURE_X_OFFSET ||
++                range.axis == AMOTION_EVENT_AXIS_GESTURE_Y_OFFSET) {
++                hasGestureOffsets = true;
++                break;
++            }
++        }
++        kinds[static_cast<int32_t>(info.getId())] =
++                GameKeyMapper::classifyDevice(info.getSources(), hasGestureOffsets);
++    }
++    return kinds;
++}
++
++} // namespace
++
+ void InputDispatcher::notifyInputDevicesChanged(const NotifyInputDevicesChangedArgs& args) {
+-    std::scoped_lock _l(mLock);
+-    // Reset key repeating in case a keyboard device was added or removed or something.
+-    resetKeyRepeatLocked();
+-    mInputDevices = args.inputDeviceInfos;
++    std::map<int32_t, GameKeyMapper::DeviceKind> kinds;
++    {
++        std::scoped_lock _l(mLock);
++        // Reset key repeating in case a keyboard device was added or removed or something.
++        resetKeyRepeatLocked();
++        mInputDevices = args.inputDeviceInfos;
++        kinds = classifyDevices(mInputDevices);
++    }
++    // Outside the lock on purpose: the mapper may be injecting while it holds its own lock,
++    // and the injection takes this lock. Two locks taken in opposite orders would deadlock.
++    if (mGameKeyMapper != nullptr) {
++        mGameKeyMapper->setDeviceKinds(kinds);
++    }
+ }
+ 
+ void InputDispatcher::notifyWindowInfos(const NotifyWindowInfosArgs& args) {
+diff --git a/services/inputflinger/include/GameKeyMapperObserverInterface.h b/services/inputflinger/include/GameKeyMapperObserverInterface.h
+new file mode 100644
+index 00000000000..bba7be3ca6a
+--- /dev/null
++++ b/services/inputflinger/include/GameKeyMapperObserverInterface.h
+@@ -0,0 +1,44 @@
++/*
++ * Copyright (C) 2026 The Android Open-Portable Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <cstdint>
++#include <vector>
++
++namespace android {
++
++/**
++ * The game key mapper's observer: whoever wants the overlay's live state.
++ *
++ * <p>The engine pushes the state; it never asks for it. The implementation is expected
++ * to be quick: the call happens on the engine's timer thread, and the state has already
++ * been snapshotted, so the lock is not held.
++ */
++class GameKeyMapperObserverInterface {
++public:
++    virtual ~GameKeyMapperObserverInterface() = default;
++
++    /**
++     * The engine's live state, packed.
++     *
++     * <p>The blob is whole-state and versioned: the first byte is the version, and a
++     * reader that does not know it refuses the blob rather than guessing.
++     */
++    virtual void onGameKeyMapperState(const std::vector<uint8_t>& state) = 0;
++};
++
++} // namespace android
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index 0604a44a34d..c34878b678f 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -23,6 +23,10 @@
+ 
+ #include <chrono>
+ #include <atomic>
++#include <cstring>
++#include <functional>
++#include <memory>
++#include <mutex>
+ #include <thread>
+ 
+ using namespace android;
+@@ -121,6 +125,138 @@ constexpr int32_t KEY_MOUSE_RIGHT = -4;
+ constexpr int32_t KEY_MOUSE_MIDDLE = -5;
+ constexpr int32_t KEY_MOUSE_MOVE = -6;
+ 
++/** What the test needs out of a blob. */
++struct Blob {
++    bool ok = false;
++    bool armed = false;
++    bool enabled = false;
++    bool look = false;
++    int64_t injected = 0;
++    int64_t dropped = 0;
++    int64_t lastMs = -1;
++    float lookX = 0.f;
++    float lookY = 0.f;
++    float fps = 0.f;
++    std::string pkg;
++    struct Control {
++        int32_t id = 0;
++        int32_t state = 0;
++    };
++    std::vector<Control> controls;
++};
++
++/**
++ * Reads a blob, the way the app's reader does.
++ *
++ * <p>The engine writes the blob and the app reads it, so the reader lives here rather than in
++ * the engine: the engine's public surface for the overlay is stateBlob() and nothing else.
++ * This is a second implementation of the layout on purpose -- a change to the layout that
++ * moves a field cannot pass unnoticed, because this reader would read it wrongly.
++ */
++Blob readBlob(const std::vector<uint8_t>& blob) {
++    Blob out;
++    size_t at = 0;
++    auto need = [&blob, &at](size_t bytes) { return at + bytes <= blob.size(); };
++    auto takeU8 = [&blob, &at]() -> uint8_t { return blob[at++]; };
++    auto takeU32 = [&blob, &at]() -> uint32_t {
++        uint32_t value = 0;
++        for (int i = 0; i < 4; ++i) {
++            value |= static_cast<uint32_t>(blob[at++]) << (8 * i);
++        }
++        return value;
++    };
++    auto takeU16 = [&blob, &at]() -> uint16_t {
++        uint16_t value = 0;
++        for (int i = 0; i < 2; ++i) {
++            value |= static_cast<uint16_t>(blob[at++]) << (8 * i);
++        }
++        return value;
++    };
++    auto takeI64 = [&blob, &at]() -> int64_t {
++        uint64_t bits = 0;
++        for (int i = 0; i < 8; ++i) {
++            bits |= static_cast<uint64_t>(blob[at++]) << (8 * i);
++        }
++        return static_cast<int64_t>(bits);
++    };
++    auto takeF32 = [&takeU32]() -> float {
++        const uint32_t bits = takeU32();
++        float value = 0.f;
++        memcpy(&value, &bits, sizeof(value));
++        return value;
++    };
++
++    if (!need(2)) {
++        return out;
++    }
++    if (takeU8() != 1) {
++        // A version the engine does not know: refuse it rather than guess.
++        return out;
++    }
++    const uint8_t flags = takeU8();
++    out.armed = (flags & 0x01) != 0;
++    out.enabled = (flags & 0x02) != 0;
++    out.look = (flags & 0x04) != 0;
++    if (!need(4 + 4 + 8 + 4 + 4 + 4)) {
++        return out;
++    }
++    out.injected = takeU32();
++    out.dropped = takeU32();
++    out.lastMs = takeI64();
++    out.lookX = takeF32();
++    out.lookY = takeF32();
++    out.fps = takeF32();
++    if (!need(1)) {
++        return out;
++    }
++    const uint8_t pkgLen = takeU8();
++    if (!need(pkgLen)) {
++        return out;
++    }
++    out.pkg.assign(blob.begin() + at, blob.begin() + at + pkgLen);
++    at += pkgLen;
++    if (!need(2)) {
++        return out;
++    }
++    const uint16_t count = takeU16();
++    for (uint16_t i = 0; i < count; ++i) {
++        if (!need(5)) {
++            return Blob();
++        }
++        Blob::Control control;
++        control.id = static_cast<int32_t>(takeU32());
++        control.state = takeU8();
++        out.controls.push_back(control);
++    }
++    out.ok = true;
++    return out;
++}
++
++/**
++ * The golden vector: the bytes of the packed state, written out.
++ *
++ * <p>The app reads the blob in Java, and the app's own test reads this same vector. So
++ * a change to the layout on either side moves a field and breaks the other side's test.
++ *
++ * <p>The values are chosen so that no two of them can be swapped: the two counters
++ * differ, the two look offsets differ, the two controls differ.
++ */
++static const std::vector<uint8_t> kGoldenBlob = {
++        0x01,                                            // the version
++        0x07,                                            // armed, enabled, the look is in force
++        0x0a, 0x00, 0x00, 0x00,                          // injected
++        0x00, 0x00, 0x00, 0x00,                          // dropped
++        0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // lastMs, 100
++        0x00, 0x00, 0x80, 0x3e,                          // lookX, 0.25f
++        0x00, 0x00, 0x00, 0xbf,                          // lookY, -0.5f
++        0x00, 0x00, 0x70, 0x42,                          // fps, 60.0f
++        0x10,                                            // the package name's length
++        'c', 'o', 'm', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'g', 'a', 'm', 'e',
++        0x02, 0x00,                                      // two controls
++        0x01, 0x00, 0x00, 0x00, 0x00,                    // control 1: id 1, idle
++        0x02, 0x00, 0x00, 0x00, 0x02,                    // control 2: id 2, held
++};
++
+ } // namespace
+ 
+ /**
+@@ -920,9 +1056,16 @@ TEST_F(GameKeyMapperTest, TheMiddleButtonEngagesTheLook) {
+     mMapper.setActivePackage(kGame);
+ 
+     // The middle button carries the lock, so it is the map's even while the look is off.
++    //
++    // The release comes before the click's up, because that is the order the framework sends
++    // them: the button release first, then the up. Without the release the mapper still has
++    // the button down, and the next press is taken for a repeat of it -- which would leave the
++    // lock stuck on and the test would be measuring a click that cannot happen.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_TERTIARY), 0.f, 0.f, kGame));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
++    EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, false),
++                                  0.f, 0.f, kGame));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
+ 
+     // The look is in force now: the mouse drives the view.
+@@ -963,9 +1106,13 @@ TEST_F(GameKeyMapperTest, TheLeftButtonIsTheMapsWhileTheLookIsOn) {
+     // The fire's anchor is 0.9 by 0.72 of the screen. The pointers are sorted by id and
+     // the fire was declared first, so it is the first one.
+     EXPECT_FLOAT_EQ(1728.f, mInjected[1].getX(0));
+-    EXPECT_FLOAT_EQ(777.6f, mInjected[1].getY(0));
++    // The framework rounds a transformed coordinate to a thousandth of a pixel, so the anchor
++    // comes back a hair off the fraction it was put down at. A thousandth of a pixel is not
++    // something a game can see, but an exact comparison would fail on it.
++    EXPECT_NEAR(777.6f, mInjected[1].getY(0), 1.f / 1024.f);
+ }
+ 
++
+ TEST_F(GameKeyMapperTest, TheShootDoesNotHoldTheLookDown) {
+     // The `shoot` type used to hold the look down by itself (mShootCount > 0 in `want`).
+     // It does not any more: the lock is the only way in.
+@@ -1002,3 +1149,541 @@ TEST_F(GameKeyMapperTest, TheLookIsEngagedOnlyByTheLock) {
+     ASSERT_GE(mInjected.size(), 2u);
+     EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+ }
++
++/** A v4 spec: a stick's four keys, all of them under control 7. */
++const char* kStickV4Spec =
++        "AOPCKEYMAP4 4\n"
++        "51 4 0.50 0.60 0.08 0 1 1 60 0 1 0 0 0 7\n"
++        "52 4 0.50 0.40 0.08 0 -1 1 60 0 1 0 0 0 7\n"
++        "53 4 0.40 0.50 0.08 -1 0 1 60 0 1 0 0 0 7\n"
++        "54 4 0.60 0.50 0.08 1 0 1 60 0 1 0 0 0 7\n";
++
++/** A v4 spec with two separate controls: a tap on W (control 1) and a hold (control 2). */
++const char* kTwoControlsV4Spec =
++        "AOPCKEYMAP4 2\n"
++        "51 0 0.5 0.5 0.07 0 0 1 60 0 1 0 0 0 1\n"
++        "52 1 0.2 0.8 0.07 0 0 1 60 0 1 0 0 0 2\n";
++
++TEST_F(GameKeyMapperTest, TheControlsAreTheGroupsThatShareAnId) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++    ASSERT_EQ(1u, controls.size());
++    EXPECT_EQ(7, controls[0].id);
++    EXPECT_EQ(0, controls[0].state);
++}
++
++TEST_F(GameKeyMapperTest, TwoControlsAreTwoControls) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kTwoControlsV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++    ASSERT_EQ(2u, controls.size());
++    EXPECT_EQ(1, controls[0].id);
++    EXPECT_EQ(2, controls[1].id);
++}
++
++/** A v4 spec with one control id carrying two kinds: the first kind wins. */
++const char* kMixedKindsV4Spec =
++        "AOPCKEYMAP4 2\n"
++        "51 0 0.5 0.5 0.07 0 0 1 60 0 1 0 0 0 1\n"
++        "52 1 0.2 0.8 0.07 0 0 1 60 0 1 0 0 0 1\n";
++
++TEST_F(GameKeyMapperTest, TheFirstKindWinsWhenAControlCarriesTwo) {
++    // The layout is still accepted: a control that draws as the wrong thing is better
++    // than a layout that is refused.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kMixedKindsV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    // And the two bindings are one control, because they share the id.
++    const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++    ASSERT_EQ(1u, controls.size());
++    EXPECT_EQ(1, controls[0].id);
++    EXPECT_EQ(0, controls[0].state);
++}
++
++TEST_F(GameKeyMapperTest, AV3LayoutHasNoControls) {
++    // The hot-swap path: an app that still writes v3 is understood, and its layout has no
++    // ids, so there are no controls to report.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++
++    EXPECT_TRUE(mMapper.controlStates().empty());
++}
++
++/**
++ * A v4 spec with one key bound twice: shift+W in control 1, plain W in control 2.
++ *
++ * <p>Both are holds, so a control that is down owns a finger and reads as held -- there is no
++ * tap's forty-millisecond window to wait out.
++ */
++const char* kOneKeyTwoControlsV4Spec =
++        "AOPCKEYMAP4 2\n"
++        "51 1 0.5 0.5 0.07 0 0 1 60 0 1 59 0 0 1\n"
++        "51 1 0.3 0.3 0.07 0 0 1 60 0 1 0 0 0 2\n";
++
++TEST_F(GameKeyMapperTest, AHeldControlReadsAsHeld) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kTwoControlsV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    // Control 2 is a hold on 52, so its finger is down while the key is.
++    ASSERT_TRUE(mMapper.onKey(makeKey(52, AKEY_EVENT_ACTION_DOWN)));
++    {
++        const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++        ASSERT_EQ(2u, controls.size());
++        // The tap on 51 was never pressed.
++        EXPECT_EQ(0, controls[0].state);
++        // A finger of its own: held, not pressed.
++        EXPECT_EQ(2, controls[1].state);
++    }
++
++    // And the release lifts it.
++    ASSERT_TRUE(mMapper.onKey(makeKey(52, AKEY_EVENT_ACTION_UP)));
++    const std::vector<GameKeyMapper::ControlState> released = mMapper.controlStates();
++    ASSERT_EQ(2u, released.size());
++    EXPECT_EQ(0, released[1].state);
++}
++
++TEST_F(GameKeyMapperTest, OneKeyInTwoControlsLightsOnlyTheOneThatFired) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kOneKeyTwoControlsV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    // The plain W fires: the shift binding wants a modifier the player is not holding.
++    ASSERT_TRUE(mMapper.onKey(makeKeyWithMeta(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN, 0)));
++    {
++        const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++        ASSERT_EQ(2u, controls.size());
++        EXPECT_EQ(0, controls[0].state);
++        EXPECT_EQ(2, controls[1].state);
++    }
++
++    // And with shift held, the other one fires and the first stays dark.
++    ASSERT_TRUE(mMapper.onKey(makeKeyWithMeta(AKEYCODE_W, AKEY_EVENT_ACTION_UP, 0)));
++    ASSERT_TRUE(mMapper.onKey(makeKeyWithMeta(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN, AMETA_SHIFT_ON)));
++    {
++        const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++        ASSERT_EQ(2u, controls.size());
++        EXPECT_EQ(2, controls[0].state);
++        EXPECT_EQ(0, controls[1].state);
++    }
++}
++
++TEST_F(GameKeyMapperTest, ASteeredStickReadsAsHeld) {
++    // The stick is one control with four bindings, and it is one finger and not four: all
++    // four keys share one pointer id.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    // Centred, the stick owns no finger.
++    {
++        const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++        ASSERT_EQ(1u, controls.size());
++        EXPECT_EQ(0, controls[0].state);
++    }
++
++    // A direction key held: the stick is deflected and its finger is down.
++    ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_DOWN)));
++    {
++        const std::vector<GameKeyMapper::ControlState> controls = mMapper.controlStates();
++        ASSERT_EQ(1u, controls.size());
++        EXPECT_EQ(2, controls[0].state);
++    }
++
++    // And centred again when the key comes up.
++    ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_UP)));
++    const std::vector<GameKeyMapper::ControlState> centred = mMapper.controlStates();
++    ASSERT_EQ(1u, centred.size());
++    EXPECT_EQ(0, centred[0].state);
++}
++
++TEST_F(GameKeyMapperTest, TheBlobCarriesTheLiveState) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kTwoControlsV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    const std::vector<uint8_t> blob = mMapper.stateBlob();
++    ASSERT_GT(blob.size(), 8u);
++    // The version comes first: a blob the app does not know is refused, not guessed at.
++    EXPECT_EQ(1, blob[0]);
++    // The flags: armed and enabled, and nothing else.
++    EXPECT_EQ(0x03, blob[1]);
++}
++
++TEST_F(GameKeyMapperTest, TheBlobIsTheGoldenVector) {
++    GameKeyMapper::BlobState state;
++    state.armed = true;
++    state.enabled = true;
++    state.look = true;
++    state.injected = 10;
++    state.dropped = 0;
++    state.lastMs = 100;
++    state.lookX = 0.25f;
++    state.lookY = -0.5f;
++    state.fps = 60.f;
++    state.pkg = kGame;
++    state.controls.emplace_back(1, 0);
++    state.controls.emplace_back(2, 2);
++
++    std::vector<uint8_t> blob;
++    GameKeyMapper::writeStateBlob(state, &blob);
++    EXPECT_EQ(kGoldenBlob, blob);
++}
++
++TEST_F(GameKeyMapperTest, TheBlobRoundTrips) {
++    // The engine's own reader -- a file-local helper in this test file, not engine API --
++    // so a change to the layout cannot pass unnoticed.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kTwoControlsV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    const Blob parsed = readBlob(mMapper.stateBlob());
++    ASSERT_TRUE(parsed.ok);
++    EXPECT_EQ(std::string(kGame), parsed.pkg);
++    EXPECT_TRUE(parsed.armed);
++    EXPECT_TRUE(parsed.enabled);
++    ASSERT_EQ(2u, parsed.controls.size());
++    EXPECT_EQ(1, parsed.controls[0].id);
++    EXPECT_EQ(2, parsed.controls[1].id);
++}
++
++/** A v4 spec with one control: a tap on W (control 1). */
++const char* kOneControlV4Spec =
++        "AOPCKEYMAP4 1\n"
++        "51 0 0.5 0.5 0.07 0 0 1 60 0 1 0 0 0 1\n";
++
++TEST_F(GameKeyMapperTest, TheFrameRateIsInTheBlob) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kOneControlV4Spec));
++    mMapper.setActivePackage(kGame);
++
++    // The frame rate comes from SurfaceFlinger's own thread, and the HUD shows whole
++    // frames per second: 59.6 is 60.
++    mMapper.setFps(59.6f);
++    Blob parsed = readBlob(mMapper.stateBlob());
++    ASSERT_TRUE(parsed.ok);
++    EXPECT_FLOAT_EQ(60.f, parsed.fps);
++
++    // And zero is zero: the number belongs to one game, and the next one starts without
++    // the old one on the HUD.
++    mMapper.setFps(0.f);
++    parsed = readBlob(mMapper.stateBlob());
++    ASSERT_TRUE(parsed.ok);
++    EXPECT_FLOAT_EQ(0.f, parsed.fps);
++}
++
++/**
++ * A v4 spec with three controls: a tap on W (control 1), a hold on X (control 2) and a
++ * stick with no direction on Z (control 3).
++ *
++ * <p>The third one is the one that matters here. A stick whose keys have no direction
++ * never puts a finger down -- the engine lifts it straight away, because there is nowhere
++ * for the finger to go -- so a press of it changes nothing but the control's own state.
++ * That makes the mark on the key path the only mark there is on that path, and a test can
++ * tell whether the press was pushed or not.
++ */
++const char* kPushSpec =
++        "AOPCKEYMAP4 3\n"
++        "51 0 0.5 0.5 0.07 0 0 1 60 0 1 0 0 0 1\n"
++        "52 1 0.2 0.8 0.07 0 0 1 60 0 1 0 0 0 2\n"
++        "53 4 0.3 0.3 0.07 0 0 1 60 0 1 0 0 0 3\n";
++
++TEST_F(GameKeyMapperTest, TheStateIsPushedWhenItChanges) {
++    // The observer runs on the timer thread, and it stays installed until the mapper is
++    // destroyed. The mapper's destructor joins that thread, and the shutdown wake-up can
++    // push before the loop notices that it is time to quit, so a push can come after this
++    // body has returned. What the observer writes has to outlive the body, and a
++    // shared_ptr captured by value is the one thing that does.
++    struct Pushed {
++        std::atomic<int> pushes{0};
++        std::mutex lock;
++        std::vector<uint8_t> blob;
++    };
++    auto pushed = std::make_shared<Pushed>();
++    mMapper.setStateObserver([pushed](const std::vector<uint8_t>& state) {
++        // The blob is written under the lock and the counter is raised after it. That
++        // order matters: the counter is what the test waits on, and the atomic is what
++        // gives the test thread the happens-before it needs to read the blob without a
++        // race.
++        {
++            std::lock_guard<std::mutex> lock(pushed->lock);
++            pushed->blob = state;
++        }
++        pushed->pushes.fetch_add(1);
++    });
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kPushSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The blob as it was last pushed, and the number of pushes so far, taken together:
++    // the counter is raised after the blob is written, so the two belong to the same
++    // push.
++    auto latest = [&pushed]() {
++        std::lock_guard<std::mutex> lock(pushed->lock);
++        return std::make_pair(pushed->pushes.load(), pushed->blob);
++    };
++    /**
++     * Waits for a push that says what the test is waiting for.
++     *
++     * <p>Both halves matter. The push has to be one that came after the given count, and
++     * the blob it carries has to satisfy the condition: the layout's own pushes are in
++     * flight too, and a blob that says every control is idle is the layout's and not the
++     * key's.
++     */
++    auto waitFor = [&latest](int after, const std::function<bool(const Blob&)>& wanted) {
++        for (int i = 0; i < 300; ++i) {
++            const std::pair<int, std::vector<uint8_t>> current = latest();
++            if (current.first > after && !current.second.empty() &&
++                    wanted(readBlob(current.second))) {
++                return true;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(10));
++        }
++        return false;
++    };
++    // The state of one control in a blob, or -1 when the blob does not carry it.
++    auto controlState = [](const Blob& blob, int32_t id) {
++        for (const Blob::Control& control : blob.controls) {
++            if (control.id == id) {
++                return control.state;
++            }
++        }
++        return -1;
++    };
++
++    // Arming the layout is a change of its own and it pushes, so wait those pushes out
++    // first: the push this test is about has to be the key's and not the layout's. The
++    // content is what tells the two apart -- the layout's blob says every control is
++    // idle.
++    ASSERT_TRUE(waitFor(0, [](const Blob& blob) {
++        return blob.ok && blob.armed && blob.controls.size() == 3;
++    }));
++    const Blob armed = readBlob(latest().second);
++    ASSERT_TRUE(armed.ok);
++    ASSERT_EQ(3u, armed.controls.size());
++    // Every control starts idle, and the one the key belongs to is idle before the key
++    // goes down.
++    EXPECT_EQ(0, controlState(armed, 1));
++    EXPECT_EQ(0, controlState(armed, 2));
++    EXPECT_EQ(0, controlState(armed, 3));
++
++    // The tap goes down. Its finger is down first and comes up again on a timer of its
++    // own, and what is left is the control pressed: the key is still down and the finger
++    // is not.
++    int count = latest().first;
++    ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(waitFor(count, [&](const Blob& blob) {
++        return blob.ok && controlState(blob, 1) == 1 && controlState(blob, 2) == 0;
++    }));
++    const Blob tapped = readBlob(latest().second);
++    ASSERT_TRUE(tapped.ok);
++    // The control the key belongs to changed state, and the other control did not.
++    EXPECT_EQ(1, controlState(tapped, 1));
++    EXPECT_EQ(0, controlState(tapped, 2));
++    EXPECT_NE(controlState(armed, 1), controlState(tapped, 1));
++
++    // And the key comes up: the control goes idle again, and the app is told.
++    count = latest().first;
++    ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_UP)));
++    ASSERT_TRUE(waitFor(count, [&](const Blob& blob) {
++        return blob.ok && controlState(blob, 1) == 0 && controlState(blob, 2) == 0;
++    }));
++
++    // The stick with no direction. A press of it puts no finger down -- there is nowhere
++    // for the finger to go -- so the mark on the key path is the only mark on that path,
++    // and the push below is the press and nothing else. If the press were not pushed,
++    // this blob would never arrive.
++    count = latest().first;
++    ASSERT_TRUE(mMapper.onKey(makeKey(53, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(waitFor(count, [&](const Blob& blob) {
++        return blob.ok && controlState(blob, 3) == 1 && controlState(blob, 1) == 0;
++    }));
++    const Blob stick = readBlob(latest().second);
++    ASSERT_TRUE(stick.ok);
++    EXPECT_EQ(1, controlState(stick, 3));
++    EXPECT_EQ(0, controlState(stick, 1));
++
++    // And the release puts it back, which is the other half of the same mark.
++    count = latest().first;
++    ASSERT_TRUE(mMapper.onKey(makeKey(53, AKEY_EVENT_ACTION_UP)));
++    ASSERT_TRUE(waitFor(count, [&](const Blob& blob) {
++        return blob.ok && controlState(blob, 3) == 0 && controlState(blob, 1) == 0;
++    }));
++
++    // Nothing may push after this test is done: the observer is taken away, so a push
++    // that came late would write into a state this body no longer owns.
++    mMapper.setStateObserver(nullptr);
++}
++
++// -------------------------------------------------------------------------------------------
++// The stream the mapper's touches live in
++// -------------------------------------------------------------------------------------------
++
++TEST_F(GameKeyMapperTest, TheTouchesHaveADeviceOfTheirOwn) {
++    // The mapper's touches used to be injected under device 0. On a desktop device 0 is a
++    // real device -- an audio device, on this port -- and a touch that claims to come from
++    // it shares that device's stream: the dispatcher's own view of which pointers are down,
++    // and the verifier's. A finger left down in that stream refuses every later press in
++    // it, so the mapper needs a stream of its own.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_LT(mInjected[0].getDeviceId(), 0);
++    EXPECT_NE(0, mInjected[0].getDeviceId());
++}
++
++TEST_F(GameKeyMapperTest, ACancelSaysThatItIsOne) {
++    // The dispatcher refuses an ACTION_CANCEL that does not carry the flag, and a refused
++    // cancel never releases the finger: the pointer stays down in the dispatcher's own view
++    // of the stream, every later press in that stream is refused as an inconsistent one,
++    // and the mapper is dead until the device is reset. A desktop has no touch device to
++    // reset, so the leak would last until the machine was rebooted.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_FALSE(mInjected[0].getFlags().test(MotionFlag::CANCELED));
++
++    // The player switches away with the finger down, so the gesture ends in a cancel.
++    mMapper.setFocusedPackage(kOtherApp);
++
++    waitForInjections(2);
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_CANCEL, mInjected[1].getActionMasked());
++    EXPECT_TRUE(mInjected[1].getFlags().test(MotionFlag::CANCELED));
++}
++
++TEST_F(GameKeyMapperTest, TheTouchesMoveOnWhenALiftCannotBeCleanedUp) {
++    // The dispatcher refuses every lift. The mapper tries fifty times and then gives up:
++    // it cannot repair a stream it does not own. What it can do is leave it, so the next
++    // gesture is injected under a device of its own, which is clean.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    const int32_t firstDevice = mInjected[0].getDeviceId();
++
++    refuseNext(AMOTION_EVENT_ACTION_UP, 1000);
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++
++    // The give-up comes after the fifty-first try, so there are fifty-three injections:
++    // the press, the refused lift, and the fifty-one tries.
++    waitForInjections(53);
++    ASSERT_GE(mInjected.size(), 53u);
++
++    // The next press goes to a stream of its own.
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_FALSE(mInjected.empty());
++    const MotionEvent& next = mInjected.back();
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, next.getActionMasked());
++    EXPECT_NE(firstDevice, next.getDeviceId());
++}
++
++// -------------------------------------------------------------------------------------------
++// What a device is
++// -------------------------------------------------------------------------------------------
++
++TEST_F(GameKeyMapperTest, AMouseIsAMouse) {
++    // The framework's own sources are not enough. A mouse that carries a few extra keys is
++    // reported as a keyboard, and this port's mouse reports the joystick's source too.
++    EXPECT_EQ(GameKeyMapper::DeviceKind::MOUSE,
++              GameKeyMapper::classifyDevice(AINPUT_SOURCE_MOUSE | AINPUT_SOURCE_KEYBOARD |
++                                                    AINPUT_SOURCE_JOYSTICK,
++                                            /*hasGestureOffsets=*/false));
++}
++
++TEST_F(GameKeyMapperTest, ATouchpadIsNotAMouse) {
++    // The touchpad reports the mouse's own source and an absolute position, and it is the
++    // one that publishes the gesture offsets. Either tells it apart from the mouse.
++    EXPECT_EQ(GameKeyMapper::DeviceKind::TOUCHPAD,
++              GameKeyMapper::classifyDevice(AINPUT_SOURCE_MOUSE | AINPUT_SOURCE_TOUCHPAD,
++                                            /*hasGestureOffsets=*/false));
++    EXPECT_EQ(GameKeyMapper::DeviceKind::TOUCHPAD,
++              GameKeyMapper::classifyDevice(AINPUT_SOURCE_MOUSE, /*hasGestureOffsets=*/true));
++}
++
++TEST_F(GameKeyMapperTest, ATouchScreenIsATouchScreen) {
++    EXPECT_EQ(GameKeyMapper::DeviceKind::TOUCHSCREEN,
++              GameKeyMapper::classifyDevice(AINPUT_SOURCE_TOUCHSCREEN,
++                                            /*hasGestureOffsets=*/false));
++}
++
++TEST_F(GameKeyMapperTest, AKeyboardWithArrowKeysIsAKeyboard) {
++    // The hat is not a gamepad on its own: a keyboard with arrow keys reports one too, and
++    // it is a keyboard.
++    EXPECT_EQ(GameKeyMapper::DeviceKind::KEYBOARD,
++              GameKeyMapper::classifyDevice(AINPUT_SOURCE_KEYBOARD | AINPUT_SOURCE_DPAD,
++                                            /*hasGestureOffsets=*/false));
++}
++
++TEST_F(GameKeyMapperTest, AGamepadIsAGamepad) {
++    EXPECT_EQ(GameKeyMapper::DeviceKind::GAMEPAD,
++              GameKeyMapper::classifyDevice(AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK,
++                                            /*hasGestureOffsets=*/false));
++}
++
++TEST_F(GameKeyMapperTest, AnUnknownDeviceIsTakenTheOldWay) {
++    // A device the framework has not classified keeps the old behaviour, so a map never
++    // stops working on a machine whose devices the framework does not know.
++    EXPECT_EQ(GameKeyMapper::DeviceKind::UNKNOWN,
++              GameKeyMapper::classifyDevice(0, /*hasGestureOffsets=*/false));
++
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_EQ(1u, mInjected.size());
++}
++
++TEST_F(GameKeyMapperTest, AMouseKeyIsNotTheMaps) {
++    // The mouse's own keys are the system's, and a layout that happens to name one of them
++    // does not make it the map's.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    std::map<int32_t, GameKeyMapper::DeviceKind> kinds;
++    kinds[1] = GameKeyMapper::DeviceKind::MOUSE;
++    mMapper.setDeviceKinds(kinds);
++
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, AGamepadButtonMayDriveTheMap) {
++    // A gamepad's own buttons and its hat may drive a binding that names them. Its other
++    // keys are the system's.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n96 1 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    std::map<int32_t, GameKeyMapper::DeviceKind> kinds;
++    kinds[1] = GameKeyMapper::DeviceKind::GAMEPAD;
++    mMapper.setDeviceKinds(kinds);
++
++    // The gamepad's A button is in the layout, so it fires.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_BUTTON_A, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_EQ(1u, mInjected.size());
++
++    // A letter is not the gamepad's, so it is not the map's.
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++}
++
++TEST_F(GameKeyMapperTest, ATouchpadIsNotTheMouse) {
++    // The touchpad's taps are the desktop's and its position is not a movement, so the map
++    // must not take it for a mouse.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
++    mMapper.setActivePackage(kGame);
++
++    std::map<int32_t, GameKeyMapper::DeviceKind> kinds;
++    kinds[1] = GameKeyMapper::DeviceKind::TOUCHPAD;
++    mMapper.setDeviceKinds(kinds);
++
++    // The click is the desktop's: a touchpad's taps are not the map's, and the middle
++    // button does not engage the look from a touchpad.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_TERTIARY), 0.f, 0.f, kGame));
++    EXPECT_FALSE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
++                                  0.f, 0.f, kGame));
++    EXPECT_TRUE(mInjected.empty());
++
++    // And the movement is not the map's either: a touchpad's position is not a movement.
++    EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
++    EXPECT_TRUE(mInjected.empty());
++}

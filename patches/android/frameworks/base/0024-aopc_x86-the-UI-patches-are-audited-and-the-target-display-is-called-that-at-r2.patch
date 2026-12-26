@@ -1,0 +1,223 @@
+From 34efab1d5c65d9760c99141ac0db993323c9b1f5 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 04:01:42 +0530
+Subject: [PATCH] aopc_x86: the UI patches are audited, and the target display is called that at r2
+
+The audit of the UI patches: the answers they swallowed are swallowed no
+longer, and the target display is called that at r2 -- the name the
+desktop's own code uses.
+
+--- aopc: the UI patches are audited, and the answers were swallowed
+
+The port's UI patches were audited against the tree they produce. Six real
+defects, six fixes:
+
+  - The Action Center's battery-saver and dark-theme tiles wrapped their
+    writes in runCatching and looked at isSuccess. Both APIs answer with a
+    BOOLEAN and do not throw when the platform refuses them, so the refusal
+    was invisible: the tile did nothing and nothing was logged. The warning
+    now reads the answer.
+
+  - The bridge held its monitor across a binder call: building a tile reads
+    the power manager and the configuration, and publish() runs on the main
+    thread and on a tile's own looper. The states are now copied out of the
+    monitor and the list is built outside it.
+
+  - The lock screen's pull-down did not follow the runtime stock-shade
+    switch: the map of user actions is rebuilt when the device is unlocked,
+    when the communal provider appears and when the shade mode changes, and
+    the switch was none of those. The lock screen kept the answer it was
+    built with -- so with the switch off it opened the stock split shade,
+    which patch 0031 says renders broken on this display. The policy's own
+    flow is now one of the inputs.
+
+  - Two tile specs the device never builds were in the list, so they could
+    only ever render as two permanently dimmed rows: the night display and
+    the hotspot. They are gone, and the comment above the list now says what
+    the list actually is -- the specs are stock tiles, the tile EDITOR's
+    catalogue is a different list, and a spec the device does not build
+    publishes no state.
+
+  - PhoneWindowManager carried an import for a class patch 0008 removed the
+    only user of.
+
+  - The portrait-package list was "\"\".split(\",\")", so it held the empty
+    string, and an empty package name matched it. The empty one is filtered
+    out.
+
+The audit's other finding -- that the keyguard window is created
+non-touch-modal -- does not hold: create() returns before the flag is set
+when the lock screen is on it, which is the stock rule.
+
+Change-Id: Iaad1d363c1f854bbc853ea0e4caf221f8ecb41f2
+
+--- aopc: the target display is called that at r2
+
+The port's own key handler -- Alt+F1 returns to the desktop -- called
+launchHomeFromHotKey(displayId), and r2 renamed the local it reads: upstream
+split the display the event came from from the one the event is aimed at,
+and the second is now called targetDisplayId.  The port's line kept the
+old name, and the framework's own javac stopped on it:
+
+    PhoneWindowManager.java:4752: error: cannot find symbol
+                    launchHomeFromHotKey(displayId);
+                                         ^
+  symbol:   variable displayId
+  location: class PhoneWindowManager
+
+It is the same value.  r1's displayId was the event's own display when it
+had one and the top focused display otherwise, which is exactly what r2's
+targetDisplayId holds -- upstream only gave it the name the two-line
+computation deserves.
+I9ff32116f364b813c9bdf57f01fabb9235ca6c90
+---
+ .../ui/viewmodel/LockscreenUserActionsViewModel.kt |  8 ++++-
+ .../src/com/android/systemui/qs/AopcQsBridge.kt    | 38 ++++++++++++++--------
+ .../android/server/policy/PhoneWindowManager.java  |  3 +-
+ .../server/wm/DesktopModeBoundsCalculator.java     |  9 +++--
+ 4 files changed, 39 insertions(+), 19 deletions(-)
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt
+index 02c9e636327f1..28116631178c7 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt
+@@ -62,7 +62,13 @@ constructor(
+                     deviceEntryInteractor.isUnlocked,
+                     communalInteractor.isCommunalAvailable,
+                     shadeModeInteractor.shadeModeFlow,
+-                ) { isDeviceUnlocked, isCommunalAvailable, shadeMode ->
++                    // aopc_x86: the stock shade is a runtime switch, so the lock screen's
++                    // pull-down has to follow it. The map below is only rebuilt when one of
++                    // the other three changes, so without this the lock screen would keep the
++                    // answer it was built with -- and it would open the stock split shade on
++                    // a display where patch 0031 says that shade renders broken.
++                    StockShadePolicy.enabledFlow,
++                ) { isDeviceUnlocked, isCommunalAvailable, shadeMode, _ ->
+                     buildList {
+                             if (isCommunalAvailable) {
+                                 add(Swipe.Start to Scenes.Communal)
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+index b37a1d1fcc7a2..a9e33dce78a89 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+@@ -153,7 +153,10 @@ class AopcQsBridge @Inject constructor(
+             BatterySaverTile.TILE_SPEC -> {
+                 val pm = powerManager ?: return
+                 val on = !pm.isPowerSaveMode
+-                if (!runCatching { pm.setPowerSaveModeEnabled(on) }.isSuccess) {
++                // The call answers with a boolean: it does not throw when the platform
++                // refuses it (it refuses while the machine is on AC), so the refusal has to
++                // be read from the answer. Wrapped in runCatching it was invisible.
++                if (!pm.setPowerSaveModeEnabled(on)) {
+                     Log.w(TAG, "could not switch the power save mode")
+                 }
+                 publish()
+@@ -162,7 +165,8 @@ class AopcQsBridge @Inject constructor(
+             UiModeNightTile.TILE_SPEC -> {
+                 val um = uiModeManager ?: return
+                 val on = !darkThemeOn()
+-                if (!runCatching { um.setNightModeActivated(on) }.isSuccess) {
++                // The same as the power save mode: the answer is a boolean.
++                if (!um.setNightModeActivated(on)) {
+                     Log.w(TAG, "could not switch the night mode")
+                 }
+                 publish()
+@@ -209,14 +213,16 @@ class AopcQsBridge @Inject constructor(
+         // Fixed order, not `bridged`'s: the grid addresses tiles by spec, so the list order carries
+         // no meaning and must not drift with tile churn. A spec with no state yet (the tile exists
+         // but has not delivered one) publishes as unavailable, which the grid renders dimmed.
++        // The states are copied out of the monitor first. Building a tile reads the
++        // power manager and the configuration, and a binder round trip inside the monitor
++        // would let the main thread and a tile's own looper block each other behind it.
++        val snapshot = synchronized(lock) { states.toMap() }
+         _tiles.value =
+-            synchronized(lock) {
+-                SPECS.map { spec ->
+-                    when (spec) {
+-                        BatterySaverTile.TILE_SPEC -> batterySaverTile(states[spec])
+-                        UiModeNightTile.TILE_SPEC -> darkThemeTile(states[spec])
+-                        else -> states[spec] ?: unavailable(spec)
+-                    }
++            SPECS.map { spec ->
++                when (spec) {
++                    BatterySaverTile.TILE_SPEC -> batterySaverTile(snapshot[spec])
++                    UiModeNightTile.TILE_SPEC -> darkThemeTile(snapshot[spec])
++                    else -> snapshot[spec] ?: unavailable(spec)
+                 }
+             }
+     }
+@@ -304,9 +310,15 @@ class AopcQsBridge @Inject constructor(
+         /**
+          * The tiles the shell can show, in the order the catalogue lists them.
+          *
+-         * Every one of these is a stock tile that AOSP already builds on this device -- they are
+-         * all in `quick_settings_tiles_stock` -- so publishing one is a matter of naming its
+-         * spec. The shell's catalogue decides which of them the user has pinned.
++         * Every one of these is a stock tile, so publishing one is a matter of naming its
++         * spec. Which of them the device *builds* is a separate question: the tile list the
++         * framework instantiates is `quick_settings_tiles` (the default set), and a spec that
++         * is not in it never publishes a state -- it renders as unavailable, and the grid
++         * shows it dimmed. The shell's catalogue decides which of them the user has pinned.
++         *
++         * Two specs that the device never builds were dropped from this list: the night
++         * display and the hotspot. They published no state, so they could only ever be two
++         * permanently dimmed rows.
+          *
+          * ScreenRecordTile is here because the user asked for the framework's screen
+          * recorder by name: AOSP builds the tile on every boot -- it is in
+@@ -326,8 +338,6 @@ class AopcQsBridge @Inject constructor(
+                 WifiTile.TILE_SPEC,
+                 ScreenRecordTile.TILE_SPEC,
+                 UiModeNightTile.TILE_SPEC,
+-                NightDisplayTile.TILE_SPEC,
+-                HotspotTile.TILE_SPEC,
+                 CastTile.TILE_SPEC,
+                 ReduceBrightColorsTile.TILE_SPEC,
+             )
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index bdb78a86d849f..01eab477e6649 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -222,7 +222,6 @@ import android.view.MotionEvent;
+ import android.view.ViewConfiguration;
+ import android.view.WindowManager;
+ import android.view.WindowManagerGlobal;
+-import android.view.inputmethod.InputMethodManager;
+ import android.view.WindowManagerPolicyConstants;
+ import android.view.WindowManagerPolicyConstants.PolicyFlag;
+ import android.view.accessibility.AccessibilityEvent;
+@@ -4750,7 +4749,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                 if (down && event.getRepeatCount() == 0 && event.isAltPressed()
+                         && !event.isCtrlPressed() && !event.isMetaPressed()
+                         && !event.isShiftPressed()) {
+-                    launchHomeFromHotKey(displayId);
++                    launchHomeFromHotKey(targetDisplayId);
+                     result &= ~ACTION_PASS_TO_USER;
+                 }
+                 break;
+diff --git a/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java b/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java
+index b23f9acd26892..c91f1a92f10e3 100644
+--- a/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java
++++ b/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java
+@@ -51,6 +51,7 @@ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.List;
+ import java.util.function.Consumer;
++import java.util.stream.Collectors;
+ 
+ /**
+  * Calculates the value of the {@link LaunchParamsController.LaunchParams} bounds for the
+@@ -68,8 +69,12 @@ public final class DesktopModeBoundsCalculator {
+      * portrait activity already reaches the portrait path through its aspect ratio; this is for
+      * the ones that declare nothing. Comma-separated package names, read once per process.
+      */
+-    private static final List<String> PORTRAIT_PACKAGES = Arrays.asList(
+-            SystemProperties.get("persist.aopc.portrait.apps", "").split(","));
++    // The empty string is filtered out: "".split(",") yields [""], and an empty
++    // package name in the list would match a blank one.
++    private static final List<String> PORTRAIT_PACKAGES =
++            Arrays.stream(SystemProperties.get("persist.aopc.portrait.apps", "").split(","))
++                    .filter(name -> !name.isEmpty())
++                    .collect(Collectors.toList());
+ 
+     /** Whether {@code packageName} is pinned to a portrait desktop window. */
+     static boolean isPortraitPackage(@Nullable String packageName) {

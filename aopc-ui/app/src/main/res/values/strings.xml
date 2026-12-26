@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="action_center_bell_description">Open action center</string>
+
+    <!-- The taskbar. -->
+    <string name="taskbar_start_description">Start</string>
+    <string name="taskbar_sound_description">Sound</string>
+    <string name="taskbar_battery_description">Battery details</string>
+    <string name="taskbar_network_description">Network</string>
+    <string name="taskbar_back_description">Back</string>
+    <string name="taskbar_home_description">Home</string>
+    <string name="taskbar_recents_description">Recents</string>
+
+    <!-- The taskbar's window menu, and the window caption's buttons. -->
+    <string name="taskbar_minimize">Minimize</string>
+    <string name="taskbar_close">Close</string>
+    <string name="taskbar_restore">Restore</string>
+    <string name="taskbar_fullscreen">Full screen</string>
+    <string name="taskbar_app_info">App info</string>
+    <string name="taskbar_uninstall">Uninstall</string>
+    <string name="mouse_hide">Hide the mouse</string>
+    <string name="mouse_show">Show the mouse</string>
+
+    <!-- The taskbar settings panel. -->
+    <string name="taskbar_settings_auto_size">Auto size (follow display)</string>
+    <string name="taskbar_settings_hide_maximized">Hide the taskbar when an app is maximised</string>
+    <string name="taskbar_settings_stock_shade">Stock notification shade</string>
+    <string name="taskbar_settings_stock_shade_note">The stock clock and battery row come back at the top, and pulling down from the top edge opens the stock notifications.</string>
+    <string name="taskbar_settings_size">Taskbar size</string>
+    <string name="taskbar_settings_restore_pins">Restore the default dock apps</string>
+    <string name="taskbar_settings_restore_pins_note">Puts the factory defaults back at the front of the dock. The apps you pinned yourself stay.</string>
+    <string name="taskbar_settings_icon_size">Icon size</string>
+
+    <!-- The app drawer. -->
+    <string name="all_apps_search_description">Search</string>
+    <!-- The drawer's own menu item that puts an app on the desktop. The launcher
+         owns the desktop, so this asks the launcher to do it. -->
+    <string name="all_apps_pin_to_desktop">Pin to desktop</string>
+    <string name="all_apps_clear_search_description">Clear search</string>
+    <string name="all_apps_settings_description">Taskbar settings</string>
+    <string name="all_apps_lock_description">Lock</string>
+    <string name="all_apps_power_description">Power</string>
+
+    <!-- The Action Center. -->
+    <string name="action_center_clear_all">Clear all</string>
+
+    <!-- The calendar clock. -->
+    <string name="calendar_previous_month_description">Previous month</string>
+    <string name="calendar_next_month_description">Next month</string>
+    <!-- The settings panel. -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_done">Done</string>
+    <string name="settings_back">Back</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_taskbar">Taskbar</string>
+    <string name="settings_section_taskbar_summary">The dock: its size, its icons and the stock shade</string>
+    <string name="settings_section_tweaks">AOPC-Tweaks</string>
+    <string name="settings_section_tweaks_summary">The desktop settings the stock Settings app buries</string>
+    <string name="settings_accent_label">Colour accent</string>
+    <string name="settings_accent_wallpaper">Wallpaper</string>
+    <string name="settings_style_label">Palette style</string>
+    <string name="settings_theme_label">Theme</string>
+
+    <!-- AOPC-Tweaks. -->
+    <string name="tweaks_group_windowing">Windowing</string>
+    <string name="tweaks_group_input">Mouse and keyboard</string>
+    <string name="tweaks_group_performance">Performance</string>
+    <string name="tweaks_group_system">System</string>
+    <string name="tweaks_force_resizable">Let every app be resized</string>
+    <string name="tweaks_force_resizable_note">Apps that ask for a fixed layout become resizable, so they can be snapped.</string>
+    <string name="tweaks_non_resizable">Show fixed-layout apps in windows</string>
+    <string name="tweaks_non_resizable_note">Lets a portrait-locked app sit in a window, letterboxed rather than refused.</string>
+    <string name="tweaks_desktop_external">A desktop on the second display</string>
+    <string name="tweaks_desktop_external_note">Puts a desktop on an attached monitor. Needs a restart.</string>
+    <string name="tweaks_pointer_speed">Mouse pointer speed</string>
+    <string name="tweaks_pointer_location">Show the pointer position</string>
+    <string name="tweaks_show_touches">Show touches</string>
+    <string name="tweaks_long_press">Long press duration</string>
+    <string name="tweaks_animation_scale">Animation speed</string>
+    <string name="tweaks_animation_scale_note">Windows, transitions and property animation, all at the same speed.</string>
+    <string name="tweaks_freezer">Freeze background apps</string>
+    <string name="tweaks_freezer_note">On a PC with memory to spare, freezing buys nothing and costs a cold start.</string>
+    <string name="tweaks_stay_awake">Keep the screen on while plugged in</string>
+    <string name="tweaks_stay_awake_note">A PC on mains should never blank its screen.</string>
+    <string name="tweaks_immersive_confirmations">Do not warn when leaving fullscreen</string>
+    <string name="tweaks_immersive_confirmations_note">Drops the swipe-down-to-exit toast.</string>
+    <string name="tweaks_badging">Show notification badges</string>
+    <string name="tweaks_developer_options">Developer options</string>
+    <string name="tweaks_developer_options_note">Shows the Developer options entry in the Settings app.</string>
+</resources>

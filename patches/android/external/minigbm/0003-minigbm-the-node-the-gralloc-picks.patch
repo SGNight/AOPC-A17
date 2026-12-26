@@ -1,0 +1,444 @@
+From 968705956c9c76388778599ce5bf0290d08225f4 Mon Sep 17 00:00:00 2001
+From: Somalapuram Amaranath <somalapuram@gmail.com>
+Date: Wed, 9 Sep 2026 18:03:10 +0530
+Subject: [PATCH] minigbm: the node the gralloc picks
+
+Four things about the node the gralloc ends up with: DRM master is never
+held; every attempt names the node, the kernel driver and the decoded
+errno, because a failed open() used to be a silent return and a card node
+that was REFUSED looked identical to one never reached; a process that
+only MAPS keeps a render node with the probe suppressed, because every app
+links the mapper in-process and the render node is correctly refused for
+the apps; and the buffers are allocated on the GPU that drives the display,
+because on a two-GPU box the first node that merely worked meant amdgpu
+buffers handed to nouveau -- sync_wait ETIME, atomic commit EBUSY, a blank
+screen, with every component looking healthy alone.
+
+--- minigbm: never hold DRM master
+
+Opening a PRIMARY node makes the opener master whenever the device has no
+master yet (drm_master_open()), and gralloc starts early enough to win that
+race. Once the dumb backend started declining render nodes and falling through
+to card nodes, that is exactly what happened: the allocator took master and
+drm_hwcomposer could not,
+
+    drmSetMaster(*GetFd());
+    if (drmIsMaster(*GetFd()) == 0) {
+            ALOGE("DRM/KMS master access required");     DrmDevice.cpp:116-119
+
+so it fell back to a headless null-display -- a console with no GUI, on a
+machine whose display was working one commit earlier.
+
+Only the compositor should be master. The allocator needs the card node purely
+for DRM_IOCTL_MODE_CREATE_DUMB, which is declared with no flags
+(drm_ioctl.c:708) and therefore does not require master at all.
+
+Dropping it right after open is harmless on render nodes and whenever we did
+not become master -- it just returns an error, which is why the result is
+ignored.
+
+Change-Id: I4fe491b18c5d96be064181841ac7ed27364271cd
+
+--- minigbm: log which DRM node was tried and why it was refused
+
+When gralloc comes up with no backend, the most useful fact is whether the card
+node was REFUSED or never reached -- and init_try_node() threw it away: a failed
+open() was a silent `return NULL`, indistinguishable from the loop never getting
+there.
+
+That matters because the dumb backend can only allocate on a card node.
+CREATE_DUMB is -EACCES on a render node by construction, so the guard added in
+0005 declines it and the loop is meant to walk on to card0. On the AMD
+workstation it declines 27 times -- in the allocator HAL service among others --
+and every allocation then fails:
+
+    GraphicBufferAllocator: Failed to allocate (1920x1080) format 1 usage b00: 5
+    F HWUI: drawRenderNode called on a context with no surface!
+
+crash-looping the launcher and SystemUI while SurfaceFlinger runs radeonsi
+perfectly well. No SELinux denials were logged against hal_graphics_allocator,
+so policy is not obviously the answer, and without the node path there is
+nothing left to reason from.
+
+Each attempt now says what it was and how it ended, and the decline message
+names the kernel driver and decodes the errno -- "errno 13" alone does not
+distinguish a render-node refusal from a DAC or SELinux one.
+
+Change-Id: I5c6a2bc6f8f049af9337d43f60ba4132d414d77a
+
+--- minigbm: let a mapping-only process keep a render node
+
+Patch 0005 is right for allocation and wrong for mapping, and the difference
+is what has been crash-looping every app.
+
+The CREATE_DUMB probe is the correct test for a process that must ALLOCATE --
+SurfaceFlinger and the allocator HAL both need a card node, and 0005 exists so
+they reach one. But every app also links the gralloc mapper in-process and
+builds its own driver for lock/unlock/import. It never allocates; it calls the
+allocator over binder. A render node serves mapping perfectly well.
+
+For those processes the walk is fatal and nothing is actually wrong:
+
+    gralloc: /dev/dri/renderD128 -> opened fd 7
+    dumb: kernel driver 'amdgpu' rejects CREATE_DUMB (errno 13: Permission denied)
+    gralloc: /dev/dri/renderD128 -> no usable backend (kernel driver 'amdgpu')
+    gralloc: /dev/dri/card0 -> open failed: Permission denied
+    F HWUI: drawRenderNode called on a context with no surface!
+
+card0 is refused because AOSP neverallows apps the card node
+(private/app.te:606) -- that denial is correct and must not be "fixed" by
+granting access. Measured on the AMD workstation: card0 ACCEPTED in 10
+processes, Permission denied in 20, and the 20 are exactly the set that
+crash-looped -- systemui, settings, inputmethod, pclauncher -- while
+SurfaceFlinger ran radeonsi and the allocator allocated happily.
+
+So after both loops fail, take a render node with the probe suppressed.
+Allocation on such a driver still fails loudly, so a process that genuinely
+needed to allocate is no worse off than before the fallback existed.
+
+Change-Id: I674ab2728de7531cb2bf8e0e0a24e7342f5e52bb
+
+--- minigbm: allocate on the GPU that drives the display
+
+init_try_nodes() took the first node that merely worked. On a two-GPU machine
+that is whichever enumerated first, which is not necessarily the one with the
+monitor attached -- and gralloc must allocate on the GPU that scans out.
+
+With HDMI on the 3070 Ti, gralloc took card0 (amdgpu) while drm_hwcomposer
+correctly took HDMI-A-2 on nouveau, so every frame was an amdgpu buffer handed
+to nouveau to scan out:
+
+    gralloc: /dev/dri/card0 -> ACCEPTED, backend 'amdgpu'
+    drmhwc : Found Backend 'generic' for 'HDMI-A-2' and driver 'nouveau'
+    drmhwc : sync_wait(fd=17) returned: -1 (errno: 62)      [ETIME]
+    drmhwc : Failed to commit pset ret=-16 errno=16         [EBUSY]
+    nouveau 0000:01:00.0: drm: wndw-0: timeout
+
+The fence never signals, the atomic commit fails, and the screen stays blank
+while SurfaceFlinger renders happily on radeonsi. Everything looks healthy in
+isolation, which is why this took a while to see: the fault is the pairing, not
+either half.
+
+So try card nodes with a connected connector first. This needs no per-board
+configuration and picks correctly on both machines -- amdgpu has the panel on
+the AMD workstation, nouveau has it on the NVIDIA one. Render nodes have no
+connectors, so the check is only applied to card nodes, and the existing
+render-then-card order still runs afterwards as the fallback.
+
+Change-Id: Id1eaa299a0a73141e54f369a6eb347308b0a0abd
+---
+ cros_gralloc/cros_gralloc_driver.cc | 154 +++++++++++++++++++++++++++++++++++-
+ drv.h                               |   6 ++
+ dumb_driver.c                       |  61 +++++++++++++-
+ 3 files changed, 216 insertions(+), 5 deletions(-)
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index a483fa6b..0ec01cea 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -15,6 +15,7 @@
+ #include <sys/mman.h>
+ #include <syscall.h>
+ #include <xf86drm.h>
++#include <xf86drmMode.h>
+ 
+ #include "../drv_helpers.h"
+ #include "../drv_priv.h"
+@@ -96,7 +97,52 @@ std::shared_ptr<cros_gralloc_driver> cros_gralloc_driver::get_instance()
+ 	return s_instance;
+ }
+ 
+-static struct driver *init_try_node(int idx, char const *str)
++/*
++ * Does this DRM node actually drive a screen?
++ *
++ * gralloc must allocate on the GPU that scans out, and init_try_nodes() had no
++ * notion of that -- it took the first node that worked. On a two-GPU machine
++ * that is whichever enumerated first, which is not necessarily the one with the
++ * monitor attached.
++ *
++ * Observed on the AMD+NVIDIA workstation with HDMI on the 3070 Ti: gralloc took
++ * card0 (amdgpu) while drm_hwcomposer correctly took HDMI-A-2 on nouveau, so
++ * every frame was an amdgpu buffer handed to nouveau to scan out --
++ *
++ *     drmhwc: Found Backend 'generic' for 'HDMI-A-2' and driver 'nouveau'
++ *     drmhwc: sync_wait(fd=17) returned: -1 (errno: 62)      [ETIME]
++ *     drmhwc: Failed to commit pset ret=-16 errno=16         [EBUSY]
++ *     nouveau 0000:01:00.0: drm: wndw-0: timeout
++ *
++ * -- the fence never signals, the atomic commit fails, and the screen stays
++ * blank while SurfaceFlinger happily renders on radeonsi.
++ *
++ * Checking for a connected connector picks the right GPU on either machine with
++ * no per-board configuration: on the AMD box amdgpu has the panel, on the
++ * NVIDIA box nouveau does. Render nodes have no connectors at all, so this is
++ * only meaningful for card nodes and the caller only uses it for those.
++ */
++static bool node_drives_a_display(int fd)
++{
++	drmModeRes *res = drmModeGetResources(fd);
++	if (!res)
++		return false;
++
++	bool connected = false;
++	for (int i = 0; i < res->count_connectors && !connected; i++) {
++		drmModeConnector *c = drmModeGetConnector(fd, res->connectors[i]);
++		if (!c)
++			continue;
++		if (c->connection == DRM_MODE_CONNECTED && c->count_modes > 0)
++			connected = true;
++		drmModeFreeConnector(c);
++	}
++
++	drmModeFreeResources(res);
++	return connected;
++}
++
++static struct driver *init_try_node(int idx, char const *str, bool require_display = false)
+ {
+ 	int fd;
+ 	char *node;
+@@ -106,15 +152,66 @@ static struct driver *init_try_node(int idx, char const *str)
+ 		return NULL;
+ 
+ 	fd = open(node, O_RDWR, 0);
+-	free(node);
+ 
+-	if (fd < 0)
++	/*
++	 * Say which node was tried and why it was refused.
++	 *
++	 * A silent `return NULL` here hides the single most useful fact when
++	 * gralloc comes up with no backend: whether the card node was REFUSED or
++	 * never reached. The dumb backend can only allocate on a card node --
++	 * CREATE_DUMB is -EACCES on a render node by construction -- so the whole
++	 * question is what happened when this loop got to card0, and open() failing
++	 * with EACCES looks exactly like open() never being called.
++	 */
++	if (fd < 0) {
++		ALOGI("gralloc: %s -> open failed: %s", node, strerror(errno));
++		free(node);
++		return NULL;
++	}
++	ALOGI("gralloc: %s -> opened fd %d", node, fd);
++
++	/*
++	 * Never hold DRM master.
++	 *
++	 * Opening a PRIMARY node makes the opener master whenever the device has
++	 * no master yet (drm_master_open()), and gralloc is started early enough
++	 * to win that race. drm_hwcomposer then cannot get it:
++	 *
++	 *     drmSetMaster(*GetFd());
++	 *     if (drmIsMaster(*GetFd()) == 0) {
++	 *             ALOGE("DRM/KMS master access required");   DrmDevice.cpp:116-119
++	 *
++	 * and it falls back to a headless null-display -- a console with no GUI.
++	 * Only the compositor should be master; the allocator needs the node for
++	 * DRM_IOCTL_MODE_CREATE_DUMB, which carries no flags (drm_ioctl.c:708) and
++	 * so does not require it.
++	 *
++	 * Harmless on render nodes and whenever we did not become master: it
++	 * simply returns an error, which is why the result is ignored.
++	 */
++	drmDropMaster(fd);
++
++	if (require_display && !node_drives_a_display(fd)) {
++		ALOGI("gralloc: %s -> skipped, drives no display", node);
++		close(fd);
++		free(node);
+ 		return NULL;
++	}
+ 
+ 	drv = drv_create(fd, NULL);
+-	if (!drv)
++	if (!drv) {
++		drmVersionPtr v = drmGetVersion(fd);
++		ALOGI("gralloc: %s -> no usable backend (kernel driver '%s')", node,
++		      v && v->name ? v->name : "?");
++		if (v)
++			drmFreeVersion(v);
+ 		close(fd);
++	} else {
++		ALOGI("gralloc: %s -> ACCEPTED, backend '%s'", node,
++		      drv_get_name(drv) ? drv_get_name(drv) : "?");
++	}
+ 
++	free(node);
+ 	return drv;
+ }
+ 
+@@ -136,6 +233,23 @@ static struct driver *init_try_nodes()
+ 	uint32_t min_card_node = DRM_CARD_NODE_START;
+ 	uint32_t max_card_node = (min_card_node + num_nodes);
+ 
++	/*
++	 * First: a card node that actually drives a screen.
++	 *
++	 * gralloc has to allocate on the GPU that scans out. Taking the first
++	 * node that merely works picks whichever enumerated first, and on a
++	 * two-GPU machine that is not necessarily the one with the monitor --
++	 * which leaves the compositor importing foreign buffers, the fence never
++	 * signalling, and a blank screen. See node_drives_a_display().
++	 */
++	for (uint32_t i = min_card_node; i < max_card_node; i++) {
++		drv = init_try_node(i, card_nodes_fmt, /*require_display=*/true);
++		if (drv) {
++			ALOGI("gralloc: chose the node that drives the display");
++			return drv;
++		}
++	}
++
+ 	// Try render nodes...
+ 	for (uint32_t i = min_render_node; i < max_render_node; i++) {
+ 		drv = init_try_node(i, render_nodes_fmt);
+@@ -150,6 +264,38 @@ static struct driver *init_try_nodes()
+ 			return drv;
+ 	}
+ 
++	/*
++	 * Last resort: take a render node even though the dumb backend cannot
++	 * allocate on it.
++	 *
++	 * Reaching here means no node could both be opened and allocate. In an
++	 * app that is the normal, correct state of affairs: renderD128 opens but
++	 * CREATE_DUMB is -EACCES on a render node, and card0 is refused because
++	 * AOSP neverallows apps the card node (private/app.te:606). Apps do not
++	 * allocate -- they call the allocator HAL over binder -- but they do link
++	 * the mapper in-process and need a driver for lock/unlock/import, which a
++	 * render node serves perfectly well.
++	 *
++	 * Returning NULL instead leaves the mapper with no driver, so every buffer
++	 * is unusable and HWUI aborts the process outright with "drawRenderNode
++	 * called on a context with no surface!". On the AMD workstation that
++	 * crash-looped systemui, settings, the IME and the launcher, while
++	 * SurfaceFlinger and the allocator -- which do get card0 -- ran fine.
++	 *
++	 * Allocation still fails loudly on such a driver, so a process that really
++	 * did need to allocate is no worse off than before this fallback existed.
++	 */
++	drv_dumb_set_mapping_only(true);
++	for (uint32_t i = min_render_node; i < max_render_node; i++) {
++		drv = init_try_node(i, render_nodes_fmt);
++		if (drv) {
++			ALOGI("gralloc: mapping-only fallback, no node can allocate here");
++			drv_dumb_set_mapping_only(false);
++			return drv;
++		}
++	}
++	drv_dumb_set_mapping_only(false);
++
+ 	return nullptr;
+ }
+ 
+diff --git a/drv.h b/drv.h
+index 7ad30ec2..13fbb877 100644
+--- a/drv.h
++++ b/drv.h
+@@ -180,6 +180,12 @@ void drv_preload(bool load);
+ 
+ struct driver *drv_create(int fd, const struct backend *backend);
+ 
++/*
++ * Accept a node the dumb backend cannot allocate on, for processes that only
++ * need to map. See dumb_driver.c.
++ */
++void drv_dumb_set_mapping_only(bool enable);
++
+ void drv_destroy(struct driver *drv);
+ 
+ int drv_get_fd(struct driver *drv);
+diff --git a/dumb_driver.c b/dumb_driver.c
+index 98095380..56b91183 100644
+--- a/dumb_driver.c
++++ b/dumb_driver.c
+@@ -32,6 +32,28 @@ static const uint32_t scanout_render_formats[] = { DRM_FORMAT_ARGB8888, DRM_FORM
+ 						   DRM_FORMAT_ABGR8888, DRM_FORMAT_XBGR8888,
+ 						   DRM_FORMAT_BGR888,	DRM_FORMAT_RGB565 };
+ 
++/* Render-only, not scanout: FP16 is what SurfaceFlinger and HWUI ask for as soon
++ * as the display is treated as wide-gamut, and a display pipe cannot scan it out.
++ *
++ * Leaving it out is not a missing feature, it is a crash. cros_gralloc refuses
++ * the descriptor --
++ *
++ *     Failed to convert descriptor. Unsupported format 0x3c
++ *     pixel format:RGBA_FP16, drm format:DRM_FOURCC_AB4H, usage:GPU_TEXTURE
++ *
++ * -- so dequeueBuffer returns -22, the Surface never gets a buffer, and HWUI
++ * aborts the process:
++ *
++ *     F HWUI: drawRenderNode called on a context with no surface!
++ *
++ * which on the AMD workstation crash-looped the launcher and SystemUI while
++ * SurfaceFlinger itself was happily running radeonsi. i915.c has carried exactly
++ * this one-element render_formats list all along; the dumb backend needs it for
++ * the same reason. Dumb buffers are linear and drv_dumb_bo_create derives the
++ * stride from the format, so 64bpp needs no special handling.
++ */
++static const uint32_t render_formats[] = { DRM_FORMAT_ABGR16161616F };
++
+ static const uint32_t texture_only_formats[] = { DRM_FORMAT_R8, DRM_FORMAT_NV12, DRM_FORMAT_NV21,
+ 						 DRM_FORMAT_YVU420, DRM_FORMAT_YVU420_ANDROID };
+ 
+@@ -58,8 +80,41 @@ static const uint32_t texture_only_formats[] = { DRM_FORMAT_R8, DRM_FORMAT_NV12,
+  * The check is a real allocation rather than a node-type test, because what
+  * matters is whether this fd can serve the only thing this backend does.
+  */
++/*
++ * Set for a second, mapping-only pass over the DRM nodes.
++ *
++ * The CREATE_DUMB probe below is the right test for a process that has to
++ * ALLOCATE -- SurfaceFlinger and the allocator HAL -- and the wrong one for a
++ * process that only has to MAP. Every app links the gralloc mapper in-process
++ * and builds its own driver for lock/unlock/import; it never allocates, it
++ * calls the allocator over binder. A render node serves mapping perfectly well.
++ *
++ * Without this the guard is fatal in exactly the processes that did nothing
++ * wrong: renderD128 is declined because CREATE_DUMB is -EACCES there, card0 is
++ * then refused because AOSP neverallows apps the card node
++ * (private/app.te:606), the mapper ends up with no driver at all, and HWUI
++ * aborts the process:
++ *
++ *     gralloc: /dev/dri/renderD128 -> no usable backend (kernel driver 'amdgpu')
++ *     gralloc: /dev/dri/card0 -> open failed: Permission denied
++ *     F HWUI: drawRenderNode called on a context with no surface!
++ *
++ * Observed on the AMD workstation: card0 ACCEPTED in 10 processes, Permission
++ * denied in 20 -- systemui, settings, pclauncher, inputmethod -- which is
++ * precisely the set that crash-looped.
++ */
++static bool dumb_mapping_only = false;
++
++void drv_dumb_set_mapping_only(bool enable)
++{
++	dumb_mapping_only = enable;
++}
++
+ static int dumb_driver_probe_create(struct driver *drv)
+ {
++	if (dumb_mapping_only)
++		return 0;
++
+ 	struct drm_mode_create_dumb create_dumb = { 0 };
+ 	struct drm_mode_destroy_dumb destroy_dumb = { 0 };
+ 	int ret;
+@@ -70,7 +125,8 @@ static int dumb_driver_probe_create(struct driver *drv)
+ 
+ 	ret = drmIoctl(drv_get_fd(drv), DRM_IOCTL_MODE_CREATE_DUMB, &create_dumb);
+ 	if (ret) {
+-		drv_logi("dumb: node rejects CREATE_DUMB (errno %d), declining it\n", errno);
++		drv_logi("dumb: kernel driver '%s' rejects CREATE_DUMB (errno %d: %s), declining it\n",
++			 drv_get_name(drv) ? drv_get_name(drv) : "?", errno, strerror(errno));
+ 		return -errno;
+ 	}
+ 
+@@ -88,6 +144,9 @@ static int dumb_driver_init(struct driver *drv)
+ 	drv_add_combinations(drv, scanout_render_formats, ARRAY_SIZE(scanout_render_formats),
+ 			     &LINEAR_METADATA, BO_USE_RENDER_MASK | BO_USE_SCANOUT);
+ 
++	drv_add_combinations(drv, render_formats, ARRAY_SIZE(render_formats), &LINEAR_METADATA,
++			     BO_USE_RENDER_MASK);
++
+ 	drv_add_combinations(drv, texture_only_formats, ARRAY_SIZE(texture_only_formats),
+ 			     &LINEAR_METADATA, BO_USE_TEXTURE_MASK);
+ 

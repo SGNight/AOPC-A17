@@ -1,0 +1,48 @@
+From 0275e0aca3d9e63524e3ee0d6ca63a8b873f1e6e Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Sat, 24 Oct 2026 17:16:15 +0530
+Subject: [PATCH] selinux: report permissive mode to userspace av queries too
+
+security_compute_av_user() feeds /sys/fs/selinux/access, which is how
+libselinux computes AVC decisions in userspace -- including the
+property_service class that the kernel never sees, because mainline's
+classmap.h has no such class.
+
+Kernel-side checks already honour permissive mode in avc_denied(), so a
+permissive kernel denies nothing.  This path had no equivalent, so the
+decision was returned raw and userspace applied its own idea of enforcing.
+On this port that idea was wrong: ueventd's attempt to set
+ro.cold_boot_done was refused by init's property check while the kernel
+was permissive, and init blocked forever in wait_for_coldboot_done
+(measured: last init line at 2.66s, nothing until the 25s TSC watchdog
+warning).
+
+Set AVD_FLAGS_PERMISSIVE when the kernel is permissive so both layers
+agree.  The real decision is still computed and audited, so
+permissive=1 records keep appearing; only the denial is suppressed.
+---
+ security/selinux/ss/services.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index da77ad769c83..c3398d0ba105 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -1205,6 +1205,17 @@ void security_compute_av_user(u32 ssid,
+ 	if (!selinux_initialized())
+ 		goto allow;
+ 
++	/*
++	 * Per the existing behaviour of avc_denied(), a permissive kernel does not
++	 * deny anything.  This function feeds /sys/fs/selinux/access, which is how
++	 * libselinux decides for itself - and it has no such bypass, so a caller
++	 * that believes it is enforcing (property_service checks during boot) would
++	 * deny every write while the kernel allowed it.  Report permissive here too
++	 * so both layers agree; the decision is still computed and audited.
++	 */
++	if (!enforcing_enabled())
++		avd->flags |= AVD_FLAGS_PERMISSIVE;
++
+ 	policydb = &policy->policydb;
+ 	sidtab = policy->sidtab;
+ 

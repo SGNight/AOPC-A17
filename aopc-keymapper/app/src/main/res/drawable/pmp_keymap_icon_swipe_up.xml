@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Panda Mouse Pro's own key icon: the swipe_up key.
+
+  Copied out of Panda Mouse Pro (`com.panda.mouse`, versionCode 1201, versionName 12), whose
+  APK is the source of every icon in the app's `pmp_*` family. The vector was decoded from the
+  APK's binary XML and written back out as text, 1:1: the same viewport, the same paths, the
+  same strokes. Panda's accent colour becomes white, because the app draws the icon in its
+  own colour and a colour baked into the drawable would fight that.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M16,26V8M10,14L16,8L22,14M11,28H21"
+            android:strokeColor="#ffffffff"
+            android:strokeWidth="1.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            />
+</vector>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material Symbols Outlined: volume_up, 24dp, wght 400.
+     Fetched from fonts.gstatic.com render service; converted from the
+     Compose vector (moveTo -> M, verticalLineTo -> V, quadTo -> Q,
+     reflectiveQuadTo -> T, horizontalLineTo -> H, lineTo -> L,
+     relative ops kept.)
+     Sound tray button glyph. Apache 2.0. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:width="24dp"
+    android:height="24dp">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M14,20.73 V18.68 q2.25,-0.65 3.63,-2.5 T19,11.98 T17.63,7.77 Q16.25,5.93 14,5.27 V3.22 q3.1,0.7 5.05,3.14 T21,11.98 t-1.95,5.61 T14,20.73 Z M3,15 V9 H7 L12,4 V20 L7,15 H3 Z m11,1 V7.95 Q15.18,8.5 15.84,9.6 T16.5,12 q0,1.27 -0.66,2.36 T14,16 Z M10,8.85 L7.85,11 H5 v2 H7.85 L10,15.15 V8.85 Z M7.5,12 Z" />
+</vector>

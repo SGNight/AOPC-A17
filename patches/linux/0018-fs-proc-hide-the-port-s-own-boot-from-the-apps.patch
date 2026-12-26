@@ -1,0 +1,83 @@
+From 217352f4ed2be1a661afe7c2341ddbf6d2d0ce95 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:28:56 +0530
+Subject: [PATCH] fs/proc: hide the port's own boot from the apps
+
+The port's own instrument counted the files whose contents carry the
+port's marks, and two of them were world readable: /proc/cmdline and
+/proc/version.
+
+/proc/cmdline carries this machine: the display adapter's mode, the
+discrete GPU's options, the ramdisk root, the bootloader, the port's
+own settings, the SELinux state, and the name of the port.  A guest
+that reads it reads the port's own boot.
+
+/proc/version carries the BUILD HOST's name -- the machine the kernel
+was compiled on -- and the port's own kernel string.
+
+A phone denies both to apps: AOSP's policy grants proc_cmdline to
+init, dumpstate, incidentd, adbd, radio, modprobe, lpdumpd and
+fastbootd, and to no app at all, and app_neverallows.te carries a
+neverallow for proc_version.  A PC has no such policy, so both files
+were 0644 here.
+
+So they are 0400, root only: the same mechanism as /proc/kallsyms
+(patch 0006) and the phone's own answer.  The port's own tools read
+them as root.
+
+/proc/sys/kernel/osrelease is left alone on purpose.  A phone lets an
+app read it (0644), so hiding it would differ from a phone.
+---
+ fs/proc/cmdline.c | 16 +++++++++++++++-
+ fs/proc/version.c | 11 ++++++++++-
+ 2 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/fs/proc/cmdline.c b/fs/proc/cmdline.c
+index a6f76121955f..a81edb452e73 100644
+--- a/fs/proc/cmdline.c
++++ b/fs/proc/cmdline.c
+@@ -16,7 +16,21 @@ static int __init proc_cmdline_init(void)
+ {
+ 	struct proc_dir_entry *pde;
+ 
+-	pde = proc_create_single("cmdline", 0, NULL, cmdline_proc_show);
++	/*
++	 * Root-only, for the same reason as /proc/kallsyms (patch 0006).
++	 *
++	 * A phone denies this file to apps through SELinux: the AOSP policy
++	 * gives proc_cmdline to init, dumpstate, incidentd, adbd, radio,
++	 * modprobe, lpdumpd and fastbootd -- and to no app.  A PC has no
++	 * such policy, and the file was world readable here.
++	 *
++	 * What it carries is this machine: the display adapter's mode, the
++	 * discrete GPU's options, the ramdisk root, the bootloader, the
++	 * port's own settings, the SELinux state, and the name of the port.
++	 * A guest that reads it reads the port's own boot, and the port's
++	 * name in it -- the tracer's own token included.
++	 */
++	pde = proc_create_single("cmdline", 0400, NULL, cmdline_proc_show);
+ 	pde_make_permanent(pde);
+ 	pde->size = saved_command_line_len + 1;
+ 	return 0;
+diff --git a/fs/proc/version.c b/fs/proc/version.c
+index 02e3c3cd4a9a..3a4711319643 100644
+--- a/fs/proc/version.c
++++ b/fs/proc/version.c
+@@ -20,7 +20,16 @@ static int __init proc_version_init(void)
+ {
+ 	struct proc_dir_entry *pde;
+ 
+-	pde = proc_create_single("version", 0, NULL, version_proc_show);
++	/*
++	 * Root-only, for the same reason as /proc/cmdline and
++	 * /proc/kallsyms (patch 0006).
++	 *
++	 * A phone denies this file to apps through SELinux (the AOSP policy
++	 * has a neverallow for proc_version on appdomain), and what it
++	 * carries here is the BUILD HOST's name -- the machine the kernel
++	 * was compiled on -- and the port's own kernel string.
++	 */
++	pde = proc_create_single("version", 0400, NULL, version_proc_show);
+ 	pde_make_permanent(pde);
+ 	return 0;
+ }

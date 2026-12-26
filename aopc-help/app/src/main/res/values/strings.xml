@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app's own name: the icon in the launcher, the task list, the settings. -->
+    <string name="app_name">AOPC Help</string>
+
+    <string name="home_title">AOPC Help</string>
+    <string name="home_subtitle">Android 17 on your own PC. What this system is, how its parts
+        behave, and what to do when something goes wrong.</string>
+    <string name="home_search">Search the guide</string>
+    <string name="home_sections">Sections</string>
+    <string name="home_quick">Quick answers</string>
+    <string name="back_to_top">Back to the top</string>
+    <string name="home_footer">This guide ships with the system. It describes the machine you
+        are reading it on.</string>
+
+    <string name="back">Back</string>
+    <string name="search_hint">Search</string>
+    <string name="search_empty">Nothing in the guide matches that.</string>
+    <string name="search_prompt">Type a word: brightness, game, mouse, install, root.</string>
+    <string name="search_clear">Clear the search</string>
+
+    <string name="article_next">Next article</string>
+    <string name="article_next_label">Next</string>
+    <string name="article_previous_label">Previous</string>
+
+    <string name="note_label">Note</string>
+    <string name="article_loading">Opening the page…</string>
+    <string name="article_failed">This page could not be opened.</string>
+</resources>

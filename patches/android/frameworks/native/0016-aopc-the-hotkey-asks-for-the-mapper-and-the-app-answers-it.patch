@@ -1,0 +1,300 @@
+From d5a130cd150c475c6adad536b99b4ec44493dced Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 19:26:49 +0530
+Subject: [PATCH] aopc: the hotkey asks for the mapper, and the app answers it
+
+F12 over the game the mapper is serving now asks for the mapper.  The
+engine catches the key, puts a flag in the state it already pushes, and
+the app answers it: the layout goes to the engine, the engine is armed
+for the game, and the overlay comes up over it.
+
+The flag is a bit in the state's flags byte, so the blob's layout does
+not move.  An app that does not know the bit reads the same bytes and
+sees no hotkey, and an app that knows it reads an engine without the
+bit as an engine that never caught a key.
+
+The key is caught over the game that is armed and in front, and nowhere
+else: the hotkey is the mapper's, and the mapper only speaks for a game
+it is serving.  The key is not consumed -- the hotkey is a request and
+not a claim, and the game may want the key as much as the player wanted
+the mapper.
+
+The request is void when the player leaves the game.  A request left up
+would be answered by the next press, and the player would press F12
+again and see nothing happen: the flag is up until the app answers it,
+and an answer that never comes would leave it up for good.
+
+Change-Id: If2d604450d92f3a089970a8341ea692d88118409
+---
+ .../inputflinger/dispatcher/GameKeyMapper.cpp | 51 +++++++++++++++++-
+ .../inputflinger/dispatcher/GameKeyMapper.h   | 35 ++++++++++++
+ .../inputflinger/tests/GameKeyMapper_test.cpp | 54 +++++++++++++++++++
+ 3 files changed, 138 insertions(+), 2 deletions(-)
+
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index b3d4129a39d..aff2473b208 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -703,6 +703,12 @@ bool GameKeyMapper::setKeyMap(const std::string& pkg, const std::string& spec) {
+                      << ", keeping the previous one";
+         return false;
+     }
++    // The app's answer to the hotkey: it pushed the layout, and that is what it does
++    // when the player asks for the mapper. The flag goes down, so the app is not asked
++    // again.
++    if (pkg == mActivePackage) {
++        mHotkeyPending = false;
++    }
+     // The axes' own vector goes with the layout: a stick that the old layout was
+     // pushing must not keep its direction under the new one, and an idle pad reports
+     // nothing that would correct it.
+@@ -765,6 +771,27 @@ void GameKeyMapper::setStateObserver(StateObserver observer) {
+     markStateStaleLocked();
+ }
+ 
++/**
++ * Notes the hotkey: the player asked for the mapper.
++ *
++ * <p>It is caught over the game the mapper is serving: the one that is armed and in
++ * front. A key pressed anywhere else is the player's, and it belongs to the app in
++ * front of it.
++ *
++ * <p>The flag goes into the state, and the state is what the app reads: the app is the
++ * only thing that can put the mapper over a game, so the request has to reach it. The
++ * push is the app's answer -- it pushes the layout -- and the push is what clears the
++ * flag.
++ */
++void GameKeyMapper::noteHotkeyLocked() {
++    if (activeConfigLocked() == nullptr) {
++        return;
++    }
++    mHotkeyPending = true;
++    // The state is marked stale so the blob goes out with the flag in it.
++    markStateStaleLocked();
++}
++
+ void GameKeyMapper::setFps(float fps) {
+     {
+         std::lock_guard<std::mutex> lock(mMutex);
+@@ -909,6 +936,9 @@ void GameKeyMapper::writeStateBlob(const BlobState& state, std::vector<uint8_t>*
+     if (state.look) {
+         flags |= FLAG_LOOK;
+     }
++    if (state.hotkey) {
++        flags |= FLAG_HOTKEY;
++    }
+     putU8(out, flags);
+     // The counters are 32 bits in the blob on purpose: they are read as a number in the
+     // HUD, not as a total, and 4 billion is 50 days of continuous play at a thousand
+@@ -946,6 +976,7 @@ std::vector<uint8_t> GameKeyMapper::stateBlobLocked() const {
+     state.armed = config != nullptr;
+     state.enabled = mEnabled;
+     state.look = mPovDown;
++    state.hotkey = mHotkeyPending;
+     state.injected = static_cast<uint32_t>(mInjected);
+     state.dropped = static_cast<uint32_t>(mDropped);
+     const int64_t last = mLastInjectMs;
+@@ -1364,6 +1395,10 @@ void GameKeyMapper::releaseIfNotFocusedLocked() {
+     // The game is no longer in front: let go of the fingers that are still down, so the game
+     // is not left with a touch it never saw the end of.
+     resetStateLocked();
++    // The request is void as well. The player asked for the mapper in the game they were
++    // in, and they are not in it any more: a request left up would be answered by the
++    // next press, and the player would press F12 again and see nothing happen.
++    mHotkeyPending = false;
+ }
+ 
+ // -------------------------------------------------------------------------------------------
+@@ -1373,6 +1408,20 @@ void GameKeyMapper::releaseIfNotFocusedLocked() {
+ bool GameKeyMapper::onKey(const KeyEvent& event) {
+     std::lock_guard<std::mutex> injectLock(mInjectMutex);
+     std::lock_guard<std::mutex> lock(mMutex);
++    const int32_t code = event.getKeyCode();
++    const int32_t action = event.getAction();
++    // The hotkey: F12 asks for the mapper.
++    //
++    // It is caught over the game the mapper is serving: the one that is armed and in
++    // front. A key pressed anywhere else is the player's, and it belongs to the app in
++    // front of it.
++    //
++    // The key is not consumed. The hotkey is a request and not a claim, and the game may
++    // want the key as much as the player wanted the mapper.
++    if (code == HOTKEY_KEYCODE && action == AKEY_EVENT_ACTION_DOWN
++            && event.getRepeatCount() == 0) {
++        noteHotkeyLocked();
++    }
+     if (!mEnabled) {
+         return false;
+     }
+@@ -1380,8 +1429,6 @@ bool GameKeyMapper::onKey(const KeyEvent& event) {
+     if (config == nullptr) {
+         return false;
+     }
+-    const int32_t code = event.getKeyCode();
+-    const int32_t action = event.getAction();
+     if (code == AKEYCODE_HOME && action == AKEY_EVENT_ACTION_DOWN) {
+         // Home leaves the game, so the mapping must not outlive it: the launcher would inherit a
+         // captured mouse.
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index 3463bd64edf..4e0369fbec1 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -16,6 +16,7 @@
+ 
+ #pragma once
+ 
++#include <android/keycodes.h>
+ #include <input/Input.h>
+ 
+ #include <atomic>
+@@ -157,6 +158,14 @@ public:
+      */
+     void setStateObserver(StateObserver observer);
+ 
++    /**
++     * The key that asks for the mapper.
++     *
++     * <p>F12 is on no game and on no shortcut anybody else uses, and it is pressed with
++     * the left hand while the right one is on the mouse.
++     */
++    static constexpr int32_t HOTKEY_KEYCODE = AKEYCODE_F12;
++
+     /**
+      * The frame rate of the game being mapped.
+      *
+@@ -191,6 +200,13 @@ public:
+     static constexpr uint8_t FLAG_ARMED = 0x01;
+     static constexpr uint8_t FLAG_ENABLED = 0x02;
+     static constexpr uint8_t FLAG_LOOK = 0x04;
++    /**
++     * The player has asked for the mapper: the hotkey was pressed over the game.
++     *
++     * <p>It is up until the app has answered, and the answer is the layout the app
++     * pushes: the push is what clears it.
++     */
++    static constexpr uint8_t FLAG_HOTKEY = 0x08;
+ 
+     /**
+      * The state the blob carries, as plain values.
+@@ -203,6 +219,7 @@ public:
+         bool armed = false;
+         bool enabled = false;
+         bool look = false;
++        bool hotkey = false;
+         uint32_t injected = 0;
+         uint32_t dropped = 0;
+         int64_t lastMs = -1;
+@@ -498,6 +515,14 @@ private:
+      * display while holding the lock the input thread wants.
+      */
+     void flushCursorSwitch();
++    /**
++     * Notes the hotkey, with the lock already held.
++     *
++     * <p>It is caught over the game the mapper is serving: the one that is armed and in
++     * front. A key pressed anywhere else is the player's and belongs to the app in
++     * front of it.
++     */
++    void noteHotkeyLocked();
+     void movePovLocked(const Binding& pov, float dxPx, float dyPx);
+     /**
+      * The pan itself.
+@@ -758,6 +783,16 @@ private:
+      */
+     StateObserver mObserver;
+ 
++    /**
++     * Whether the player has asked for the mapper and nobody has answered yet.
++     *
++     * <p>The answer is the app's: it pushes the layout, and the push is what clears
++     * this. So the flag is up until the app has taken the mapper up, and a push that
++     * never comes leaves it up -- which is what lets the app find the request when it
++     * comes up later.
++     */
++    bool mHotkeyPending = false;
++
+     std::unordered_map<std::string, std::shared_ptr<Config>> mConfigs;
+     std::string mActivePackage;
+     std::shared_ptr<Config> mActive;
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index 13413d64549..722d67fe437 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -133,6 +133,7 @@ struct Blob {
+     bool armed = false;
+     bool enabled = false;
+     bool look = false;
++    bool hotkey = false;
+     int64_t injected = 0;
+     int64_t dropped = 0;
+     int64_t lastMs = -1;
+@@ -199,6 +200,7 @@ Blob readBlob(const std::vector<uint8_t>& blob) {
+     out.armed = (flags & 0x01) != 0;
+     out.enabled = (flags & 0x02) != 0;
+     out.look = (flags & 0x04) != 0;
++    out.hotkey = (flags & 0x08) != 0;
+     if (!need(4 + 4 + 8 + 4 + 4 + 4)) {
+         return out;
+     }
+@@ -2616,6 +2618,58 @@ TEST_F(GameKeyMapperTest, TheSticksTouchStaysInsideTheScreen) {
+     EXPECT_GT(mInjected.back().getX(0), 1900.f);
+ }
+ 
++TEST_F(GameKeyMapperTest, TheHotkeyAsksForTheMapper) {
++    // F12 over the game the mapper is serving: the player asked for the mapper, and the
++    // answer is in the state, because the app is the only thing that can put the mapper
++    // over a game.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++    EXPECT_FALSE(readBlob(mMapper.stateBlob()).hotkey);
++
++    mMapper.onKey(makeKey(GameKeyMapper::HOTKEY_KEYCODE, AKEY_EVENT_ACTION_DOWN));
++    EXPECT_TRUE(readBlob(mMapper.stateBlob()).hotkey);
++
++    // The app's answer is the layout it pushes, and the push clears the flag: the app is
++    // not asked twice.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    EXPECT_FALSE(readBlob(mMapper.stateBlob()).hotkey);
++}
++
++TEST_F(GameKeyMapperTest, TheHotkeyIsOnlyCaughtOverTheGame) {
++    // The key is the player's everywhere else. It is caught over the game the mapper is
++    // serving and nowhere else: another window on the desktop, or the desktop itself.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++
++    mMapper.setFocusedPackage(kOtherApp);
++    mMapper.onKey(makeKey(GameKeyMapper::HOTKEY_KEYCODE, AKEY_EVENT_ACTION_DOWN));
++    EXPECT_FALSE(readBlob(mMapper.stateBlob()).hotkey);
++
++    // And with no game armed at all, there is no mapper to ask for.
++    mMapper.setFocusedPackage(kGame);
++    mMapper.setActivePackage("");
++    mMapper.onKey(makeKey(GameKeyMapper::HOTKEY_KEYCODE, AKEY_EVENT_ACTION_DOWN));
++    EXPECT_FALSE(readBlob(mMapper.stateBlob()).hotkey);
++}
++
++TEST_F(GameKeyMapperTest, TheRequestIsVoidWhenThePlayerLeavesTheGame) {
++    // The player asked for the mapper in the game they were in. When they leave it, the
++    // request is void: a request left up would be answered by the next press, and the
++    // player would press F12 again and see nothing happen.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++
++    mMapper.onKey(makeKey(GameKeyMapper::HOTKEY_KEYCODE, AKEY_EVENT_ACTION_DOWN));
++    ASSERT_TRUE(readBlob(mMapper.stateBlob()).hotkey);
++
++    mMapper.setFocusedPackage(kOtherApp);
++    // The timer thread is the one that notices the change of the focus.
++    for (int i = 0; i < 200 && readBlob(mMapper.stateBlob()).hotkey; ++i) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++    EXPECT_FALSE(readBlob(mMapper.stateBlob()).hotkey);
++}
++
+ TEST_F(GameKeyMapperTest, TheSticksLiftIsTheSameGestureAsItsPress) {
+     // A stick that lets go of the screen with a finger the game does not know about is a
+     // stick the game believes is still held -- and a character that keeps running with
+-- 
+2.56.1
+

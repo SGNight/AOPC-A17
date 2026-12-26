@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material Symbols Outlined: crop_square, 24dp, wght 400.
+     Fetched from fonts.gstatic.com render service; converted from the
+     Compose vector (moveTo -> M, quadTo -> Q, reflectiveQuadTo -> T,
+     verticalLineTo -> V, horizontalLineTo -> H, relative ops kept.)
+     Taskbar nav recents button glyph. Apache 2.0. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:width="24dp"
+    android:height="24dp">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M5,21 Q4.18,21 3.59,20.41 T3,19 V5 Q3,4.17 3.59,3.59 T5,3 H19 q0.83,0 1.41,0.59 T21,5 V19 q0,0.82 -0.59,1.41 T19,21 H5 Z M5,19 H19 V5 H5 V19 Z m0,0 V5 V19 Z" />
+</vector>

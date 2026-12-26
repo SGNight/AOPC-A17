@@ -1,0 +1,335 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app's own name: the icon in the launcher, the notification, the settings. -->
+    <string name="app_name">Game Manager</string>
+    <!-- The title of the front door. The app keeps its own short name for the launcher
+         and the settings; the screen the player opens says who it belongs to. -->
+    <string name="app_title">AOPC Game Manager</string>
+
+    <string name="profile_header">Profile</string>
+    <string name="profile_desktop">Keyboard</string>
+    <string name="profile_gamepad">Gamepad</string>
+    <string name="launch_game">Launch</string>
+    <string name="launching_game">Launching…</string>
+    <!-- The launch section's button for a game that has no key mapping of its own yet:
+         the game is mapped first, and the button says so. -->
+    <string name="add_keymapping">Add Keymapping</string>
+    <string name="mapping_added">Key mapping added — the game is in the mapped section now.</string>
+    <string name="mapping_add_failed">The key mapping could not be added.</string>
+    <string name="back_desc">Back to the game list</string>
+    <string name="fullscreen_full">Fullscreen</string>
+    <string name="fullscreen_window">Window</string>
+    <string name="fullscreen_hint">Start the game full screen</string>
+    <string name="fullscreen_everywhere">This game is fullscreen everywhere, including from the desktop.</string>
+    <string name="fullscreen_allowlist_hint">Fullscreen everywhere: %1$s. The list is part of the image.</string>
+    <string name="game_closed">%1$s closed.</string>
+    <string name="mapping_enabled">Mapping on: %1$s</string>
+    <string name="game_mapping_on_empty">Mapping on: %1$s — nothing is mapped yet, so open the editor to map a key</string>
+    <string name="game_mapping_injected">The game was already running: the mapping went into it (%1$s). It was not closed and not started again.</string>
+    <string name="game_running_unmapped">The game is already running and it was not started again. The mapping is not on: %1$s</string>
+    <string name="game_clearing_data">The game\'s own data is being erased...</string>
+    <string name="game_data_cleared">The game\'s data is gone. The game starts.</string>
+    <string name="game_data_clear_failed">The game\'s data could not be erased, so the game was not started.</string>
+    <string name="map_rejected">The framework refused this layout</string>
+    <string name="framework_error">Framework refused: %1$s</string>
+    <string name="framework_not_signed">This copy is not signed with the platform key, so the framework will not map for it. The mapper needs the system build.</string>
+    <string name="no_launcher">This app has no launcher entry</string>
+    <string name="no_preset">No preset for this game in the catalog</string>
+    <string name="game_started_unmapped">The game started, but the mapping is not on: %1$s</string>
+
+    <string name="catalog_fetch">Fetch</string>
+    <string name="catalog_import">Import</string>
+    <string name="catalog_reset">Reset</string>
+    <string name="catalog_shipped">Presets: shipped with the app</string>
+    <string name="catalog_fetched">Presets: fetched %1$s</string>
+    <string name="catalog_fetching">Fetching presets…</string>
+    <string name="catalog_importing">Importing presets…</string>
+    <string name="catalog_failed">Preset update failed: %1$s</string>
+    <string name="catalog_no_picker">no app can pick a file</string>
+
+
+    <!-- The library: the state on every game, and the status strip. -->
+    <string name="games_mapped">Mapped</string>
+    <string name="games_not_mapped">Not mapped</string>
+    <!-- The badge on a mapped tile: which kind of input the layout is written for. -->
+    <string name="badge_keys">Mapped with keyboard and mouse</string>
+    <string name="badge_gamepad">Mapped with gamepad</string>
+    <string name="menu_more">More</string>
+    <string name="menu_about">About</string>
+    <string name="about_title">Games Manager</string>
+    <string name="about_text">The Games Manager maps the mouse and the keyboard onto a game\'s own
+        controls, and it runs the on-screen mapper over the game while it plays.\n\nVersion
+        %1$s.</string>
+
+    <!-- The status strip: one chip per thing the player needs to know is not working. -->
+    <string name="status_mapper_idle">Mapper idle</string>
+    <string name="status_mapper_armed">Mapper: %1$s · %2$d sent</string>
+    <string name="status_mapper_dropped">Mapper: %1$d refused</string>
+    <string name="status_mapper_unknown">Mapper not responding</string>
+    <string name="status_daemon_running">Daemon running</string>
+    <string name="status_daemon_down">Daemon down</string>
+    <string name="status_daemon_restarting">Daemon restarting…</string>
+    <string name="status_daemon_restart_failed">Daemon did not come back</string>
+    <string name="daemon_restart">Restart daemon</string>
+
+    <!-- The game page: the hub for one game. -->
+    <string name="game_launch_card">Launch</string>
+    <string name="game_controls_card">Controls</string>
+    <string name="game_edit_controls">Edit controls</string>
+    <string name="game_no_controls">No controls are mapped for this game yet.</string>
+    <string name="game_control_type">Control type: %1$s</string>
+    <string name="game_default_controls">These are the catalog\'s default controls. Edit them to
+        make this game\'s own.</string>
+    <string name="game_remove_mapping_title">Remove the mapping</string>
+    <string name="game_remove_mapping_action">Remove Key Mapping</string>
+    <string name="game_mapping_removed">The mapping for this game was removed.</string>
+
+    <!-- On-screen mapper -->
+    <string name="overlay_done">Done</string>
+    <string name="overlay_keys">Edit the layout</string>
+    <string name="overlay_bar_close">Stop the mapper</string>
+    <string name="overlay_ok">OK</string>
+    <string name="overlay_cancel">Cancel</string>
+    <string name="overlay_sensitivity">Mouse sensitivity</string>
+    <string name="overlay_key_search">Search the keys</string>
+    <string name="overlay_sensitivity_pov">POV sensitivity</string>
+    <string name="overlay_sens_no_mouse">This layout does not follow the mouse.</string>
+    <string name="overlay_sens_add_look">Add a POV</string>
+    <string name="overlay_sens_system">System sensitivity</string>
+    <string name="overlay_sens_dpi">%1$d dpi</string>
+    <string name="overlay_sens_dpi_title">Mouse density</string>
+    <string name="overlay_sens_dpi_message">How many dots the mouse counts in an inch. The framework does not know it, so this is the one number you have to give.</string>
+    <string name="overlay_sens_match">Match the mouse</string>
+    <string name="overlay_sens_invert">Invert movement</string>
+    <string name="overlay_sens_lock">Lock the mouse</string>
+    <string name="overlay_sens_lock_refused">This layout has no look to lock</string>
+    <string name="overlay_sens_lock_refused_engine">The mapper did not take the lock</string>
+    <string name="overlay_sens_lock_hint">The mouse drives the view and its buttons reach the game. The middle mouse button does this too, and a touchpad has none.</string>
+    <string name="overlay_sens_save">Save</string>
+    <string name="overlay_sens_saved">Saved</string>
+    <string name="overlay_sens_matched">Sensitivity set for a %1$d dpi mouse</string>
+    <string name="overlay_modifier">Modifier</string>
+    <string name="overlay_none">none</string>
+    <string name="overlay_more_positions">Use this key in another place</string>
+    <string name="overlay_key">Key</string>
+    <!-- The physical key that drives a control: the action is chosen first, in the
+         catalog, and the button that fires it second. -->
+    <string name="overlay_physical_key">Physical key</string>
+    <string name="overlay_direction">Direction</string>
+    <!-- The recoil: the view is pulled down while the key is held. The rate is in
+         hundredths of the screen a second, because a fraction of the screen is not a
+         thing a player types. -->
+    <string name="overlay_recoil_rate">Recoil</string>
+    <string name="overlay_second_axis">Second axis</string>
+    <string name="overlay_deadzone">Dead zone</string>
+    <string name="overlay_deadzone_value">%1$d%%</string>
+    <string name="overlay_deadzone_title">Dead zone</string>
+    <string name="overlay_deadzone_message">How far the stick has to leave the centre before it moves, in hundredths of the stick\'s travel.</string>
+    <string name="overlay_recoil_rate_value">%1$d%%/s</string>
+    <string name="overlay_recoil_rate_title">Recoil</string>
+    <string name="overlay_recoil_rate_message">How fast the view is pulled down while the key is held, in hundredths of the screen a second.</string>
+    <string name="overlay_no_stick_free">The engine has two sticks, and both are in use</string>
+    <string name="editor_hint">Drag a key to place it · tap it to change its action</string>
+    <string name="overlay_status">%1$s · injected %2$d · dropped %3$d · %4$s</string>
+    <string name="overlay_status_off">not armed</string>
+    <string name="overlay_status_disabled">mapping off</string>
+    <string name="overlay_switch">Enable the key mapper</string>
+    <string name="overlay_never">never injected</string>
+    <string name="overlay_unknown">unknown</string>
+    <string name="overlay_ago">%1$d ms ago</string>
+    <string name="overlay_controls_shown">Keys shown</string>
+    <string name="overlay_controls_hidden">Keys hidden</string>
+    <string name="overlay_save_failed">Could not save the layout</string>
+    <string name="overlay_push_failed">Layout saved, but the framework refused it</string>
+    <string name="overlay_hotkey_armed">The mapper is up: F12 asked for it</string>
+    <string name="overlay_hotkey_failed">The framework refused the layout, so the mapper did not come up</string>
+    <string name="overlay_permission">Overlay permission missing (SYSTEM_ALERT_WINDOW)</string>
+
+    <!-- The size of one key. -->
+    <string name="overlay_key_size">Key size</string>
+    <string name="overlay_key_size_hint">Drag the handle on the key, or right-click it.</string>
+    <string name="overlay_delete_key">Delete this key</string>
+
+    <!-- The interval: how long one control takes. -->
+    <string name="overlay_interval">Interval</string>
+    <string name="overlay_tap_length">Length</string>
+    <string name="overlay_interval_hint">The length of a tap, the gap between a rapid repeat,
+        or the length of a swipe.</string>
+
+    <!-- Hiding the overlay. -->
+    <string name="overlay_hide">Hide the controls</string>
+    <string name="overlay_handle_desc">Bring the controls back</string>
+
+    <!-- One sheet per control type. -->
+    <string name="overlay_binding_type">Type</string>
+    <string name="overlay_sheet_title">This control</string>
+    <string name="overlay_sheet_lock_note">The lock is the middle mouse button. It is not a
+        choice: a lock on another key is a lock the middle button cannot reach.</string>
+
+    <!-- The Multiply: a control that taps its point while its key is held. -->
+    <string name="overlay_multiply_taps">Taps</string>
+    <string name="overlay_multiply_every">Every</string>
+    <string name="overlay_multiply_hint">The taps happen while the key is held.</string>
+    <string name="overlay_order_hint">One press plays the whole sequence. Each point waits
+        its own time before it fires.</string>
+    <string name="overlay_order_points">%1$d points</string>
+    <string name="overlay_order_point">Point %1$d</string>
+    <string name="overlay_order_add">Add a point</string>
+    <string name="overlay_order_remove">Take one away</string>
+
+    <!-- The editor's catalog card and the toggle row above it. -->
+    <string name="catalog_macro">Macro</string>
+    <string name="catalog_multiply">Multiply</string>
+    <string name="catalog_order">Order</string>
+    <string name="catalog_tap">Tap</string>
+    <string name="catalog_search">Search the keys</string>
+    <string name="catalog_search_clear">Clear the search</string>
+    <!-- The name a stick's tile carries: the four keys of a stick are one control. -->
+    <string name="binding_move">Move</string>
+    <!-- The tile of a stick says which keys move it: the first stick is WASD, and the
+         second one is IJKL. The name on the board stays "Move"; only the tile says
+         which keys are under the finger. -->
+    <string name="catalog_move_label">(WASD) %1$s</string>
+    <string name="catalog_macro_soon">A macro is a sequence of actions on one key. The macro
+        engine is not in the port yet.</string>
+    <string name="toggle_gear_desc">Show the layout options</string>
+    <string name="toggle_expand_desc">Show the game controls</string>
+
+    <!-- The aim sheet: the POV's own settings, opened from the gear on a POV control. -->
+    <string name="aim_sheet_close">Close the POV settings</string>
+    <string name="aim_sheet_lock_middle">The middle mouse button locks the view, and locks it again to let it go.</string>
+    <string name="aim_sens_x">X sensitivity</string>
+    <string name="aim_sens_y">Y sensitivity</string>
+    <!-- The look's pan area: how far the view may travel, and how far it may go before it
+         comes back to the middle. -->
+    <string name="aim_pan_width">Pan area width</string>
+    <string name="aim_pan_height">Pan area height</string>
+
+    <!-- The misc card: the size of the keys, and the pointer options. -->
+    <string name="misc_key_size">Key size</string>
+    <string name="misc_hide_while_aiming">Hide the layout while aiming</string>
+    <string name="misc_show_fps">Show the FPS meter</string>
+    <string name="misc_show_network">Show Network stats</string>
+    <string name="misc_button_opacity">Button opacity</string>
+    <string name="misc_crosshair">Show a crosshair</string>
+    <string name="misc_crosshair_size">Crosshair size</string>
+
+    <!-- The key picker's categories. -->
+    <string name="keys_letters">Letters</string>
+    <string name="keys_digits">Digits</string>
+    <string name="keys_function">Function keys</string>
+    <string name="keys_navigation">Navigation</string>
+    <string name="keys_modifiers">Modifiers</string>
+    <string name="keys_numpad">Number pad</string>
+    <string name="keys_punctuation">Punctuation</string>
+    <string name="keys_gamepad">Gamepad buttons</string>
+    <string name="keys_media">Media and volume</string>
+    <string name="keys_other">Other</string>
+    <string name="keys_mouse">Mouse and wheel</string>
+    <string name="overlay_channel">On-screen mapper</string>
+    <string name="overlay_running">Mapping %1$s</string>
+
+    <!-- Injection status: whether the framework is taking the touches, and how many went through. -->
+
+    <!-- The HUD panel's two readouts. -->
+    <string name="hud_fps">FPS</string>
+    <string name="hud_network">NET (device)</string>
+
+    <!-- The graphics card on the game page: the drirc settings for one game. -->
+
+    <!-- The identity card on the game page: the port's own list of packages. -->
+    <string name="game_identity_switch">Enable/Disable AOPC-Spoof</string>
+    <string name="game_identity_switch_hint">The game is told it runs on a Samsung SM-X910 instead of this PC. It is in force at the next launch of the game.</string>
+    <string name="game_clean_data_switch">Erase the game\'s data before the launch</string>
+    <string name="game_clean_data_switch_hint">Off by default. The game starts with its own files, settings and downloads gone, and it downloads them again.</string>
+    <string name="game_identity_missing">There is no identity list on this device, so there is nothing to switch.</string>
+    <!-- The mark on a tile whose app carries the identity. -->
+    <string name="spoof_tile_on">The AOPC-Spoof is on for this app</string>
+    <string name="identity_saved_on">Identity on. It is in force the next time the game starts.</string>
+    <string name="identity_saved_off">Identity off. The game sees the port as it is from its next launch.</string>
+    <string name="identity_not_saved">Not saved: %1$s</string>
+    <!-- The Device Manager: the page that shows the port's identity and changes it. -->
+    <string name="menu_device_manager">Device Manager</string>
+    <string name="dm_title">Device Manager</string>
+    <!-- The platform line. The port's own platform, and the reason it cannot be
+         anything else: the framework does not let the property table write
+         Build.VERSION.SDK_INT or Build.VERSION.RELEASE. -->
+    <string name="dm_platform">Android %1$s, SDK %2$s</string>
+    <string name="dm_platform_why">The port\'s own platform. The framework does not let the property table write Build.VERSION.SDK_INT or Build.VERSION.RELEASE, so no identity can claim another Android version.</string>
+    <!-- Where the identity came from. -->
+    <string name="dm_source_builtin">Ships with the app</string>
+    <!-- The default: the port's own identity, the one the revert puts back. -->
+    <string name="dm_source_default">The port\'s own identity</string>
+    <string name="dm_source_own">Yours</string>
+    <string name="dm_source_captured">Captured off a phone</string>
+    <string name="dm_source_new">Made on this port</string>
+
+    <!-- The ten rows. -->
+    <string name="dm_row_brand">Brand</string>
+    <string name="dm_row_manufacturer">Manufacturer</string>
+    <string name="dm_row_model">Model</string>
+    <string name="dm_row_device">Device</string>
+    <string name="dm_row_product">Product</string>
+    <string name="dm_row_board">Board</string>
+    <string name="dm_row_platform">Platform</string>
+    <string name="dm_row_soc">SoC</string>
+    <string name="dm_row_gpu">GPU name</string>
+    <string name="dm_row_name">Name</string>
+    <string name="dm_row_fingerprint">Fingerprint</string>
+    <string name="dm_row_derived">Derived from the names above. It cannot be typed, and it does not have to be.</string>
+
+    <!-- Import and export: the main section. -->
+    <string name="dm_identities_title">Identities</string>
+    <string name="dm_identities_hint">The whole set: the port\'s own identity, the ones that ship with the app and the ones you made. The first one is the default, and Revert puts it back. An identity is a plain property table, and an import is checked against the port\'s own rules before it is kept, and a file that fails is not written.</string>
+    <string name="dm_export_hint">The export goes to /storage/emulated/0/aopc, where any text editor can read it and any file manager can copy it away.</string>
+    <string name="dm_import_all">Import all</string>
+    <string name="dm_export_all">Export all</string>
+
+    <!-- The actions. -->
+    <!-- The ten names: the header of the box that carries them. -->
+    <string name="dm_names_title">Device Props</string>
+    <string name="dm_new">New</string>
+    <string name="dm_apply">Apply</string>
+    <string name="dm_revert">Revert to default</string>
+
+    <!-- The dialogs. -->
+    <string name="dm_new_title">A new identity</string>
+    <string name="dm_new_hint">The device\'s own names, on a build layer that never was on a shelf: a new build id, a new incremental, and the date of today.</string>
+    <string name="dm_cancel">Cancel</string>
+
+    <!-- The messages the page shows. -->
+    <string name="dm_applied">Applied. The port answers as this device from the next app it starts.</string>
+    <string name="dm_applied_cpuinfo">Applied, and the guest\'s cpuinfo was installed with it. That one is the boot\'s file, so it is in force after the next reboot.</string>
+    <string name="dm_refused">The daemon refused: %1$s</string>
+    <string name="dm_applied_needs_cpuinfo">Applied. This identity needs a cpuinfo of its own, and the guest\'s cpuinfo is still the port\'s: the table and the guest do not agree yet.</string>
+    <string name="dm_reverted">The default is back: the port\'s own identity.</string>
+    <string name="dm_imported_set">Imported: %1$d identities.</string>
+    <string name="dm_import_refused">Not imported: %1$s</string>
+    <string name="dm_exported_set">Exported %1$d identities to /storage/emulated/0/aopc.</string>
+    <string name="dm_export_failed">The export failed.</string>
+    <string name="dm_new_failed">The identity could not be made: %1$s</string>
+    <string name="dm_new_made">A new identity: %1$s</string>
+    <string name="dm_daemon_down">The control daemon is not answering, so nothing can be applied.</string>
+    <string name="dm_needs_cpuinfo">This device\'s SoC is not the one the guest\'s cpuinfo names, so it needs a cpuinfo of its own.</string>
+
+    <!-- The hardware: what the identity says it runs on. -->
+    <string name="dm_hardware_title">Hardware</string>
+    <string name="dm_cpu_model">CPU model</string>
+    <string name="dm_gpu_model">GPU model</string>
+    <string name="dm_gpu_name">GPU name</string>
+    <string name="dm_gl_vendor">OpenGL vendor</string>
+    <string name="dm_gl_renderer">OpenGL renderer</string>
+    <string name="dm_gl_unknown">the identity names none</string>
+    <string name="dm_cpuinfo">cpuinfo</string>
+    <string name="dm_gpu_unknown">This identity does not name a GPU model: a phone carries no property with the model in it, only the name.</string>
+    <string name="dm_cpuinfo_none">This identity needs no cpuinfo of its own: the guest\'s own file names the same SoC.</string>
+    <string name="dm_hardware_hint">The GPU\'s name (%1$s) is one of the names above, and that is the one the game reads. The cpuinfo is the boot\'s file: Apply installs it with the table, and it is in force after the next reboot.</string>
+    <string name="dm_no_profile">There is no identity to show.</string>
+
+    <!-- What a profile cannot fix, in the page\'s own words. -->
+    <string name="dm_cannot_fix">What an identity cannot fix</string>
+    <string name="dm_cannot_fix_preview">Build.VERSION.PREVIEW_SDK_INT stays 1. The table carries ro.build.version.preview_sdk=0 and the app still reads 1, because the port is a preview platform. It is the same under the port\'s own table.</string>
+    <string name="dm_cannot_fix_codenames">The platform\'s codename list is the framework\'s own, and an identity never carries it.</string>
+    <string name="dm_cannot_fix_kernel">The kernel\'s release string is the port\'s kernel\'s: os.version is the property layer\'s answer for it, and the kernel\'s own uname is the kernel\'s.</string>
+    <string name="dm_cannot_fix_memory">The memory body stays the port\'s own. The port serves an armed app the tablet\'s /proc/meminfo -- 12 GB -- so a phone with 8 GB still answers 12 GB. A body with invented numbers would be a worse lie than the port\'s own.</string>
+</resources>

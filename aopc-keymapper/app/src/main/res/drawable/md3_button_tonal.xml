@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MD3 tonal button: the container role, for everything that is not the screen's primary
+     action. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/md3_ripple">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/md3_secondary_container" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+</ripple>

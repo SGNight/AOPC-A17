@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The card's corner radius and padding.
+
+      The radius is deliberately large: the Android 16 widgets are pills, not rounded
+      rectangles with a 16dp corner, and the difference is most of what makes them read
+      as the platform's own.
+    -->
+    <dimen name="aopc_widget_corner">28dp</dimen>
+    <dimen name="aopc_widget_padding">12dp</dimen>
+    <dimen name="aopc_widget_gap">6dp</dimen>
+
+    <!-- A pill inside the card: a row, an hour, a city. -->
+    <dimen name="aopc_widget_pill_corner">20dp</dimen>
+    <dimen name="aopc_widget_pill_padding">10dp</dimen>
+    <dimen name="aopc_widget_pill_gap">6dp</dimen>
+
+    <!--
+      The type scale, in sp so it follows the user's font size setting.
+
+      A widget reads as a label and a value: the label small and muted, the value bold.
+      The display size is for the one number a widget is about. Sizes come from the
+      Material 3 scale (labelMedium, bodyMedium, displaySmall), not from a hand-picked
+      ladder, so a font-scale change moves all of them together.
+    -->
+    <dimen name="aopc_widget_title_text">13sp</dimen>
+    <dimen name="aopc_widget_body_text">15sp</dimen>
+    <dimen name="aopc_widget_small_text">13sp</dimen>
+    <dimen name="aopc_widget_large_text">34sp</dimen>
+    <dimen name="aopc_widget_clock_text">20sp</dimen>
+
+    <!-- A reminder row is a touch target: 48dp is the platform minimum. -->
+    <dimen name="aopc_widget_row_height">48dp</dimen>
+</resources>

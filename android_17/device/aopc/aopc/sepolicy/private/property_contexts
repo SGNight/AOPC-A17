@@ -1,0 +1,74 @@
+# Mesa's two-GPU hook, labelled here rather than in the vendor policy because
+# AOSP requires vendor property_contexts to use only vendor-prefixed names:
+#     vendor's and odm's property_contexts MUST use ONLY vendor-prefixed properties
+# and this name is Mesa's, not ours.
+#
+# platform_android.c:1114 reads drm.gpu.vendor_name and, when it is set, uses
+# ONLY a DRM device whose driver matches (droid_filter_device). Without it EGL
+# takes the first render node it can probe, which on a two-GPU machine is not
+# necessarily the card that owns the screen -- and rendering on one card while
+# gralloc and the compositor use another is a blank screen with 2448 EBUSY
+# commits and nothing obviously wrong in any single component.
+#
+# aopc_select_egl.sh derives the value from whichever card has a connected
+# connector, so this is a runtime fact rather than board configuration.
+drm.gpu.vendor_name    u:object_r:vendor_aopc_gpu_prop:s0 exact string
+
+# The same, for the GPU that owns the DISPLAY rather than the one apps render
+# on. Under PRIME offload those differ, and drm.gpu.vendor_name names the
+# offload card -- which, being a single global property, dragged SurfaceFlinger
+# onto the discrete GPU along with the apps and cost most of the frame rate
+# (500 fish in a window: 17 fps compositing on the dGPU, 56 on the display GPU,
+# with SurfaceFlinger client-compositing every frame in both cases).
+#
+# surfaceflinger.rc sets MESA_DRM_ROLE=display, and platform_android.c reads
+# this property instead when it sees that.
+#
+# Deliberately the SAME label as drm.gpu.vendor_name: vendor_aopc_gpu_prop
+# already carries set_prop(vendor_shell) -- the domain aopc_select_egl.sh runs in
+# -- and get_prop(domain, ...) in property.te, so this needs no new rule to
+# work, and it cannot drift out of sync with the property it shadows.
+#
+# Declaring it is not optional. An undeclared property takes the default label,
+# which vendor_shell may not set, so under enforcing the setprop would be
+# refused, the property would never appear, and Mesa's fallback would quietly
+# put the compositor back on the offload GPU -- the slow path, with nothing
+# failing and nothing to see. Every GRUB entry currently boots permissive,
+# which is exactly why that would have gone unnoticed.
+drm.gpu.display_vendor_name    u:object_r:vendor_aopc_gpu_prop:s0 exact string
+
+# The control daemon's own ctl. property.
+#
+# The Games Manager restarts the daemon through init's ctl.restart property, and init
+# checks the caller's SELinux context before it acts on it
+# (system/core/init/property_service.cpp:468, CheckControlPropertyPerms). The check is
+# on the property's label, so the label is what names the one service the app may
+# restart:
+#
+#     ctl.restart$aopc-control    u:object_r:ctl_aopc_control_prop:s0
+#
+# The name is looked up twice. The old way is "ctl." plus the service's name, which
+# falls back to ctl_default_prop -- the type every ctl. property lands on -- and the
+# modern way is "ctl.restart$" plus the service's name, which falls back to
+# ctl_restart_prop. The old way is checked first and the modern one only if the first
+# fails, so the app has to fail the first and pass the second: it is allowed to set
+# ctl_aopc_control_prop and nothing else, and every other service's ctl.restart stays
+# out of reach.
+#
+# The name is not vendor-prefixed, so it cannot go in the vendor policy: AOSP requires
+# vendor property_contexts to use only vendor-prefixed names. It is here, in the
+# system_ext private policy, for the same reason drm.gpu.vendor_name is.
+ctl.restart$aopc-control    u:object_r:ctl_aopc_control_prop:s0
+
+# The blindfold's own property: the desktop shell's switch writes it through the framework,
+# and the dispatcher reads it.
+#
+# It is a prefix, so the uid is part of the name:
+#
+#     persist.aopc.input.<uid>.hide_input
+#
+# The name is read by an app, and the port's identity table hides it from the apps that
+# carry the table (the port's own bionic reader answers an absent name with an empty
+# value). That hiding is by NAME and does not care about the label; the label is here so
+# that system_server may write the property at all.
+persist.aopc.input.    u:object_r:aopc_blindfold_prop:s0

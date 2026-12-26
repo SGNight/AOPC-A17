@@ -1,0 +1,563 @@
+From 49f616eaf94fc15e676def280ac8fad73d1d8985 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Thu, 5 Nov 2026 01:21:40 +0530
+Subject: [PATCH] aopc: the mapper's state reaches the app, in order
+
+The engine's live state reaches the app through five small changes: the observer, the upcall, the registry, the task id and the ordering. They only make sense together, so they are one patch here.
+
+The engine now pushes its live state, but the engine cannot call the app:
+the AIDL that carries the state is Java-only, so there is no generated stub
+on the native side of it.
+
+The tree already has the way through, in this very subsystem. The native
+input manager is a native callback interface that JNI-upcalls Java, and
+the Java side makes the binder call. This is that shape again, for the
+mapper's state: a small bridge that takes the engine's blob and hands it
+to InputManagerService, which passes it on to the app's observer.
+
+The engine's timer thread is a plain std::thread, so it is not a thread
+the VM knows about and getJNIEnv() returns nothing for it. The bridge
+attaches the thread itself and detaches it when it is done, the way the
+tree's own JvmAttacher does.
+
+The VM comes along with the bridge for that reason: the input manager
+already has it, and the thread that makes the call is not the thread that
+built the manager.
+
+The engine pushes its state only when the state changes, and it clears the
+flag when it does. A blob that arrives while nobody is watching is lost,
+not retried.
+
+The app registers its observer after the engine has already armed the
+game, so the first blob it sees was whatever the engine happened to push
+next -- and on the paths where the engine's state does not change again
+(the editor-only mode, a game that never takes the focus, a service that
+comes up for a game already in front) there is no next push at all. The
+bar stays blank, the counters never move, and the "the game closed"
+teardown never runs, so the overlay is left sitting over the desktop.
+
+The registry already sees every blob the engine pushes; it throws away
+the ones that arrive before a watcher is watching. Keep the last one and
+hand it to a new watcher.
+
+The delivery is outside the lock. The call is oneway, so it does not
+block, but a binder call made while holding a lock is a lock held across
+a transaction, and the app's handler runs on its own main thread.
+
+The blob a new watcher is handed and the blobs the engine pushes afterwards
+have to arrive in the order they were made, or the overlay shows the state from
+before the last key press:
+
+- the snapshot and the live pushes are delivered under the same lock, so the
+  deliveries are enqueued in order;
+- every delivery carries a monotonic sequence number, so the app can drop a
+  delivery that overtook a newer one: the observer's call is oneway, and a
+  oneway transaction may be dispatched on any of the app's binder threads, so
+  enqueued in order is not the same as arrived in order;
+- the bridge attaches the timer thread once instead of on every push: the push
+  rate is one every 16 ms, not human-scale;
+- the no-arg death recipient drops the observer instead of logging a wtf and
+  leaving it registered;
+- the callback's exception check is one copy at file scope, not two.
+
+Change-Id: If5fcc2811e89e91a6f1c47ed36b1faeb3f64845f
+---
+ .../input/IGameKeyMapperObserver.aidl         |  18 ++
+ .../android/hardware/input/IInputManager.aidl |   8 +
+ .../hardware/input/InputManagerGlobal.java    |  33 ++++
+ .../server/input/InputManagerService.java     | 179 ++++++++++++++++++
+ .../input/NativeInputManagerService.java      |   9 +
+ ...droid_server_input_InputManagerService.cpp | 100 ++++++++--
+ 6 files changed, 336 insertions(+), 11 deletions(-)
+ create mode 100644 core/java/android/hardware/input/IGameKeyMapperObserver.aidl
+
+diff --git a/core/java/android/hardware/input/IGameKeyMapperObserver.aidl b/core/java/android/hardware/input/IGameKeyMapperObserver.aidl
+new file mode 100644
+index 0000000000000..4a0a15d965793
+--- /dev/null
++++ b/core/java/android/hardware/input/IGameKeyMapperObserver.aidl
+@@ -0,0 +1,18 @@
++package android.hardware.input;
++
++// The overlay's state, pushed to whoever is watching.
++/** @hide */
++interface IGameKeyMapperObserver {
++    /**
++     * A new state. The blob is versioned; the first byte is the version.
++     *
++     * <p>The call is oneway: the engine's timer thread must not block on the app. A
++     * oneway transaction may be dispatched on any of the app's binder threads and may
++     * overtake an earlier one, so the delivery carries a sequence number: the app drops
++     * a delivery whose sequence is not newer than the one it has already applied.
++     *
++     * @param seq the delivery's position in the registry's stream. It increases with
++     *        every delivery and never repeats.
++     */
++    oneway void onGameKeyMapperState(long seq, in byte[] state);
++}
+diff --git a/core/java/android/hardware/input/IInputManager.aidl b/core/java/android/hardware/input/IInputManager.aidl
+index 680eee47f5ce9..7072f86ee83b1 100644
+--- a/core/java/android/hardware/input/IInputManager.aidl
++++ b/core/java/android/hardware/input/IInputManager.aidl
+@@ -26,6 +26,7 @@ import android.hardware.input.BaseVirtualInputDeviceConfig;
+ import android.hardware.input.HostUsiVersion;
+ import android.hardware.input.InputDeviceIdentifier;
+ import android.hardware.input.KeyboardLayout;
++import android.hardware.input.IGameKeyMapperObserver;
+ import android.hardware.input.IInputDevicesChangedListener;
+ import android.hardware.input.IInputDeviceBatteryListener;
+ import android.hardware.input.IInputDeviceBatteryState;
+@@ -456,4 +457,11 @@ interface IInputManager {
+     // AOPC game key mapper: the master switch of the floating mapper window. Off means the
+     // layout is kept but nothing is consumed and nothing is injected. Same permission.
+     void setGameKeyMapperEnabled(in boolean enabled);
++    // AOPC game key mapper: the overlay's state, pushed to whoever is watching. The engine
++    // owns the state and pushes it; the app draws it. Same permission.
++    void registerGameKeyMapperObserver(in IGameKeyMapperObserver observer);
++    void unregisterGameKeyMapperObserver(in IGameKeyMapperObserver observer);
++    // AOPC game key mapper: the task id of the game being mapped, so the engine can ask
++    // SurfaceFlinger for that game's frame rate. Zero means none. Same permission.
++    void setGameKeyMapperTaskId(in int taskId);
+ }
+diff --git a/core/java/android/hardware/input/InputManagerGlobal.java b/core/java/android/hardware/input/InputManagerGlobal.java
+index dce006a082579..a123bbe12f3d0 100644
+--- a/core/java/android/hardware/input/InputManagerGlobal.java
++++ b/core/java/android/hardware/input/InputManagerGlobal.java
+@@ -1806,6 +1806,39 @@ public final class InputManagerGlobal {
+         }
+     }
+ 
++    /**
++     * AOPC game key mapper: subscribes to the engine's live state.
++     */
++    public void registerGameKeyMapperObserver(IGameKeyMapperObserver observer) {
++        try {
++            mIm.registerGameKeyMapperObserver(observer);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * AOPC game key mapper: unsubscribes from the engine's live state.
++     */
++    public void unregisterGameKeyMapperObserver(IGameKeyMapperObserver observer) {
++        try {
++            mIm.unregisterGameKeyMapperObserver(observer);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * AOPC game key mapper: the task id of the game being mapped.
++     */
++    public void setGameKeyMapperTaskId(int taskId) {
++        try {
++            mIm.setGameKeyMapperTaskId(taskId);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
+     /**
+      * @see InputManager#createVirtualKeyboard(VirtualKeyboardConfig)
+      */
+diff --git a/services/core/java/com/android/server/input/InputManagerService.java b/services/core/java/com/android/server/input/InputManagerService.java
+index 08bec64deb0bc..4239a765beab2 100644
+--- a/services/core/java/com/android/server/input/InputManagerService.java
++++ b/services/core/java/com/android/server/input/InputManagerService.java
+@@ -62,6 +62,7 @@ import android.hardware.input.BaseVirtualInputDeviceConfig;
+ import android.hardware.input.BaseVirtualTouchDeviceConfig;
+ import android.hardware.input.ButtonCustomizationTrigger;
+ import android.hardware.input.HostUsiVersion;
++import android.hardware.input.IGameKeyMapperObserver;
+ import android.hardware.input.IInputDeviceBatteryListener;
+ import android.hardware.input.IInputDeviceBatteryState;
+ import android.hardware.input.IInputDevicesChangedListener;
+@@ -316,6 +317,71 @@ public class InputManagerService extends IInputManager.Stub
+      * handled: these methods only push a layout, arm the mapper, or read its counters.
+      */
+ 
++    /** The lock that guards the registry below. */
++    private final Object mGameKeyMapperLock = new Object();
++    /**
++     * The app that is watching the overlay's state.
++     *
++     * <p>There is one: the mapper's window is the only thing that draws the state, and a
++     * second watcher would be a second copy of the same overlay.
++     */
++    @GuardedBy("mGameKeyMapperLock")
++    private IGameKeyMapperObserver mGameKeyMapperObserver;
++    /** The binder of that observer, so a dead app can be noticed. */
++    @GuardedBy("mGameKeyMapperLock")
++    private IBinder mGameKeyMapperObserverBinder;
++    /**
++     * The engine's last state, kept so a watcher that starts late still gets one.
++     *
++     * <p>The engine pushes only when its state changes, and it clears the flag when it
++     * does, so a blob that arrives with nobody watching is lost. The app registers its
++     * observer after the engine has already armed the game, so without this the first
++     * blob the app sees is whatever the engine happens to push next.
++     */
++    @GuardedBy("mGameKeyMapperLock")
++    private byte[] mGameKeyMapperState;
++    /**
++     * The number of the last delivery made to the observer.
++     *
++     * <p>The observer's call is oneway, so the app's binder threads may run two
++     * deliveries concurrently and out of order. The number tells the app which delivery
++     * is the newer one, so it can drop the one that overtook it.
++     */
++    @GuardedBy("mGameKeyMapperLock")
++    private long mGameKeyMapperDeliverySeq;
++    /**
++     * The death recipient that drops the observer when the app dies.
++     *
++     * <p>It overrides the form that names the binder that died, so a stale death cannot
++     * clear a replacement observer: the no-arg form has no binder to compare against, so
++     * it drops the observer that is registered, with no staleness check.
++     */
++    private final DeathRecipient mGameKeyMapperObserverDeath = new DeathRecipient() {
++        @Override
++        public void binderDied(@NonNull IBinder who) {
++            synchronized (mGameKeyMapperLock) {
++                if (mGameKeyMapperObserverBinder != who) {
++                    // A stale death: the observer has already been replaced.
++                    return;
++                }
++                mGameKeyMapperObserver = null;
++                mGameKeyMapperObserverBinder = null;
++            }
++        }
++
++        @Override
++        public void binderDied() {
++            // The platform calls the form that names the binder, and that is the one
++            // that is overridden above. This form is what the base class calls, and it
++            // has to do the work: there is no binder to compare against, so the
++            // observer that is registered is dropped.
++            synchronized (mGameKeyMapperLock) {
++                mGameKeyMapperObserver = null;
++                mGameKeyMapperObserverBinder = null;
++            }
++        }
++    };
++
+     // The associations of input devices to displays by port. Maps from input device port (String)
+     // to display id (int). Currently only accessed by InputReader.
+     private final Map<String, Integer> mStaticAssociations;
+@@ -1103,6 +1169,119 @@ public class InputManagerService extends IInputManager.Stub
+         return mNative.getGameKeyMapperStats();
+     }
+ 
++    /**
++     * AOPC game key mapper: the app that watches the overlay's state.
++     *
++     * <p>The observer's binder is watched with linkToDeath, so an app that dies is
++     * dropped rather than left to fail a transaction.
++     */
++    @Override // Binder call
++    public void registerGameKeyMapperObserver(IGameKeyMapperObserver observer) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS, "registerGameKeyMapperObserver");
++        synchronized (mGameKeyMapperLock) {
++            if (mGameKeyMapperObserver != null && mGameKeyMapperObserverBinder != null
++                    && mGameKeyMapperObserverBinder.isBinderAlive()) {
++                if (!mGameKeyMapperObserverBinder.unlinkToDeath(mGameKeyMapperObserverDeath, 0)) {
++                    Log.w(TAG, "registerGameKeyMapperObserver: the old observer was already gone");
++                }
++            }
++            mGameKeyMapperObserver = observer;
++            mGameKeyMapperObserverBinder = observer.asBinder();
++            try {
++                mGameKeyMapperObserverBinder.linkToDeath(mGameKeyMapperObserverDeath, 0);
++            } catch (RemoteException e) {
++                // The app died between the call and the link: there is nothing to watch.
++                Log.w(TAG, "registerGameKeyMapperObserver: the observer died before the link", e);
++                mGameKeyMapperObserver = null;
++                mGameKeyMapperObserverBinder = null;
++            }
++            // The engine pushed its state before this watcher existed, and the engine does
++            // not push it again unless the state changes -- so the watcher is handed the
++            // last blob here, or it would wait for the next change to learn anything at
++            // all.
++            //
++            // The delivery is under the lock, so the deliveries are enqueued in order:
++            // this snapshot cannot be enqueued after a live push that is already on its
++            // way. Enqueueing in order is not the same as arriving in order -- a oneway
++            // transaction may be dispatched on any of the app's binder threads -- so
++            // every delivery carries a number and the app drops the one that overtook.
++            // The call is oneway, so the transaction does not wait for the app and the
++            // lock is held for no longer than the queueing of the transaction.
++            final byte[] state = mGameKeyMapperState;
++            if (state != null) {
++                try {
++                    observer.onGameKeyMapperState(++mGameKeyMapperDeliverySeq, state);
++                } catch (RemoteException e) {
++                    // The generated interface declares this, so the call has to be
++                    // caught. A oneway call does not report a dead target: the death
++                    // recipient is what notices a dead app.
++                    Log.w(TAG, "registerGameKeyMapperObserver: the observer is gone", e);
++                }
++            }
++        }
++    }
++
++    /**
++     * AOPC game key mapper: the task id of the game being mapped.
++     *
++     * <p>The engine needs it to ask SurfaceFlinger for the game's frame rate: the
++     * frame-rate listener is per-task, and the task id is the framework's own.
++     */
++    @Override // Binder call
++    public void setGameKeyMapperTaskId(int taskId) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS, "setGameKeyMapperTaskId");
++        mNative.setGameKeyMapperTaskId(taskId);
++    }
++
++    @Override // Binder call
++    public void unregisterGameKeyMapperObserver(IGameKeyMapperObserver observer) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS, "unregisterGameKeyMapperObserver");
++        synchronized (mGameKeyMapperLock) {
++            if (mGameKeyMapperObserver != null
++                    && mGameKeyMapperObserver.asBinder() == observer.asBinder()) {
++                if (mGameKeyMapperObserverBinder != null
++                        && !mGameKeyMapperObserverBinder.unlinkToDeath(
++                                mGameKeyMapperObserverDeath, 0)) {
++                    Log.w(TAG, "unregisterGameKeyMapperObserver: the observer was already gone");
++                }
++                mGameKeyMapperObserver = null;
++                mGameKeyMapperObserverBinder = null;
++            }
++        }
++    }
++
++    /**
++     * The native engine's live state, pushed up to Java.
++     *
++     * <p>Called from the engine's timer thread. It does nothing but hand the blob to the
++     * observer, and the call to the app is oneway, so the engine's thread is never held
++     * up by the app.
++     */
++    public void onGameKeyMapperState(byte[] state) {
++        synchronized (mGameKeyMapperLock) {
++            // Kept even when nobody is watching: the next watcher gets it.
++            mGameKeyMapperState = state;
++            final IGameKeyMapperObserver observer = mGameKeyMapperObserver;
++            if (observer == null) {
++                return;
++            }
++            // The delivery is under the lock, so the deliveries are enqueued in order.
++            // The call is oneway, so the transaction does not wait for the app, and it may
++            // be dispatched on any of the app's binder threads: the number tells the app
++            // which delivery is the newer one.
++            try {
++                observer.onGameKeyMapperState(++mGameKeyMapperDeliverySeq, state);
++            } catch (RemoteException e) {
++                // The generated interface declares this, so the call has to be caught.
++                // The app died. The death recipient drops it; this is only the race.
++                Log.w(TAG, "onGameKeyMapperState: the observer is gone", e);
++            }
++        }
++    }
++
+     /**
+      * Set the state of the touch mode.
+      *
+diff --git a/services/core/java/com/android/server/input/NativeInputManagerService.java b/services/core/java/com/android/server/input/NativeInputManagerService.java
+index fc04dda928f7d..5e1c005e3f64c 100644
+--- a/services/core/java/com/android/server/input/NativeInputManagerService.java
++++ b/services/core/java/com/android/server/input/NativeInputManagerService.java
+@@ -99,6 +99,12 @@ interface NativeInputManagerService {
+ 
+     String getGameKeyMapperStats();
+ 
++    /**
++     * The game key mapper's task id: the task of the game being mapped, so the engine can
++     * ask SurfaceFlinger for that game's frame rate.
++     */
++    void setGameKeyMapperTaskId(int taskId);
++
+     /**
+      * Set the touch mode state for the display passed as argument.
+      *
+@@ -491,6 +497,9 @@ interface NativeInputManagerService {
+         @Override
+         public native String getGameKeyMapperStats();
+ 
++        @Override
++        public native void setGameKeyMapperTaskId(int taskId);
++
+         @Override
+         public native boolean setInTouchMode(boolean inTouchMode, int pid, int uid,
+                 boolean hasPermission, int displayId);
+diff --git a/services/core/jni/com_android_server_input_InputManagerService.cpp b/services/core/jni/com_android_server_input_InputManagerService.cpp
+index c28f12d34508c..e9bd17a069049 100644
+--- a/services/core/jni/com_android_server_input_InputManagerService.cpp
++++ b/services/core/jni/com_android_server_input_InputManagerService.cpp
+@@ -52,6 +52,7 @@
+ #include <input/PrintTools.h>
+ #include <input/SpriteController.h>
+ #include <inputflinger/InputManager.h>
++#include <inputflinger/include/GameKeyMapperObserverInterface.h>
+ #include <jni.h>
+ #include <limits.h>
+ #include <nativehelper/ScopedLocalFrame.h>
+@@ -151,6 +152,7 @@ static struct {
+     jmethodID getTouchCalibrationForInputDevice;
+     jmethodID notifyDropWindow;
+     jmethodID getParentSurfaceForPointers;
++    jmethodID onGameKeyMapperState;
+ } gServiceClassInfo;
+ 
+ static struct {
+@@ -341,6 +343,78 @@ static std::string getStringElementFromJavaArray(JNIEnv* env, jobjectArray array
+     return result;
+ }
+ 
++// --- GameKeyMapperStateBridge ---
++
++/**
++ * Checks whether the last call into Java left an exception pending, and clears it.
++ *
++ * <p>One rule, one copy: both the bridge and the native manager call back into Java,
++ * and a callback that leaves an exception pending takes the exception with it when the
++ * thread goes back to C++.
++ */
++static bool checkAndClearExceptionFromCallback(JNIEnv* env, const char* methodName) {
++    if (env->ExceptionCheck()) {
++        ALOGE("An exception was thrown by callback '%s'.", methodName);
++        LOGE_EX(env);
++        env->ExceptionClear();
++        return true;
++    }
++    return false;
++}
++
++/**
++ * Hands the engine's live state up to Java.
++ *
++ * <p>The AIDL in frameworks/base is Java-only, so the engine has no generated stub for
++ * the observer and cannot call the app directly. This is the way through: the engine
++ * calls this, this calls Java, and Java makes the binder call.
++ */
++class GameKeyMapperStateBridge : public GameKeyMapperObserverInterface {
++public:
++    GameKeyMapperStateBridge(jobject serviceObj, JavaVM* vm)
++        : mServiceObj(serviceObj), mVm(vm) {}
++
++    void onGameKeyMapperState(const std::vector<uint8_t>& state) override {
++        JNIEnv* env = AndroidRuntime::getJNIEnv();
++        if (env == nullptr) {
++            // The engine's timer thread is a plain std::thread, and getJNIEnv() returns
++            // NULL for a thread the VM does not know about. The tree's own idiom is
++            // JvmAttacher, in services/inputflinger/InputThread.cpp: the thread attaches
++            // itself once and stays attached. The push rate is up to one every 16 ms, so
++            // attaching per push would be sixty attach/detach pairs a second, for the
++            // whole length of a game session.
++            JavaVMAttachArgs aargs = {JNI_VERSION_1_6, "AopcKeyMapper", nullptr};
++            if (mVm->AttachCurrentThread(&env, &aargs) != JNI_OK) {
++                ALOGE("GameKeyMapperStateBridge: cannot attach the timer thread");
++                return;
++            }
++            // The thread stays attached: it lives as long as system_server.
++        }
++        callJava(env, state);
++    }
++
++private:
++    void callJava(JNIEnv* env, const std::vector<uint8_t>& state) {
++        jbyteArray array = env->NewByteArray(static_cast<jsize>(state.size()));
++        if (array == nullptr) {
++            // NewByteArray only fails on an out-of-memory error, and that leaves the
++            // exception pending on this thread: clear it here.
++            checkAndClearExceptionFromCallback(env, "onGameKeyMapperState");
++            return;
++        }
++        env->SetByteArrayRegion(array, 0, static_cast<jsize>(state.size()),
++                                reinterpret_cast<const jbyte*>(state.data()));
++        env->CallVoidMethod(mServiceObj, gServiceClassInfo.onGameKeyMapperState, array);
++        checkAndClearExceptionFromCallback(env, "onGameKeyMapperState");
++        env->DeleteLocalRef(array);
++    }
++
++    /** The global reference to the InputManagerService. */
++    jobject mServiceObj;
++    /** The VM, so a thread that is not attached can attach itself. */
++    JavaVM* mVm;
++};
++
+ // --- NativeInputManager ---
+ 
+ class NativeInputManager : public virtual InputReaderPolicyInterface,
+@@ -648,7 +722,6 @@ private:
+     void handleInterceptActions(jint wmActions, nsecs_t when, uint32_t& policyFlags);
+     void ensureSpriteControllerLocked();
+     sp<SurfaceControl> getParentSurfaceForPointers(ui::LogicalDisplayId displayId);
+-    static bool checkAndClearExceptionFromCallback(JNIEnv* env, const char* methodName);
+     template <typename T>
+     std::unordered_map<std::string, T> readMapFromInterleavedJavaArray(
+             jmethodID method, const char* methodName,
+@@ -672,6 +745,11 @@ NativeInputManager::NativeInputManager(jobject serviceObj, const sp<Looper>& loo
+     InputManager* im =
+             new InputManager(this, *this, *this, *this, *this, vm, createInteractionProvider);
+     mInputManager = im;
++    // The engine's observer: the engine pushes the overlay's state through it, and it goes
++    // up to Java, which makes the binder call to the app. The VM comes along so the
++    // engine's timer thread can attach itself when it makes the call.
++    mInputManager->setGameKeyMapperObserver(
++            std::make_shared<GameKeyMapperStateBridge>(mServiceObj, vm));
+     defaultServiceManager()->addService(String16("inputflinger"), im);
+ }
+ 
+@@ -704,16 +782,6 @@ void NativeInputManager::dump(std::string& dump) {
+     mInputManager->dump(dump);
+ }
+ 
+-bool NativeInputManager::checkAndClearExceptionFromCallback(JNIEnv* env, const char* methodName) {
+-    if (env->ExceptionCheck()) {
+-        ALOGE("An exception was thrown by callback '%s'.", methodName);
+-        LOGE_EX(env);
+-        env->ExceptionClear();
+-        return true;
+-    }
+-    return false;
+-}
+-
+ void NativeInputManager::setDisplayViewports(JNIEnv* env, jobjectArray viewportObjArray) {
+     std::vector<DisplayViewport> viewports;
+ 
+@@ -2756,6 +2824,12 @@ static jstring nativeGetGameKeyMapperStats(JNIEnv* env, jobject nativeImplObj) {
+     return env->NewStringUTF(stats.c_str());
+ }
+ 
++static void nativeSetGameKeyMapperTaskId(JNIEnv* env, jobject nativeImplObj, jint taskId) {
++    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
++
++    im->getInputManager()->setGameKeyMapperTaskId(taskId);
++}
++
+ static jboolean nativeSetInTouchMode(JNIEnv* env, jobject nativeImplObj, jboolean inTouchMode,
+                                      jint pid, jint uid, jboolean hasPermission, jint displayId) {
+     NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
+@@ -3789,6 +3863,7 @@ static const JNINativeMethod gInputManagerMethods[] = {
+          (void*)nativeSetGameKeyMapperBindingPressed},
+         {"setGameKeyMapperEnabled", "(Z)V", (void*)nativeSetGameKeyMapperEnabled},
+         {"getGameKeyMapperStats", "()Ljava/lang/String;", (void*)nativeGetGameKeyMapperStats},
++        {"setGameKeyMapperTaskId", "(I)V", (void*)nativeSetGameKeyMapperTaskId},
+         {"setInTouchMode", "(ZIIZI)Z", (void*)nativeSetInTouchMode},
+         {"setMaximumObscuringOpacityForTouch", "(F)V",
+          (void*)nativeSetMaximumObscuringOpacityForTouch},
+@@ -3948,6 +4023,9 @@ int register_android_server_InputManager(JNIEnv* env) {
+     GET_METHOD_ID(gServiceClassInfo.notifyInputDevicesChanged, clazz,
+             "notifyInputDevicesChanged", "([Landroid/view/InputDevice;)V");
+ 
++    GET_METHOD_ID(gServiceClassInfo.onGameKeyMapperState, clazz,
++            "onGameKeyMapperState", "([B)V");
++
+     GET_METHOD_ID(gServiceClassInfo.notifyTouchpadHardwareState, clazz,
+                   "notifyTouchpadHardwareState",
+                   "(Lcom/android/server/input/TouchpadHardwareState;I)V")

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.aopc.setupwizard">
+
+    <!-- The writes the wizard makes, and the permissions they need.
+         WRITE_SECURE_SETTINGS carries the device name, the provisioning bits
+         and the IME subtype; SET_KEYBOARD_LAYOUT carries the layout override;
+         CHANGE_CONFIGURATION carries the system locale; SET_TIME_ZONE carries
+         the timezone; MODIFY_DAY_NIGHT_MODE carries the theme; WRITE_SETTINGS
+         is what the locale's appop check resolves against; SET_WALLPAPER
+         carries the wallpaper; DEVICE_POWER raises the lock screen at the end.
+         The three privileged ones need an allowlist entry; the rest come with
+         the platform certificate. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
+    <uses-permission android:name="android.permission.SET_KEYBOARD_LAYOUT"/>
+    <uses-permission android:name="android.permission.CHANGE_CONFIGURATION"/>
+    <uses-permission android:name="android.permission.SET_TIME_ZONE"/>
+    <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE"/>
+    <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+    <uses-permission android:name="android.permission.SET_WALLPAPER"/>
+    <uses-permission android:name="android.permission.DEVICE_POWER"/>
+
+    <application
+        android:icon="@drawable/settings_applications_24"
+        android:label="@string/app_name"
+        android:theme="@style/AopcSetupWizardTheme">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:theme="@style/AopcSetupWizardTheme">
+            <!-- One filter, MAIN + HOME + DEFAULT + SETUP_WIZARD, priority 1.
+                 The wizard is the HOME activity while it is pending, so the
+                 framework launches it at systemReady and the port's lock screen
+                 stays down while the device is unprovisioned. It is also the one
+                 and only setup wizard for the framework: the stock Provision
+                 leaves the image, because the framework wants exactly one
+                 package with ACTION_MAIN + CATEGORY_SETUP_WIZARD. -->
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.HOME"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.SETUP_WIZARD"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

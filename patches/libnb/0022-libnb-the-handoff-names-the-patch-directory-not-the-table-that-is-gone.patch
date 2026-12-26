@@ -1,0 +1,26 @@
+From 4e278ecfa258e8c56a2331ae83d3afada89c5165 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:17:42 +0530
+Subject: [PATCH] libnb: the handoff names the patch directory, not the table
+ that is gone
+
+---
+ AMD-HANDOFF.md | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/AMD-HANDOFF.md b/AMD-HANDOFF.md
+index e13ba19..0b01f5e 100644
+--- a/AMD-HANDOFF.md
++++ b/AMD-HANDOFF.md
+@@ -561,7 +561,7 @@ proves nothing. That is exactly what happened the first time.
+ | what | where |
+ |---|---|
+ | the shim's source, the patch table, the engine | <https://github.com/SGNight/libnb> |
+-| the patch table in C++ | `src/houdini_17_39885_patches.cpp` |
++| the patch table in C++ | `src/patches/houdini_17_39885/` (one file per patch) |
+ | the patch engine | `src/patch_engine.cpp` |
+ | the shim (dlopen, patch, forward) | `src/main.cpp` |
+ | the offline gate that checks the table against a blob | `tools/check-patches.py` |
+-- 
+2.56.1
+

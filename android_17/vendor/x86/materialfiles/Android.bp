@@ -1,0 +1,15 @@
+// MaterialFiles APK as opaque preload data (NOT a system app -- see README).
+// Fetched, not committed: tools/fetch-apps.sh downloads the official v1.7.5
+// universal release into MaterialFiles.apk and hard-fails unless it hashes to
+// the sha256 in README, which holds the canonical pin.
+// prebuilt_etc copies the file byte-identical to /vendor/etc/preload/; it is
+// never registered as a package and never unpacked, so the upstream release
+// signature survives the build. The kati rule that bans APKs in
+// PRODUCT_COPY_FILES does not apply to Soong file modules.
+prebuilt_etc {
+    name: "MaterialFiles.preload",
+    src: "MaterialFiles.apk",
+    filename: "MaterialFiles.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}

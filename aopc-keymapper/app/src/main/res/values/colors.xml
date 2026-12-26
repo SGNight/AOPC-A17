@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material Green 800: the white controller glyph needs a background this dark to
+         stay legible under every launcher mask. -->
+    <color name="ic_launcher_background">#FF2E7D32</color>
+
+    <!--
+      The "Add Keymapping" button's yellow, and the ink on it.
+
+      It is the one colour in the app that is neither a status nor a Material role: the
+      owner asked for a button that cannot be mistaken for the launch button, and a yellow
+      one is that. Material's own Amber 500, with a dark ink: amber is a light colour, so
+      the label on it has to be dark to be read.
+    -->
+    <color name="add_mapping_yellow">#FFFFC107</color>
+    <color name="on_add_mapping_yellow">#FF1B1B1B</color>
+
+    <!--
+      The dots of the status strip.
+
+      A chip's text is a sentence and a sentence has to be read. The dot is the state, and
+      it is the part that can be taken in a glance: green for something running, amber for
+      something idle, red for something down or refusing work. They are Material's own
+      Green 600, Amber 600 and Red 600: dark enough to read on the dark chip, bright
+      enough to mean something.
+    -->
+    <color name="status_running">#FF43A047</color>
+    <color name="status_idle">#FFFB8C00</color>
+    <color name="status_stopped">#FFE53935</color>
+
+    <!--
+      Material 3's roles, taken from the platform's own role colours.
+
+      These are the exact resources the Compose shell reads: Material 3's
+      dynamicDarkColorScheme() resolves primary to android.R.color.system_primary_dark,
+      onSurface to system_on_surface_dark, surfaceContainerHigh to
+      system_surface_container_high_dark, and so on. Aliasing the same ids here means the
+      Game Manager and the desktop around it cannot drift apart: whatever the platform does
+      with its palette, both apps see the same value. The previous hard-coded baseline
+      (primary #D0BCFF) only matched the shell while the shell was also using the baseline.
+
+      THIS IS THE DAY HALF. The night half is values-night/colors.xml, and it is the same
+      roles with the platform's dark names. The app asks the platform for its dynamic
+      palette first (ui/Theme.kt), and these are the fallback for a device that has none,
+      and the colours the window chrome and the icons are drawn with either way.
+
+      The platform rewrites these names when the wallpaper changes: the device answers
+      #ff665789 for system_primary_light and #ffcec0ec for system_primary_dark, and both
+      of those came out of the wallpaper's palette, not out of a table here.
+    -->
+    <color name="md3_primary">@android:color/system_primary_light</color>
+    <color name="md3_on_primary">@android:color/system_on_primary_light</color>
+    <color name="md3_primary_container">@android:color/system_primary_container_light</color>
+    <color name="md3_on_primary_container">@android:color/system_on_primary_container_light</color>
+    <color name="md3_secondary">@android:color/system_secondary_light</color>
+    <color name="md3_on_secondary">@android:color/system_on_secondary_light</color>
+    <color name="md3_secondary_container">@android:color/system_secondary_container_light</color>
+    <color name="md3_on_secondary_container">@android:color/system_on_secondary_container_light</color>
+    <color name="md3_tertiary">@android:color/system_tertiary_light</color>
+    <color name="md3_on_tertiary">@android:color/system_on_tertiary_light</color>
+    <color name="md3_surface">@android:color/system_surface_light</color>
+    <color name="md3_on_surface">@android:color/system_on_surface_light</color>
+    <color name="md3_surface_variant">@android:color/system_surface_variant_light</color>
+    <color name="md3_on_surface_variant">@android:color/system_on_surface_variant_light</color>
+    <color name="md3_surface_container">@android:color/system_surface_container_light</color>
+    <color name="md3_surface_container_low">@android:color/system_surface_container_low_light</color>
+    <color name="md3_surface_container_high">@android:color/system_surface_container_high_light</color>
+    <color name="md3_surface_container_highest">@android:color/system_surface_container_highest_light</color>
+    <color name="md3_outline">@android:color/system_outline_light</color>
+    <color name="md3_outline_variant">@android:color/system_outline_variant_light</color>
+    <color name="md3_error">@android:color/system_error_light</color>
+    <color name="md3_on_error">@android:color/system_on_error_light</color>
+    <color name="md3_error_container">@android:color/system_error_container_light</color>
+    <color name="md3_on_error_container">@android:color/system_on_error_container_light</color>
+    <color name="md3_scrim">@android:color/system_scrim_light</color>
+
+    <!-- Ripple: MD3's state layer is on-surface at 8%. In the day half the on-surface is
+         a dark colour, so the layer is black at 8%: the same layer without having to
+         know which light it is. -->
+    <color name="md3_ripple">#14000000</color>
+    <!-- The scrim behind the editor: MD3 puts a 32% black scrim over the content
+         behind a modal surface. It is black in both halves. -->
+    <color name="md3_scrim_32">#52000000</color>
+</resources>

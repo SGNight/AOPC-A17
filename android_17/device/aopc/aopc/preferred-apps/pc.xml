@@ -1,0 +1,38 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<!-- Default home app for the PC target: Launcher3QuickStep, with the AOPC UI
+     taskbar/drawer/action-center plugin enabled over it. (SmartDock removed
+     2026-10-09.) -->
+<preferred-activities>
+    <item name="com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher" match="100000" set="2">
+        <set name="com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher" />
+        <set name="com.android.settings/.FallbackHome" />
+        <filter>
+            <action name="android.intent.action.MAIN" />
+            <cat name="android.intent.category.HOME" />
+            <cat name="android.intent.category.DEFAULT" />
+        </filter>
+    </item>
+    <!-- NO DEFAULT-BROWSER ENTRY HERE (2026-11-14). DuckDuckGo used to be named
+         below with set="2" (itself plus the WebView shell, because the WebView
+         shell also declares VIEW+BROWSABLE over http/https, and with set="1"
+         the result set changes, ComputerEngine drops the preferred filter
+         ("Result set changed, dropping preferred activity") and the user gets
+         a chooser instead of a default).
+
+         That mechanism cannot name a user app. AOSP's preferred-apps reader
+         (services/core/java/com/android/server/pm/Settings.java,
+         applyDefaultPreferredActivityLPw) sets the preferred component only
+         when it carries the SYSTEM flag: a third-party match is counted as
+         haveNonSys and the preference is silently dropped: no log, no
+         preferred activity, a chooser in front of every link. DuckDuckGo is a
+         user app now (preload data, pm-installed by aopc_preload.sh, so the
+         user can uninstall it), so the entry would be dead weight.
+
+         The default browser is the browser ROLE instead, which works for any
+         app: the role only asks that the holder has an exported activity for
+         VIEW+BROWSABLE over http (BrowserRoleBehavior), and DuckDuckGo has
+         one. aopc_preload.sh sets it after the install. The WebView shell
+         remains the fallback: when DuckDuckGo is uninstalled the role goes
+         with it and RoleManagerService hands the role to the one remaining
+         qualifying package. -->
+</preferred-activities>

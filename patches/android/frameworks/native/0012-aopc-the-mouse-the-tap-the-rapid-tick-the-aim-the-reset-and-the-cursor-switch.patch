@@ -1,0 +1,941 @@
+From 0e1190f105bcc2e37dbf12da1a1f07635ed9f8d4 Mon Sep 17 00:00:00 2001
+From: aopc <aopc@local>
+Date: Mon, 14 Dec 2026 11:08:27 +0530
+Subject: [PATCH] aopc: the mouse: the tap, the rapid tick, the aim, the reset and the cursor switch
+
+The mouse's own path through the dispatcher, in one piece: the click on the
+tablet's screen is a tap on the screen, the rapid tick takes the locks the
+other timers take, the mouse drives the aim the player is holding, a reset
+must not hand the game a key-up for a key-down it never saw, and the cursor
+switch is called without the mapper's lock.
+
+--- aopc: the click on the tablet's screen is a tap on the screen
+
+The port is a tablet, and a tablet is touched. An app that carries the port's
+identity is told that it is on a tablet, and the blindfold keeps the mouse out
+of the list of devices the app sees: the mouse is a device the app cannot even
+name. A click that arrives as a click is therefore a click the app cannot
+answer -- the player clicks the game's own button and the game does not
+answer.
+
+So the click is a tap, and the tap is injected under the port's own touch
+screen -- the tablet's panel -- so the app sees the tap from the device it
+believes it has. That is the step the touch screen's own patch pointed at: the
+panel carries no touches of its own yet, and feeding the touches through it
+makes the device's id and the touches the same id.
+
+Only the click is a tap. The mouse's movement is how the player looks around,
+and a movement that arrives as a touch is a drag on the screen, which a game
+reads as a swipe and not as a look. The movement is left alone.
+
+The switch is the blindfold: the port's own statement, per uid, that the app
+cannot see the mouse.
+
+    persist.aopc.emulator.<uid>.hide_input=1
+
+The uid is the window's own. The window under the pointer belongs to the app,
+and its owner is the uid the property is named after, so nothing is asked of
+the package manager: the dispatcher has no uid per connection, and the window
+already carries it.
+
+The four events of a click are one thing. The reader's order is the pointer
+down, the button press, the button release and the pointer up, and the release
+comes before the up. The tap ends when the pointer comes up and the click ends
+when both have been seen: a flag that ended the click on the release would
+leave the finger down on the screen for good.
+
+The map's own game is the map's. While the look is in force the click is the
+fire, and the map taps where its layout says it does, so the tap steps aside
+there. One click, one tap.
+
+Change-Id: Iaf7d73487c1a2de518087980a2220b6370914c6a
+
+--- aopc: the rapid tick takes the locks the other timers take
+
+The timer thread runs an action with the mapper's lock released, so
+every action takes the locks itself. The rapid fire's second action did
+not: it called back into the engine with nothing held.
+
+That is a read of the pointer map and the timer list while the input
+thread is changing them, and it is an injection without the injection
+lock, so the dispatcher can see two streams at once and refuse the
+gesture as inconsistent. The vector of timers can be reallocated under
+the other thread while this one walks it.
+
+The action takes the two locks now, like every other timer action in the
+file.
+
+Change-Id: Ia6118c1bb1e05a7c3cd9b258e0503d3daa26383c
+
+--- aopc: the mouse drives the aim the player is holding
+
+A layout may carry two aim controls: one on the left of the screen and
+one on the right, or the same key in two places. The POV and the free
+look keep the first one in the layout; the aim kept the last, and the
+mouse drove only that one.
+
+So with two aims, holding the first one put its finger down and the
+mouse dragged the second -- and put a finger on it as well, because
+the mouse's own path puts the aim's finger down when it is not down
+yet. The aim the player was holding sat still and a touch appeared on
+a control nobody was touching.
+
+Every aim is kept now, and the mouse drives the one whose key is held:
+the first aim in the layout when none of them is.
+
+The aim's idle re-seat is one chain per aim as well. The chain re-arms
+itself every 150 ms, and every press of the aim key started another
+one, so N presses left N chains and the camera was re-seated N times
+often -- the game sees the gesture restart N times as often.
+
+Change-Id: Ie02f20f3fb553a5c6ebc2a5a85e4c52e1a9504d4
+
+--- aopc: a reset must not hand the game a key-up for a key-down it never saw
+
+The mapper eats the key presses a layout claims, so the game never
+sees them. A reset -- a new layout, a focus change, the mapper being
+switched off, HOME -- forgets which keys were held, and the release
+that comes after it found no record of the press and was passed on.
+
+So the game got a key-up with no key-down under it, landing in whatever
+window had the focus by then. A game that tracks its held keys sees a
+release for a press it never got.
+
+The keys that were down are remembered across the reset now, and the
+release is eaten exactly once.
+
+Change-Id: I485a58d06498716b380e342d96b62e6c67a51e2c
+
+--- aopc: the cursor switch is called without the mapper's lock
+
+The switch that hides the system cursor is the display's own call: it
+takes the pointer choreographer's lock and starts a fade. It was called
+with the mapper's lock held, from the input thread, from the binder
+threads and from the timer thread.
+
+So the dispatcher's hot path waited for a fade every time the look
+started or stopped, and the timer thread could wait for the display
+while holding the lock the input thread wants -- the two locks in the
+wrong order.
+
+The header's own rule is that a foreign callback is called without the
+lock, and the observer is called that way. The switch is marked under
+the lock and called by the timer thread without it.
+
+Change-Id: I88e85a01a3159cf9d2a95e64d3e4913f20193084
+---
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 135 ++++++++-
+ services/inputflinger/dispatcher/GameKeyMapper.h   |  53 ++++
+ .../inputflinger/dispatcher/InputDispatcher.cpp    | 324 +++++++++++++++++++--
+ services/inputflinger/dispatcher/InputDispatcher.h |  49 ++++
+ 4 files changed, 523 insertions(+), 38 deletions(-)
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index d48174487b5..023d1d49ad0 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -412,6 +412,15 @@ struct GameKeyMapper::Config {
+     /** The pointer each stick owns. All of its direction keys share it. */
+     int32_t stickPointerId[2] = {0, 0};
+     Binding* aim = nullptr;
++    /**
++     * Every aim in the layout, in the order the layout names them.
++     *
++     * <p>The mouse drives the one the player is holding, and the first one when none of
++     * them is held. Only the first one used to be kept, and the last one in the layout won
++     * over it: the mouse then drove an aim the player was not touching, and put a finger
++     * on it as well.
++     */
++    std::vector<Binding*> aims;
+     /** The POV binding: the touch that looks around. The first one in the layout wins. */
+     Binding* pov = nullptr;
+     /**
+@@ -1035,7 +1044,14 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         // them. The deque keeps the pointers below valid as the layout grows.
+         config->byCode[binding.code].push_back(binding);
+         if (binding.type == BindingType::Aim) {
+-            config->aim = &config->byCode.find(binding.code)->second.back();
++            Binding* aim = &config->byCode.find(binding.code)->second.back();
++            config->aims.push_back(aim);
++            if (config->aim == nullptr) {
++                // The first aim is the one the mouse drives when the player is holding
++                // none of them. The last one used to win here, and the mouse drove an aim
++                // the player was not touching.
++                config->aim = aim;
++            }
+         }
+         if (binding.type == BindingType::Pov && config->pov == nullptr) {
+             config->pov = &config->byCode.find(binding.code)->second.back();
+@@ -1244,6 +1260,15 @@ bool GameKeyMapper::onKey(const KeyEvent& event) {
+     return held != mDown.end() && held->second;
+ }
+ 
++bool GameKeyMapper::takesMouseFor(const std::string& package) {
++    std::lock_guard<std::mutex> lock(mMutex);
++    if (!mEnabled || mActivePackage.empty() || mActivePackage != package) {
++        return false;
++    }
++    // The look is in force: the view follows the mouse and the buttons are the map's.
++    return mPovDown;
++}
++
+ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy,
+                               const std::string& underPackage) {
+     std::lock_guard<std::mutex> injectLock(mInjectMutex);
+@@ -1360,7 +1385,7 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy,
+         }
+         case AMOTION_EVENT_ACTION_HOVER_MOVE:
+         case AMOTION_EVENT_ACTION_MOVE: {
+-            const Binding* aim = config->aim;
++            const Binding* aim = aimBindingLocked(*config);
+             // The POV moves while it is down, whatever the aim is doing; the aim moves while
+             // its key is held. The mouse movement is not a key that comes up, so an aim bound
+             // to it would take the mouse for good: the cursor would never move again. The
+@@ -1552,9 +1577,14 @@ bool GameKeyMapper::onKeyLocked(const Config& config, int32_t code, bool down, i
+             // the next press of it must not be taken for a repeat of this one.
+             mDown.erase(code);
+             mFired.erase(code);
++            // The key is not ours, so its release is not ours either.
++            mSwallowed.erase(code);
+             return false;
+         }
+         mDown[code] = true;
++        // The key is ours again: the record of a press the mapper ate before a reset is
++        // stale, and this press is the one whose release has to be eaten.
++        mSwallowed.erase(code);
+         // The free look is a toggle, and one press toggles it once. The latch is flipped here
+         // and not in the binding, because the engine fires every binding a code owns: a key
+         // with two free looks in it would toggle the latch twice and leave the view exactly
+@@ -1582,8 +1612,10 @@ bool GameKeyMapper::onKeyLocked(const Config& config, int32_t code, bool down, i
+         return true;
+     }
+     if (held == mDown.end() || !held->second) {
+-        // A release whose press was consumed before a reset.
+-        return false;
++        // A release whose press was consumed before a reset. The game never saw that press,
++        // so it must not see this release either: a release without a press is a key-up for
++        // a key-down that never happened. The release is eaten exactly once.
++        return mSwallowed.erase(code) > 0;
+     }
+     mDown[code] = false;
+     const auto fired = mFired.find(code);
+@@ -1955,6 +1987,16 @@ void GameKeyMapper::rapidStepLocked(const Binding& binding, uint64_t runId) {
+         }
+         const uint64_t next = scheduleLocked(std::max(1, binding.ms - RAPID_DOWN_MS),
+                                              [this, binding, runId] {
++                                                 // The tick takes the locks the other timer
++                                                 // actions take. The timer thread runs an
++                                                 // action with the lock released, so an action
++                                                 // that does not take them reads the pointer map
++                                                 // and the timer list while the input thread is
++                                                 // changing them -- and it injects without the
++                                                 // injection lock, so the dispatcher can see two
++                                                 // streams at once.
++                                                 std::lock_guard<std::mutex> injectLock(mInjectMutex);
++                                                 std::lock_guard<std::mutex> lock(mMutex);
+                                                  rapidStepLocked(binding, runId);
+                                              });
+         mRapidRuns[binding.pointerId].timerId = next;
+@@ -2084,11 +2126,27 @@ void GameKeyMapper::swipeLocked(const Binding& binding) {
+ }
+ 
+ void GameKeyMapper::scheduleAimIdleLocked(const Binding& binding) {
+-    scheduleLocked(AIM_IDLE_MS, [this, binding] {
++    // One chain per aim. A second press of the same key must not start a second one: two
++    // chains re-seat the camera twice as often, and the game sees the gesture restart twice
++    // as often for as long as the key is held.
++    if (mAimIdleTimers.count(binding.pointerId) != 0) {
++        return;
++    }
++    armAimIdleLocked(binding);
++}
++
++void GameKeyMapper::armAimIdleLocked(const Binding& binding) {
++    const uint64_t id = scheduleLocked(AIM_IDLE_MS, [this, binding] {
+         std::lock_guard<std::mutex> injectLock(mInjectMutex);
+         std::lock_guard<std::mutex> lock(mMutex);
++        const auto it = mAimIdleTimers.find(binding.pointerId);
++        if (it == mAimIdleTimers.end()) {
++            return; // the chain was stopped
++        }
+         if (mAimKeyCodes.empty() || mPointers.count(binding.pointerId) == 0) {
+-            return; // the aim was released in the meantime
++            // The aim was released in the meantime: the chain is over.
++            mAimIdleTimers.erase(it);
++            return;
+         }
+         if (nowMs() - mLastMouseAt >= AIM_IDLE_MS && (mOffX != 0.f || mOffY != 0.f)) {
+             // Re-seat on the anchor. An UP is not a motion, so the game's camera does not jump
+@@ -2098,8 +2156,27 @@ void GameKeyMapper::scheduleAimIdleLocked(const Binding& binding) {
+             mOffX = 0.f;
+             mOffY = 0.f;
+         }
+-        scheduleAimIdleLocked(binding);
++        // The next tick. The chain holds one timer at a time, so the map carries the id of
++        // the timer that is in flight.
++        armAimIdleLocked(binding);
+     });
++    mAimIdleTimers[binding.pointerId] = id;
++}
++
++/**
++ * The aim the mouse drives.
++ *
++ * <p>It is the aim whose key the player is holding, and the first aim in the layout when
++ * none of them is held. The aims were not told apart before: the last one in the layout won,
++ * so the mouse drove an aim the player was not touching, and put a finger on it as well.
++ */
++const Binding* GameKeyMapper::aimBindingLocked(const Config& config) const {
++    for (const Binding* candidate : config.aims) {
++        if (mAimKeyCodes.count(candidate->code) != 0) {
++            return candidate;
++        }
++    }
++    return config->aim;
+ }
+ 
+ /**
+@@ -2129,8 +2206,27 @@ void GameKeyMapper::setCursorVisibleLocked(bool visible) {
+         return;
+     }
+     mCursorVisible = visible;
+-    if (mCursorSwitch) {
+-        mCursorSwitch(visible);
++    // The switch is called by the timer thread, without the mapper's lock: it is the
++    // display's own call, and it takes the pointer choreographer's lock while it fades the
++    // pointer. Calling it here would put the input thread behind the fade.
++    mCursorSwitchPending = true;
++}
++
++void GameKeyMapper::flushCursorSwitch() {
++    std::function<void(bool)> switcher;
++    bool visible = false;
++    {
++        std::lock_guard<std::mutex> lock(mMutex);
++        if (!mCursorSwitchPending) {
++            return;
++        }
++        mCursorSwitchPending = false;
++        switcher = mCursorSwitch;
++        visible = mCursorVisible;
++    }
++    // The lock is released: the switch is the display's own call.
++    if (switcher) {
++        switcher(visible);
+     }
+ }
+ 
+@@ -2227,7 +2323,7 @@ void GameKeyMapper::onMouseMoveLocked(const Config& config, float dxPx, float dy
+         movePovLocked(*look, dxPx, dyPx);
+         return;
+     }
+-    const Binding* aim = config.aim;
++    const Binding* aim = aimBindingLocked(config);
+     if (aim == nullptr) {
+         return;
+     }
+@@ -2409,6 +2505,13 @@ void GameKeyMapper::resetStateLocked() {
+         mDownTime = 0;
+     }
+     mDirty = false;
++    // The keys that were down are remembered: the mapper ate their presses, so their
++    // releases have to be eaten too.
++    for (const auto& entry : mDown) {
++        if (entry.second) {
++            mSwallowed.insert(entry.first);
++        }
++    }
+     mDown.clear();
+     mFired.clear();
+     mRapidRuns.clear();
+@@ -2420,6 +2523,9 @@ void GameKeyMapper::resetStateLocked() {
+     mStickSlideRun.clear();
+     std::fill(mAxisState.begin(), mAxisState.end(), 0.f);
+     mAimKeyCodes.clear();
++    // The idle chains go with the timers: they are cancelled above, and a chain that is
++    // left in the map would keep a later press from starting a new one.
++    mAimIdleTimers.clear();
+     mOffX = 0.f;
+     mOffY = 0.f;
+     mPovDown = false;
+@@ -2729,6 +2835,9 @@ void GameKeyMapper::timerLoop() {
+             // a binder call made with the lock held would put the dispatcher's hot path
+             // behind the app.
+             lock.unlock();
++            // The cursor switch is the display's own call, so it is made with the lock
++            // released.
++            flushCursorSwitch();
+             pushState();
+             lock.lock();
+             continue;
+@@ -2748,6 +2857,9 @@ void GameKeyMapper::timerLoop() {
+             // a binder call made with the lock held would put the dispatcher's hot path
+             // behind the app.
+             lock.unlock();
++            // The cursor switch is the display's own call, so it is made with the lock
++            // released.
++            flushCursorSwitch();
+             pushState();
+             lock.lock();
+             continue;
+@@ -2767,6 +2879,9 @@ void GameKeyMapper::timerLoop() {
+                 timer.action();
+             }
+         }
++        // The cursor switch is the display's own call, so it is made with the lock
++        // released.
++        flushCursorSwitch();
+         // The push takes the lock itself, so it has to happen with the lock released:
+         // a binder call made with the lock held would put the dispatcher's hot path
+         // behind the app.
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index 0b3f899a81c..50a44eb4b6b 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -255,6 +255,19 @@ public:
+     bool onMotion(const MotionEvent& event, float rawDx, float rawDy,
+                   const std::string& underPackage = std::string());
+ 
++    /**
++     * Whether the mapper takes the mouse over a package right now.
++     *
++     * <p>The mapper's buttons are the map's only while the look is in force: the view
++     * follows the mouse and the click is the fire, and the map taps where its layout
++     * says. Outside the look the mouse belongs to the player, and a click on the tablet's
++     * screen is a tap on the screen -- the port's own rule, which the dispatcher applies.
++     *
++     * <p>The answer is asked with the state lock held and the dispatcher's own lock
++     * released, like every other question the mapper is asked.
++     */
++    bool takesMouseFor(const std::string& package);
++
+     // -------------------------------------------------------------------------------------------
+     // Wiring.
+     // -------------------------------------------------------------------------------------------
+@@ -470,6 +483,15 @@ private:
+     void updatePovLocked(const Config& config);
+     /** Shows or hides the cursor, once per change. */
+     void setCursorVisibleLocked(bool visible);
++    /**
++     * Calls the cursor switch, without the mapper's lock.
++     *
++     * <p>The switch is the display's own: it takes the pointer choreographer's lock and
++     * starts a fade. It is called with the mapper's lock released, like the observer is, so
++     * the input thread is not held up by a fade and the timer thread does not wait for the
++     * display while holding the lock the input thread wants.
++     */
++    void flushCursorSwitch();
+     void movePovLocked(const Binding& pov, float dxPx, float dyPx);
+     /**
+      * The room the look has: how far it may travel from the anchor, across and up.
+@@ -505,7 +527,16 @@ private:
+     /** Whether the chain of steps this run belongs to is still the current one. */
+     bool isCurrentTimelineRunLocked(int32_t pointerId, uint64_t runId) const;
+     void swipeLocked(const Binding& binding);
++    /** Starts the aim's idle chain, unless it is already running. */
+     void scheduleAimIdleLocked(const Binding& binding);
++    /** Queues the aim's next idle tick, and the one after it. */
++    void armAimIdleLocked(const Binding& binding);
++    /**
++     * The aim the mouse drives: the one whose key the player is holding.
++     *
++     * <p>It is the first aim in the layout when none of them is held.
++     */
++    const Binding* aimBindingLocked(const Config& config) const;
+     void updateJoystickLocked(const Config& config, const Binding& binding);
+ 
+     /**
+@@ -714,6 +745,15 @@ private:
+ 
+     /** Keys that are currently held, so a repeat or a stray release cannot invert a stick. */
+     std::map<int32_t, bool> mDown;
++    /**
++     * The keys whose press the mapper ate and whose release has not come yet.
++     *
++     * <p>A reset lets go of every finger, and it forgets which keys were down. The game
++     * never saw their presses, so it must not see their releases either: a release without
++     * a press is a key-up for a key-down that never happened. The fact is kept across the
++     * reset, and the release that comes is eaten exactly once.
++     */
++    std::set<int32_t> mSwallowed;
+     /**
+      * Which bindings each held key actually fired, by their index in the key's list.
+      *
+@@ -768,6 +808,14 @@ private:
+     /** The mouse anchor, offset while it is used as an aim control. */
+     /** The keys that are holding the aim down: the same counting as the POV's. */
+     std::set<int32_t> mAimKeyCodes;
++    /**
++     * The idle re-seat chain of every aim, by the pointer the aim owns.
++     *
++     * <p>One chain per aim. A second press of the same key must not start a second one:
++     * two chains re-seat the camera twice as often, and the game sees the gesture restart
++     * twice as often for as long as the key is held.
++     */
++    std::map<int32_t, uint64_t> mAimIdleTimers;
+     float mOffX = 0.f;
+     float mOffY = 0.f;
+ 
+@@ -793,6 +841,11 @@ private:
+     bool mLookLatched = false;
+     /** Hides or shows the system cursor: the switch the native input manager hands down. */
+     std::function<void(bool)> mCursorSwitch;
++    /**
++     * Whether the cursor switch still has to be called: the state changed and nothing has
++     * called it yet. It is called by the timer thread, without the lock.
++     */
++    bool mCursorSwitchPending = false;
+     /** Whether the cursor is hidden right now. */
+     bool mCursorVisible = true;
+     /**
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index e4d66280d12..a2adc4b87dd 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -33,6 +33,7 @@
+ #include <log/log_event_list.h>
+ #include <openssl/mem.h>
+ #include <private/android_filesystem_config.h>
++#include <sys/system_properties.h>
+ #include <unistd.h>
+ #include <utils/StrongPointer.h>
+ #include <utils/Trace.h>
+@@ -64,6 +65,14 @@
+ #include "ProtoLog.h"
+ #include "trace/InputTracer.h"
+ 
++// The port's own touch screen: the tablet's panel. The framework made it with this name,
++// and the name is watched (persist.aopc.touchscreen_name), so the device is made again
++// when it changes and the id has to be looked up again with the devices.
++namespace {
++constexpr char AOPC_TOUCHSCREEN_NAME[] = "Samsung SM-X910 Touchscreen";
++constexpr char AOPC_TOUCHSCREEN_NAME_PROPERTY[] = "persist.aopc.touchscreen_name";
++} // namespace
++
+ #define INDENT "  "
+ #define INDENT2 "    "
+ #define INDENT3 "      "
+@@ -4940,6 +4949,10 @@ void InputDispatcher::notifyInputDevicesChanged(const NotifyInputDevicesChangedA
+         resetKeyRepeatLocked();
+         mInputDevices = args.inputDeviceInfos;
+         kinds = classifyDevices(mInputDevices);
++        // AOPC: the port's own touch screen, the tablet's panel. The tap a mouse's click
++        // becomes is injected under it, so the app sees the tap from the device it believes
++        // it has.
++        mAopcTouchScreenDeviceId = aopcTouchScreenDeviceIdLocked();
+     }
+     // Outside the lock on purpose: the mapper may be injecting while it holds its own lock,
+     // and the injection takes this lock. Two locks taken in opposite orders would deadlock.
+@@ -5171,33 +5184,49 @@ void InputDispatcher::notifyMotion(const NotifyMotionArgs& args) {
+             }
+         }
+ 
+-        if (mGameKeyMapper != nullptr) {
+-            // The mouse is the one input that has to be read here: relative motion has to be
+-            // consumed while the event still carries its deltas.
+-            ui::Transform displayTransform = mWindowInfos.getDisplayTransform(args.displayId);
+-
+-            // The mapper reads the mouse before the event is queued, so it sees every click on
+-            // the display -- the ones aimed at the mapper's own bar and at the editor's board
+-            // as well as the ones aimed at the game. The window under the pointer says which
+-            // is which, and the mapper is only allowed to swallow the click that belongs to
+-            // the game it maps.
+-            //
+-            // The cursor position is the pointer's own, in display coordinates, and it is only
+-            // filled for the devices that have one: a mouse has it, a finger does not.
+-            std::string underPackage;
+-            if (isFromSource(args.source, AINPUT_SOURCE_CLASS_POINTER) &&
+-                !isFromSource(args.source, AINPUT_SOURCE_TOUCHSCREEN) &&
+-                args.xCursorPosition > 0.f && args.yCursorPosition > 0.f) {
+-                const sp<WindowInfoHandle> under = mWindowInfos.findTouchedWindowAt(
+-                        args.displayId, args.xCursorPosition, args.yCursorPosition,
+-                        /*isStylus=*/false);
+-                if (under != nullptr) {
+-                    underPackage = under->getInfo()->packageName;
+-                }
++        // The mouse is the one input that has to be read here: relative motion has to be
++        // consumed while the event still carries its deltas.
++        ui::Transform displayTransform = mWindowInfos.getDisplayTransform(args.displayId);
++
++        // The mapper reads the mouse before the event is queued, so it sees every click on
++        // the display -- the ones aimed at the mapper's own bar and at the editor's board
++        // as well as the ones aimed at the game. The window under the pointer says which
++        // is which, and the mapper is only allowed to swallow the click that belongs to
++        // the game it maps.
++        //
++        // The port's own rule needs the same answer: a click on a game that cannot see
++        // the mouse is a tap on that game's screen.
++        //
++        // The cursor position is the pointer's own, in display coordinates, and it is only
++        // filled for the devices that have one: a mouse has it, a finger does not.
++        std::string underPackage;
++        int32_t underUid = -1;
++        if (isFromSource(args.source, AINPUT_SOURCE_CLASS_POINTER) &&
++            !isFromSource(args.source, AINPUT_SOURCE_TOUCHSCREEN) &&
++            MotionEvent::isValidCursorPosition(args.xCursorPosition, args.yCursorPosition)) {
++            const sp<WindowInfoHandle> under = mWindowInfos.findTouchedWindowAt(
++                    args.displayId, args.xCursorPosition, args.yCursorPosition,
++                    /*isStylus=*/false);
++            if (under != nullptr) {
++                underPackage = under->getInfo()->packageName;
++                // The window's owner is the app that owns it, and the blindfold's property
++                // is named after that uid. The window knows it; the package manager does
++                // not have to be asked.
++                underUid = static_cast<int32_t>(under->getInfo()->ownerUid.val());
+             }
++        }
+ 
+-            mLock.unlock();
++        mLock.unlock();
+ 
++        // AOPC: a click on the tablet's screen is a tap on the screen.
++        //
++        // The tap is injected here, before the mapper is asked, so the mapper still sees
++        // the click it may have bound. The mapper's answer is not the tap's: the tap is
++        // the port's own rule, and it is the mapper that steps aside when the look is in
++        // force and the click is the map's fire.
++        const bool aopcTap = aopcMouseTap(args, underPackage, underUid);
++
++        if (mGameKeyMapper != nullptr) {
+             MotionEvent event;
+             event.initialize(args.id, args.deviceId, args.source, args.displayId, INVALID_HMAC,
+                              args.action, args.actionButton, ftl::Flags<MotionFlag>(args.flags),
+@@ -5212,12 +5241,21 @@ void InputDispatcher::notifyMotion(const NotifyMotionArgs& args) {
+                                          underPackage)) {
+                 return; // event was consumed by the game key mapper
+             }
++        }
+ 
+-            mLock.lock();
++        if (aopcTap) {
++            // The tap is the click: the click itself does not reach the app.
++            return;
+         }
+ 
++        mLock.lock();
++
+         if (shouldSendMotionToInputFilterLocked(args)) {
+-            ui::Transform displayTransform = mWindowInfos.getDisplayTransform(args.displayId);
++            // The transform is read again here, under the lock, and it is named apart from
++            // the one above: the two are the same expression, and a name that shadows the
++            // other one is an error the tree's own flags stop the build for
++            // (-Werror -Wshadow).
++            ui::Transform filterTransform = mWindowInfos.getDisplayTransform(args.displayId);
+ 
+             mLock.unlock();
+ 
+@@ -5225,9 +5263,9 @@ void InputDispatcher::notifyMotion(const NotifyMotionArgs& args) {
+             event.initialize(args.id, args.deviceId, args.source, args.displayId, INVALID_HMAC,
+                              args.action, args.actionButton, args.flags,
+                              AMOTION_EVENT_EDGE_FLAG_NONE, args.metaState, args.buttonState,
+-                             args.classification, displayTransform, args.xPrecision,
++                             args.classification, filterTransform, args.xPrecision,
+                              args.yPrecision, args.xCursorPosition, args.yCursorPosition,
+-                             displayTransform, args.downTime, args.eventTime,
++                             filterTransform, args.downTime, args.eventTime,
+                              args.getPointerCount(), args.pointerProperties.data(),
+                              args.pointerCoords.data());
+ 
+@@ -5407,6 +5445,236 @@ bool InputDispatcher::injectGameKeyMapperEvent(const MotionEvent& event) {
+             InputEventInjectionResult::SUCCEEDED;
+ }
+ 
++/**
++ * A click on the tablet's screen is a tap on the screen.
++ *
++ * <p>The port is a tablet, and a tablet is touched, not clicked. The apps that carry the
++ * port's identity are told that they are on a tablet, and they are blind to the mouse: the
++ * blindfold keeps the mouse and the keys out of the list of devices they see, so the mouse
++ * is a device they cannot even name. A click that arrives as a click is therefore a click
++ * that does nothing -- the player clicks the game's own button and the game does not answer.
++ *
++ * <p>So the click is a tap, and the tap is injected under the port's own touch screen -- the
++ * tablet's panel -- so the app sees the tap from the device it believes it has.
++ *
++ * <p>Only the click is a tap. The mouse's movement is how the player looks around, and a
++ * movement that arrives as a touch is a drag on the screen, which the game would read as a
++ * swipe and not as a look.
++ *
++ * <p>The switch is the blindfold: the app that cannot see the mouse is the app whose clicks
++ * are taps. The property is read the way the app reads it, and the other fork's name is
++ * read as well.
++ *
++ * <p>The four events of a click are one thing. The pointer goes down, the button goes down,
++ * the pointer comes up and the button comes up, and they are the tap: the first one starts
++ * it and the third one ends it. The click itself does not reach the app, so the app sees a
++ * tap and not half a click.
++ */
++bool InputDispatcher::aopcMouseTap(const NotifyMotionArgs& args, const std::string& underPackage,
++                                   int32_t underUid) {
++    // Only the mouse, and only on the display the panel is on: the panel is the built-in
++    // screen, and a click on another display has no panel to land on.
++    //
++    // The touchpad's own taps are the desktop's: they are a gesture on the desk and not a
++    // click on the screen, and the port's rule is about the screen.
++    if (!isFromSource(args.source, AINPUT_SOURCE_CLASS_POINTER) ||
++        isFromSource(args.source, AINPUT_SOURCE_TOUCHSCREEN) ||
++        isFromSource(args.source, AINPUT_SOURCE_TOUCHPAD) ||
++        args.displayId != ui::LogicalDisplayId::DEFAULT) {
++        return false;
++    }
++    const int32_t action = args.action & AMOTION_EVENT_ACTION_MASK;
++    if (action == AMOTION_EVENT_ACTION_DOWN) {
++        // A click that never ended -- the mouse was taken away -- leaves the flags up, and
++        // the click that starts here is a new one.
++        if (mAopcClickOurs) {
++            mAopcClickOurs = false;
++            mAopcTapDown = false;
++            mAopcButtonReleased = false;
++        }
++        // The DOWN says which button is down. The primary one is the one that taps; the
++        // others are the map's business (the aim, the look), and they are not taps.
++        if ((args.buttonState & AMOTION_EVENT_BUTTON_PRIMARY) == 0) {
++            return false;
++        }
++        // The app under the pointer has to be one that cannot see the mouse. An app that
++        // can see it takes the click as a click, and the click is its own.
++        if (underUid <= 0 || !aopcUidIsBlindToMouse(underUid)) {
++            return false;
++        }
++        // The map's own game is the map's: while the look is in force the click is the
++        // fire, and the map taps where the layout says it does. Two taps for one click
++        // would be two taps in the game.
++        if (mGameKeyMapper != nullptr && mGameKeyMapper->takesMouseFor(underPackage)) {
++            return false;
++        }
++        mAopcTapDownTime = args.eventTime;
++        mAopcTapX = args.xCursorPosition;
++        mAopcTapY = args.yCursorPosition;
++        if (!aopcInjectTap(AMOTION_EVENT_ACTION_DOWN, mAopcTapX, mAopcTapY, mAopcTapDownTime,
++                           args.eventTime)) {
++            // The port has no touch screen to tap with, so the click is not a tap and it
++            // is the player's own again.
++            return false;
++        }
++        mAopcClickOurs = true;
++        mAopcTapDown = true;
++        mAopcButtonReleased = false;
++        LOG(INFO) << "InputDispatcher: the click on " << underPackage << " is a tap at ("
++                   << mAopcTapX << ", " << mAopcTapY << ")";
++        return true;
++    }
++    if (!mAopcClickOurs) {
++        return false;
++    }
++    // The rest of the click. The tap is the click, so the click itself does not reach the
++    // app -- not the button press, not the pointer up, not the button release.
++    //
++    // The reader's order is the button release first and the pointer up after it, and the
++    // two are counted apart: the tap ends when the pointer comes up, and the click ends
++    // when both have been seen.
++    if (action == AMOTION_EVENT_ACTION_BUTTON_PRESS) {
++        // The press is part of the click, and the tap is the click: the press itself does
++        // not reach the app.
++        return true;
++    }
++    if (action == AMOTION_EVENT_ACTION_UP) {
++        if (mAopcTapDown) {
++            mAopcTapDown = false;
++            // The tap ends where it began: a tap does not move, and the pointer may have
++            // drifted while the button was down.
++            aopcInjectTap(AMOTION_EVENT_ACTION_UP, mAopcTapX, mAopcTapY, mAopcTapDownTime,
++                          args.eventTime);
++        }
++        if (mAopcButtonReleased) {
++            mAopcClickOurs = false;
++        }
++        return true;
++    }
++    if (action == AMOTION_EVENT_ACTION_BUTTON_RELEASE) {
++        mAopcButtonReleased = true;
++        if (!mAopcTapDown) {
++            // The pointer is already up: the click is over.
++            mAopcClickOurs = false;
++        }
++        return true;
++    }
++    if (action == AMOTION_EVENT_ACTION_CANCEL) {
++        mAopcClickOurs = false;
++        mAopcButtonReleased = true;
++        if (mAopcTapDown) {
++            mAopcTapDown = false;
++            aopcInjectTap(AMOTION_EVENT_ACTION_CANCEL, mAopcTapX, mAopcTapY, mAopcTapDownTime,
++                          args.eventTime);
++        }
++        return true;
++    }
++    // The movement and the hover that follow the click are the player's own, and they are
++    // not part of the click: they reach the app as they are.
++    return false;
++}
++
++/**
++ * Whether the app is blind to the mouse.
++ *
++ * <p>The blindfold is a property per uid: the port's own statement that the app sees the
++ * tablet's touch screen and nothing else. The other fork's name is read as well, so a
++ * script written for it works here too.
++ *
++ * <p>The uid is the window's own, and the property is read the way the app reads it. The
++ * read is a shared memory read: the property service is not asked, and the dispatcher's
++ * lock is not held while it happens.
++ */
++bool InputDispatcher::aopcUidIsBlindToMouse(int32_t uid) const {
++    // The app's own rule: an app below the system uid is not an app, and it is not
++    // blindfolded.
++    if (uid < 10000) {
++        return false;
++    }
++    const std::string uidName = std::to_string(uid);
++    char value[PROP_VALUE_MAX] = {};
++    __system_property_get(("persist.aopc.emulator." + uidName + ".hide_input").c_str(), value);
++    if (value[0] == '1' && value[1] == '\0') {
++        return true;
++    }
++    __system_property_get(("persist.teambr.emulator." + uidName + ".hide_input").c_str(), value);
++    return value[0] == '1' && value[1] == '\0';
++}
++
++/**
++ * Injects the tap under the port's own touch screen.
++ *
++ * <p>The event is flagged as filtered, so it keeps the touch screen's own device id, and it
++ * is passed to the user because that is what a finger on the screen is. The tool is a
++ * finger, and the position is the pointer's own, in display coordinates.
++ */
++bool InputDispatcher::aopcInjectTap(int32_t action, float x, float y, nsecs_t downTime,
++                                     nsecs_t eventTime) {
++    int32_t deviceId = -1;
++    {
++        std::scoped_lock _l(mLock);
++        deviceId = mAopcTouchScreenDeviceId;
++    }
++    if (deviceId < 0) {
++        // The port has no touch screen yet: there is nothing to tap with.
++        return false;
++    }
++    PointerProperties properties;
++    properties.id = 0;
++    properties.toolType = ToolType::FINGER;
++    PointerCoords coords;
++    coords.clear();
++    coords.setAxisValue(AMOTION_EVENT_AXIS_X, x);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_Y, y);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_PRESSURE, 1.f);
++    coords.setAxisValue(AMOTION_EVENT_AXIS_SIZE, 1.f);
++    // A cancel has to say that it is one. The dispatcher refuses an ACTION_CANCEL that
++    // comes without the flag, and a refused cancel never releases the finger: the pointer
++    // stays down in the dispatcher's own view of the stream, and every later press on that
++    // stream is refused as an inconsistent one.
++    ftl::Flags<MotionFlag> flags;
++    if (action == AMOTION_EVENT_ACTION_CANCEL) {
++        flags |= MotionFlag::CANCELED;
++    }
++    MotionEvent event;
++    event.initialize(InputEvent::nextId(), deviceId, AINPUT_SOURCE_TOUCHSCREEN,
++                     ui::LogicalDisplayId::DEFAULT, /*hmac=*/{}, action, /*actionButton=*/0, flags,
++                     /*edgeFlags=*/0, /*metaState=*/0, /*buttonState=*/0,
++                     MotionClassification::NONE, /*transform=*/ui::Transform(),
++                     /*xPrecision=*/1.f, /*yPrecision=*/1.f, /*xCursorPosition=*/0.f,
++                     /*yCursorPosition=*/0.f, /*rawTransform=*/ui::Transform(), downTime, eventTime,
++                     /*pointerCount=*/1, &properties, &coords);
++    return injectGameKeyMapperEvent(event);
++}
++
++/**
++ * The port's own touch screen: the tablet's panel.
++ *
++ * <p>It is the device that reports a touch screen's sources, and the framework made it with
++ * the port's own name -- the name is watched, so the device is made again when it changes,
++ * and the id has to be looked up with the devices and not kept.
++ */
++int32_t InputDispatcher::aopcTouchScreenDeviceIdLocked() const {
++    // The name the framework gave the panel is the property's, and the property can change
++    // it on a running port: the device is made again, and it gets a new id.
++    char value[PROP_VALUE_MAX] = {};
++    __system_property_get(AOPC_TOUCHSCREEN_NAME_PROPERTY, value);
++    const std::string name = (value[0] != '\0') ? value : AOPC_TOUCHSCREEN_NAME;
++    int32_t fallback = -1;
++    for (const InputDeviceInfo& info : mInputDevices) {
++        if (!isFromSource(info.getSources(), AINPUT_SOURCE_TOUCHSCREEN)) {
++            continue;
++        }
++        if (info.getIdentifier().name == name) {
++            return static_cast<int32_t>(info.getId());
++        }
++        if (fallback < 0) {
++            fallback = static_cast<int32_t>(info.getId());
++        }
++    }
++    return fallback;
++}
++
+ InputEventInjectionResult InputDispatcher::injectInputEvent(const InputEvent* event,
+                                                             std::optional<gui::Uid> targetUid,
+                                                             InputEventInjectionSync syncMode,
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+index 29305b3f1e2..818062f1b47 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -683,6 +683,34 @@ private:
+      */
+     bool injectGameKeyMapperEvent(const MotionEvent& event);
+ 
++    // AOPC: a click on the tablet's screen is a tap on the screen.
++    //
++    // The port is a tablet, and a tablet is touched, not clicked. An app that carries the
++    // port's identity is told that it is on a tablet, and it is blind to the mouse, so a
++    // click that arrives as a click is a click that does nothing: the player clicks and
++    // the app does not answer.
++    //
++    // So the click is a tap. The tap is injected under the port's own touch screen -- the
++    // tablet's panel -- so the app sees the tap from the device it believes it has. Only
++    // the click is a tap: the mouse's movement is how the player looks around, and a
++    // movement that arrives as a touch is a drag on the screen.
++    //
++    // The blindfold is the switch. The property is the port's own statement that an app
++    // cannot see the mouse, and it is named after the app's uid:
++    //
++    //     persist.aopc.emulator.<uid>.hide_input=1
++    //
++    // It is read the way the app reads it, and the other fork's name is read as well.
++    //
++    // The uid is the window's own: the window under the pointer belongs to the app, and its
++    // owner is the uid the property is named after. Nothing is asked of the package
++    // manager: the dispatcher has no uid per connection, and the window already carries it.
++    bool aopcUidIsBlindToMouse(int32_t uid) const;
++    bool aopcMouseTap(const NotifyMotionArgs& args, const std::string& underPackage,
++                       int32_t underUid);
++    bool aopcInjectTap(int32_t action, float x, float y, nsecs_t downTime, nsecs_t eventTime);
++    int32_t aopcTouchScreenDeviceIdLocked() const REQUIRES(mLock);
++
+     // Inbound event processing.
+     void drainInboundQueueLocked() REQUIRES(mLock);
+     void releaseInboundEventLocked(std::shared_ptr<const EventEntry> entry) REQUIRES(mLock);
+@@ -751,6 +779,27 @@ private:
+      */
+     std::unique_ptr<GameKeyMapper> mGameKeyMapper;
+ 
++    // AOPC: the port's own touch screen -- the tablet's panel. The tap that a mouse's click
++    // becomes is injected under it, so the app sees the tap from the device it believes it
++    // has. The id is the framework's own device id, and the device is made again when the
++    // name changes, so the id is looked up again with the devices.
++    int32_t mAopcTouchScreenDeviceId GUARDED_BY(mLock) = -1;
++
++    // AOPC: the click that is a tap. The click is four events -- the pointer down, the
++    // button press, the pointer up and the button release -- and they are one thing: the
++    // tap. Only the reader thread touches these.
++    //
++    // The button release and the pointer up come in the reader's order, and the two are
++    // counted apart: the tap ends when the pointer comes up, and the click ends when both
++    // have been seen. A count of one would leave the tap half-open when the order is the
++    // other way round, and a finger that never comes up is a finger that never ends.
++    bool mAopcClickOurs = false;
++    bool mAopcTapDown = false;
++    bool mAopcButtonReleased = false;
++    nsecs_t mAopcTapDownTime = 0;
++    float mAopcTapX = 0.f;
++    float mAopcTapY = 0.f;
++
+     // Keeps track of the focused window per display and determines focus changes.
+     FocusResolver mFocusResolver GUARDED_BY(mLock);
+ 

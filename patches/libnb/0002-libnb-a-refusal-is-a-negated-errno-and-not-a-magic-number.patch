@@ -1,0 +1,115 @@
+From 4391b401391858a60be5d7470cf67bdedb369107 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:44:53 +0530
+Subject: [PATCH] libnb: a refusal is a negated errno, and not a magic number
+
+The guest filter's contract had a value of its own for a refusal: -3
+meant "refuse it, the caller sees EPERM", and the two repositories that
+spoke it -- this shim and the module -- each carried the constant.  A
+magic number that has to be changed in two places is a magic number that
+will be wrong in one of them.
+
+There is no special value any more.  The convention is the one the
+guest's libc already uses:
+
+    -1    not handled: make the syscall plainly
+    < -1  a NEGATED ERRNO: refuse the call, and the caller sees it
+    >= 0  the value the guest gets, and the syscall is NOT made
+
+The one value that is not an errno is -1, and -1 is the one that means
+"make the syscall plainly" -- so a refusal is said in the way the guest
+understands it, and the two sides of the contract do not have to agree on
+a number.
+
+The three dispatch bodies lose their "-3 means EPERM" branches, and the
+answer is the negated errno itself: -2 for ENOENT, -101 for
+ENETUNREACH.  The module writes the errno it means (the blocker's rules
+carry "ENOENT" and the filter returns -2), and the guest's libc turns it
+back into the errno it knows.
+
+check-patches.py is unchanged and still passes: 7/7 on the blob that
+ships.
+---
+ include/nb_guest.h |  9 +++++++--
+ src/nb_dispatch.S  | 34 +++++++++++-----------------------
+ 2 files changed, 18 insertions(+), 25 deletions(-)
+
+diff --git a/include/nb_guest.h b/include/nb_guest.h
+index 1426e2c..0cb375f 100644
+--- a/include/nb_guest.h
++++ b/include/nb_guest.h
+@@ -21,8 +21,13 @@
+ /* The filter runs BEFORE the syscall.
+  *
+  *   -1    not handled: make the syscall plainly
+- *   -3    refuse it: the caller sees EPERM
+- *   other the value the guest gets, and the syscall is NOT made
++ *   < -1  a NEGATED ERRNO: refuse the call, and the caller sees that errno
++ *   >= 0  the value the guest gets, and the syscall is NOT made
++ *
++ * There is no special value for a refusal.  The one value that is not an
++ * errno is -1, and -1 is the one that means "make the syscall plainly" --
++ * so a refusal is said in the way the guest's libc understands it, and the
++ * two sides of this contract do not have to agree on a magic number.
+  */
+ typedef long (*nb_guest_filter_fn)(long nr, long a1, long a2, long a3, long a4, long retaddr);
+ 
+diff --git a/src/nb_dispatch.S b/src/nb_dispatch.S
+index 61a55a4..10c0b41 100644
+--- a/src/nb_dispatch.S
++++ b/src/nb_dispatch.S
+@@ -152,15 +152,13 @@ nb_dispatch4:
+     cmpq    $-1, %rax
+     je      .plain
+ 
+-    /* A refused call: the filter says so with a value of its own, and the
+-     * answer the guest gets is -1, which is what a refused syscall looks
+-     * like.  (HOUDINI_DENY_EPERM in aopc-spoof.c; keep the two in step.) */
+-    cmpq    $-3, %rax
+-    jne     .answered
+-    movq    $-1, %rax
+-.answered:
+-
+-    /* The filter answered: %rax is the value to return. */
++    /* The filter answered: %rax is the value to return.
++     *
++     * A refused call is a NEGATED ERRNO -- -2 for ENOENT, -101 for
++     * ENETUNREACH -- and the guest's libc turns it back into the errno it
++     * knows.  There is no special value for a refusal: the one value that
++     * is not an errno is -1, and -1 means "not handled -- make the syscall
++     * plainly". */
+     movq    64(%rsp), %rcx       /* %rcx = the %rax of the caller */
+     jmp     .out
+ 
+@@ -278,13 +276,8 @@ nb_dispatch3:
+     cmpq    $-1, %rax
+     je      .plain3
+ 
+-    /* A refused call: see the four-argument body above. */
+-    cmpq    $-3, %rax
+-    jne     .answered3
+-    movq    $-1, %rax
+-.answered3:
+-
+-    /* The filter answered: %rax is the value to return. */
++    /* The filter answered: %rax is the value to return.  See the
++     * four-argument body above. */
+     movq    80(%rsp), %rcx       /* %rcx = the %rax of the caller */
+     jmp     .out3
+ 
+@@ -393,13 +386,8 @@ nb_dispatch2:
+     cmpq    $-1, %rax
+     je      .plain2
+ 
+-    /* A refused call: see the four-argument body above. */
+-    cmpq    $-3, %rax
+-    jne     .answered2
+-    movq    $-1, %rax
+-.answered2:
+-
+-    /* The filter answered: %rax is the value to return. */
++    /* The filter answered: %rax is the value to return.  See the
++     * four-argument body above. */
+     movq    80(%rsp), %rcx       /* %rcx = the %rax of the caller */
+     movq    %r13, %rdi           /* argument 1, as the body leaves it */
+     movq    %r14, %rsi           /* argument 2, as the body leaves it */

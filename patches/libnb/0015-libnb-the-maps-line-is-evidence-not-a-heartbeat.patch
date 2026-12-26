@@ -1,0 +1,80 @@
+From e17dd27f6306b2a54465e589be4a2c00cc7bd86e Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:01:50 +0530
+Subject: [PATCH 3/3] libnb: the maps line is evidence, not a heartbeat
+
+Every open of the maps logged a line, and the maps are opened over and
+over: five times in a hundred milliseconds in a busy app, in every process
+that reads them.  The line is the evidence that the policy is live, and
+once is evidence enough.
+
+The port's log is what the next agent reads first, and a line that repeats
+five times a second is how a real line gets lost.
+
+And two claims of the guide were wrong.  The shim exports TWO symbols --
+NativeBridgeItf, which ART resolves, and nb_register_guest_hooks, which is
+the shim's contract with the module; the second one is wanted.  And the
+policy in that contract is the shim's own today: nothing in the port
+registers a filter, so every process gets the shim's policy, armed or not.
+---
+ AGENTS.md          | 6 ++++--
+ include/nb_guest.h | 8 +++++---
+ src/nb_maps.cpp    | 9 ++++++++-
+ 3 files changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/AGENTS.md b/AGENTS.md
+index d42d548..a9abf09 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -118,8 +118,10 @@ in the last clause.
+   Redirect `</dev/null` on every `adb` call inside such a loop, and **count
+   what you checked**: a script that verifies N things must fail when it
+   verified fewer than N. `tools/verify-on-device.sh` does both.
+-- **The shim must export exactly one symbol.** ART `dlsym()`s
+-  `NativeBridgeItf` and nothing else. The shim is `dlopen()`ed into the
++- **The shim must export exactly two symbols.** ART `dlsym()`s
++  `NativeBridgeItf` and nothing else; the second is `nb_register_guest_hooks`,
++  which is the shim's contract with the module (the module registers its
++  own hooks with it). The shim is `dlopen()`ed into the
+   zygote, and the zygote's namespace is the one every app in the system
+   inherits — so a statically linked libc++ leaking ~1600 symbols into the
+   dynamic symbol table would **interpose on every app's own libc++ symbols**,
+diff --git a/include/nb_guest.h b/include/nb_guest.h
+index 0cb375f..3373568 100644
+--- a/include/nb_guest.h
++++ b/include/nb_guest.h
+@@ -8,9 +8,11 @@
+  *
+  * The POLICY is not here: the module (tools/aopc-spoof) knows the app's
+  * profile, the properties it has to answer and the paths the guest must
+- * not see, and it registers its filter when it arms an app.  With no hook
+- * registered the dispatcher makes the syscall plainly, which is what every
+- * process that is not a game needs.
++ * not see, and it MAY register its filter when it arms an app.  Nothing in
++ * the port registers one today, so what every process actually gets is the
++ * shim's OWN policy (src/nb_guest.cpp): the companion is hidden from the
++ * guest, and the maps the guest reads are the phone's.  A module that
++ * wants to take that over registers its filter and its after-hook.
+  *
+  * SPDX-License-Identifier: Apache-2.0
+  */
+diff --git a/src/nb_maps.cpp b/src/nb_maps.cpp
+index edb997c..d85309f 100644
+--- a/src/nb_maps.cpp
++++ b/src/nb_maps.cpp
+@@ -891,7 +891,14 @@ long MapsAfter(long nr, long a1, long a2, long a3, long retaddr, long result) {
+ 
+     if (!IsMapsPath(path)) return result;
+     const bool guest = !IsTranslatorMapsCall(site);
+-    info_print("the maps open: site=0x%lx path=%s guest=%d", site, path, guest ? 1 : 0);
++    // Log it ONCE.  The maps are opened over and over -- five times in a
++    // hundred milliseconds in a busy app -- and this line is the evidence
++    // that the policy is live, not a heartbeat.
++    static bool logged = false;
++    if (!logged) {
++      logged = true;
++      info_print("the maps open: site=0x%lx path=%s guest=%d", site, path, guest ? 1 : 0);
++    }
+     if (result >= 0) RememberFd(static_cast<int>(result), guest);
+     if (guest) {
+       // A new walk of the maps starts here: the counts below belong to it.

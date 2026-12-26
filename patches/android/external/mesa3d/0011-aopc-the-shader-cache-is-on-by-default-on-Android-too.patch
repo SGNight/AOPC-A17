@@ -1,0 +1,54 @@
+From 35122b404afbfda698eee203964f12805c57220d Mon Sep 17 00:00:00 2001
+From: AOPC Port <port@local>
+Date: Sun, 20 Dec 2026 11:01:15 +0530
+Subject: [PATCH] aopc: the shader cache is on by default on Android too
+
+Mesa turns the disk cache off wherever DETECT_OS_ANDROID is set, because
+on Android the EGL layer is expected to manage the cache itself through
+EGL_ANDROID_blob_cache.  This port has no such layer -- its Mesa IS the
+EGL implementation -- so the cache has to be on, and the port turns it
+on with a property (debug.mesa.shader.cache.disable=false).
+
+That property is a NAME a game can read, and a retail device carries no
+debug.mesa.* name at all.  So the default is what has to change: on
+Android, as everywhere else, the cache is on unless the build says
+otherwise with SHADER_CACHE_DISABLE_BY_DEFAULT.
+
+The comment above the check said the opposite, so it is corrected here
+too: a patch that changes the default and leaves the comment describing
+the old default is a patch that asks the next reader to trust the
+comment.
+
+The port's own numbers price the other side of this: 1054 ms per frame
+cold against 150 ms warm.
+---
+ src/util/disk_cache_os.c | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+diff --git a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
+index 15b6a81..6ec3245 100644
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -1084,14 +1084,16 @@ disk_cache_enabled()
+       return false;
+ 
+    /* At user request, disable shader cache entirely.
+-    * Disk cache is not enabled by default for android, for most
+-    * applications the EGL layer uses EGL_ANDROID_blob_cache to manage
+-    * the cache itself, however those that wish to use the cache directly
+-    * can set `mesa.shader.cache.disable=false` property.
+-    * Don't forget to also set the shader cache path to something readable
+-    * and writable by the application via `mesa.shader.cache.dir`.
++    * The disk cache is on by default, unless the build says otherwise with
++    * SHADER_CACHE_DISABLE_BY_DEFAULT.  Android used to be an exception:
++    * for most applications the EGL layer uses EGL_ANDROID_blob_cache to
++    * manage the cache itself, so the driver kept its own cache off unless
++    * `mesa.shader.cache.disable=false` was set.  A platform whose EGL IS
++    * the driver has no such layer, so the default follows the build here
++    * too.  Don't forget to also set the shader cache path to something
++    * readable and writable by the application via `mesa.shader.cache.dir`.
+     */
+-#if defined(SHADER_CACHE_DISABLE_BY_DEFAULT) || DETECT_OS_ANDROID
++#if defined(SHADER_CACHE_DISABLE_BY_DEFAULT)
+    bool disable_by_default = true;
+ #else
+    bool disable_by_default = false;

@@ -1,0 +1,45 @@
+# fstab for the bare-metal x86_64 PC target.
+#
+# No dm-verity, no logical partitions, no AVB during bring-up -- see
+# BoardConfig.mk. by-name symlinks come from GPT partition labels, which
+# requires CONFIG_EFI_PARTITION=y in the kernel (docs/03-kernel.md 5.3).
+# If /dev/block/by-name/* never appears, check that first.
+#
+# The system partition mounts at /system, NOT at /.
+#
+# The generic ramdisk stays as root; first-stage init mounts /system and then
+# execs /system/bin/init for second stage. Using "/" here is the old
+# system-as-root layout, which modern AOSP no longer supports -- the mount
+# succeeds but second stage then dies with:
+#     init: execv("/system/bin/init") failed: No such file or directory
+#
+# system.img has bin/ and etc/ at its root (plus a self-referential /system
+# symlink), so mounted at /system the path /system/bin/init resolves correctly.
+#
+# <src>                      <mnt_point>  <type>  <mnt_flags>                    <fs_mgr_flags>
+/dev/block/by-name/system    /system      ext4    ro,barrier=1                   wait,first_stage_mount
+/dev/block/by-name/vendor    /vendor      ext4    ro,barrier=1                   wait,first_stage_mount
+# /metadata must be mounted in first stage: aconfigd copies flag storage into
+# it during early-init, before /data exists. Without it every feature flag
+# lookup fails with ERROR_PACKAGE_NOT_FOUND and system_server crash-loops on
+# "IllegalArgumentException: Invalid feature flag".
+/dev/block/by-name/metadata  /metadata    ext4    nodev,noatime,nosuid           wait,check,formattable,first_stage_mount
+# /data is mounted with errors=remount-ro, NOT errors=panic.
+#
+# The port-s disk is a SATA disk in a USB-SATA bridge (a VIA VL817 on the
+# test machine: "usb 2-1: new SuperSpeed Plus Gen 2x1 USB device", "scsi
+# host0: uas"), and that link drops out: the EFI pstore holds the record of
+# it, from 2026-12-22:
+#     sd 0:0:0:0: [sda] tag#4 timing out command, waited 180s
+#     usb 2-1: reset SuperSpeed Plus Gen 2x1 USB device number 2
+#     I/O error, dev sda, sector 19007488 op 0x1:(WRITE)
+#     Buffer I/O error on dev sda5, logical block 0, lost sync page write
+#     EXT4-fs (sda5): I/O error while writing superblock
+#     Kernel panic - not syncing: EXT4-fs (device sda5): panic forced after error
+#
+# With errors=panic that is what a hiccup on the USB link is: the whole
+# machine dies, and the user loses whatever was on screen. remount-ro is the
+# kernel-s own default and the stock choice: the disk goes read-only, the
+# device says so, and the machine keeps running. A PC whose disk is on a
+# USB bridge cannot turn a transient bus error into a power-off.
+/dev/block/by-name/userdata  /data        ext4    nodev,noatime,nosuid,errors=remount-ro  latemount,wait,check,quota,formattable

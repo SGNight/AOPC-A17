@@ -1,0 +1,63 @@
+// Aurora Store (com.aurora.store.nightly) -- anonymous Google Play client,
+// bundled as a prebuilt USER app so the device has a store that needs no
+// Google account beyond the LiteGapps GMS already present.
+//
+// PROVENANCE. Fetched, not committed: tools/fetch-apps.sh pulls the nightly
+// below into AuroraStore.apk and hard-fails unless it hashes to the sha256
+// listed here. That script is the canonical pin; this block records what the
+// hash means.
+//
+//   url          https://auroraoss.com/downloads/AuroraStore/Nightly/
+//                AuroraStore-4.8.5-nightly-signed-2026-12-13.apk
+//   version      4.8.5-5bfabd019 (versionCode 77), targetSdk 37
+//   sha256       4a284a52df955dea092c3639696ac7eb270f197180fbf899fee6e64796047c7f
+//   signing cert 4C626157AD02BDA3401A7263555F68A79663FC3E13A4D4369A12570941AA280F
+//                CN=Rahul Patel (Aurora Store developer) -- unchanged since the
+//                4.8.4 build, so an installed copy still updates in place.
+//
+// The date in the upstream filename is a MIRROR date, not a build date:
+// nightlies dated 2026-10-09 through 2026-10-13 all return the same sha256,
+// and so do the 4.8.5 nightlies dated 2026-11-29 through 2026-12-13 -- three
+// of them measured here, byte for byte the same file. So a date change alone
+// is not news -- the hash changing is the real signal that upstream rebuilt.
+// The build before this pin was 4.8.4-a2911e6f1 (versionCode 76); the one
+// this pin names is 4.8.5-5bfabd019 (versionCode 77), and the bytes differ.
+//
+// tools/fetch-aurorastore.py is what refreshes the pin: it reads the
+// mirror's own file list (the /api/files endpoint behind the downloads
+// page), hashes the newest nightly AND the one before it, and says which of
+// the two things happened -- the build changed, or only the mirror date
+// moved. It reads the versionName, the versionCode and the signing
+// certificate out of the APK as well, because the certificate is what lets
+// an installed copy update in place.
+//
+// USER APP, NOT A SYSTEM APP (changed 2026-11-14). Aurora used to be an
+// android_app_import in product/app: a system app, therefore not uninstallable
+// and not updatable by the user. It is now installed the way KernelSU and
+// MaterialFiles are -- as opaque preload data that aopc_preload.sh pm-installs
+// at boot -- so the user can uninstall it like any other app.
+//
+// prebuilt_etc, and why that preserves the signature better than the old
+// system install did: it is a plain data copy, byte for byte, so the APK's own
+// v2 signature and the developer's certificate survive untouched and Aurora
+// keeps updating itself in place. The old system install had to repack the
+// archive (Soong strips the v2 signature when it re-signs), which is why the
+// recipe used to need presigned+preprocessed. Nothing repacks this file.
+//
+// No privapp allowlist: nothing Aurora declares is signature|privileged. Its
+// runtime grants (POST_NOTIFICATIONS, the two storage permissions) and its
+// AppOps (all-files access, install/delete packages) are set by
+// aopc_preload.sh, because AOSP's default-permissions mechanism only reaches
+// packages that carry the SYSTEM flag -- a user app is skipped.
+//
+// dex_preopt off: this is now a user app, so ART compiles it on install
+// anyway; a build-time preopt would only duplicate that work.
+// optional_uses_libs is a property of the android_app_import module type and
+// has no meaning for a plain file copy -- the manifest is never checked here.
+prebuilt_etc {
+    name: "AuroraStore.preload",
+    src: "AuroraStore.apk",
+    filename: "AuroraStore.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}

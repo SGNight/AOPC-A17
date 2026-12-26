@@ -1,0 +1,90 @@
+From f331d62317adb9df401f8677b21fdcdc8312abd8 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Thu, 3 Dec 2026 10:46:48 +0530
+Subject: [PATCH] fs: the path policy's table holds 1024 rules
+
+The table is paths x packages: the port publishes one rule per (package,
+path) pair, and the app list carries nine packages.  The list of the
+port's own paths grew -- the phone comparison found the x86-named
+libraries, the alsa tools and the port's own helper names -- and 256
+rules was the binding constraint on what the port could hide.
+
+A write that does not fit is refused WHOLE (-E2BIG), and the table the
+port had stays: so the port would have been left with a policy that covers
+half of what it was asked for, and with the rest of its own marks visible
+to the game.
+
+The table was raised from 256 to 512 rules on 2026-12-11: the port's own
+file list grew (the phone comparison found the x86-named libraries and
+the alsa tools), and 256 rules was the binding constraint on what the
+port could hide.  512 rules is 512 x 288 bytes of the kernel's own
+static memory, and that is the price of the port's own marks being gone.
+
+And from 512 to 1024 rules on 2026-12-15, for the same reason again: the
+phone comparison against a real POCO F5 found the port's own GPU drivers
+in the vendor tree (the host's AMD and Intel Vulkan ICDs, the AMD DRM
+driver), the list grew past 512, and the port's own guard refuses to
+publish a table that does not fit -- so four more paths would have taken
+EVERY rule with them and left the games with no policy at all.
+
+1024 rules is 1024 x 288 bytes = 288 KB of the kernel's own static
+memory, and the write goes with it: a rule costs about fifty-seven bytes
+(the package, the uid and the path), so a full table is about 58 KB and
+the input buffer has to carry that.  The old 32 KB write limit is what
+binds first after the rule count does, so the input limit is 64 KB now
+and the rule count binds before the bytes do.
+
+Nothing else changes: the rule format, the matching and the knob are
+the same, and a kernel with this patch in it still behaves exactly like
+a kernel without it until the port writes the table.
+---
+ fs/aopc_path_policy.c | 29 ++++++++++++++++++++++++-----
+ 1 file changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/fs/aopc_path_policy.c b/fs/aopc_path_policy.c
+index 5013a5babe45..722e9e105351 100644
+--- a/fs/aopc_path_policy.c
++++ b/fs/aopc_path_policy.c
+@@ -79,18 +79,37 @@
+  *
+  * A rule is a "<package> <path>" line, and the port publishes one rule per
+  * (package, path) pair: the image's own paths, for every package on the
+- * port's app list.  The list has eight packages and the paths eleven, so
+- * the table has to hold eighty-eight rules and the write has to carry
+- * about seven kilobytes.  The old limits (128 rules, a 4 KB write) did
++ * port's app list.  The list has nine packages and the paths thirty-four,
++ * so the table has to hold three hundred rules and the write has to carry
++ * about fifteen kilobytes.  The old limits (128 rules, a 4 KB write) did
+  * not fit that, and a write that does not fit is refused WHOLE (-E2BIG):
+  * the port would be left with no policy at all, and with the port's own
+  * x86 marks visible to the game.
++ *
++ * The table was raised from 256 to 512 rules on 2026-12-11: the port's own
++ * file list grew (the phone comparison found the x86-named libraries and
++ * the alsa tools), and 256 rules was the binding constraint on what the
++ * port could hide.  512 rules is 512 x 288 bytes of the kernel's own
++ * static memory, and that is the price of the port's own marks being gone.
++ *
++ * And from 512 to 1024 rules on 2026-12-15, for the same reason again: the
++ * phone comparison against a real POCO F5 found the port's own GPU drivers
++ * in the vendor tree (the host's AMD and Intel Vulkan ICDs, the AMD DRM
++ * driver), the list grew past 512, and the port's own guard refuses to
++ * publish a table that does not fit -- so four more paths would have taken
++ * EVERY rule with them and left the games with no policy at all.
++ *
++ * 1024 rules is 1024 x 288 bytes = 288 KB of the kernel's own static
++ * memory, and the write goes with it: a rule costs about fifty-seven bytes
++ * (the package, the uid and the path), so a full table is about 58 KB and
++ * the input buffer has to carry that.  The old 32 KB write limit is what
++ * binds first after the rule count does.
+  */
+-#define AOPC_POLICY_MAX_RULES	256
++#define AOPC_POLICY_MAX_RULES	1024
+ #define AOPC_POLICY_MAX_PKG	96
+ #define AOPC_POLICY_MAX_PATH	192
+ #define AOPC_POLICY_PATH_MAX	512
+-#define AOPC_POLICY_INPUT_MAX	32768
++#define AOPC_POLICY_INPUT_MAX	65536
+ #define AOPC_POLICY_CMDLINE_MAX	128
+ 
+ /* The stack buffer the command line is read into and the cache it is

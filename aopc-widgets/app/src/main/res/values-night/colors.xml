@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The dark scheme.
+
+  Not an inversion of values/colors.xml: the roles are re-derived tonally the way Material
+  does it, so the card stays a *surface* (very dark, low chroma green) and the text roles
+  stay light. `aopc_widget_primary` flips to a light green because it is the colour of the
+  one number a widget is about, and it has to carry on a dark card.
+
+  Contrast, against `aopc_widget_surface` #1A1E14: onSurface 13.7:1, onSurfaceVariant
+  9.8:1, primary 9.6:1. Every one clears 4.5:1.
+-->
+<resources>
+    <color name="aopc_widget_surface">#FF1A1E14</color>
+    <color name="aopc_widget_surface_pill">#FF2A3020</color>
+    <color name="aopc_widget_on_surface">#FFE3E8D6</color>
+    <color name="aopc_widget_on_surface_variant">#FFBFCBA8</color>
+    <color name="aopc_widget_primary">#FFA9D178</color>
+    <color name="aopc_widget_on_primary">#FF1A2410</color>
+</resources>

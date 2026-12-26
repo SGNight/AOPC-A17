@@ -1,0 +1,13 @@
+# init.aopc.rc is a vendor rc, so every command in it runs as vendor_init:
+# 'setprop vendor.aopc.boot 1' keys late-boot work, under the vendor.aopc.*
+# prefix label declared in property_contexts.
+set_prop(vendor_init, vendor_aopc_gpu_prop)
+
+# 'write /proc/sys/kernel/panic_on_oops 1' from 'on early-init'.
+allow vendor_init proc_panic:file w_file_perms;
+
+# 'write /proc/sys/kernel/dmesg_restrict 0' from on early-init. That file is
+# proc_security, and domain.te neverallows every domain but init and
+# vendor_init from touching it -- commands in a vendor rc run as vendor_init,
+# so this is the one seat that can.
+allow vendor_init proc_security:file w_file_perms;

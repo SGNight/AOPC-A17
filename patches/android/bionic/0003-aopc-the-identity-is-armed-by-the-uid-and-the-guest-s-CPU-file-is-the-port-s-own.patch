@@ -1,0 +1,437 @@
+From afca77c4c524e3afedf44cfe29a61af8a07fe468 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:03:24 +0530
+Subject: [PATCH] aopc: the identity is armed by the uid, and the guest's CPU file is the port's own
+
+Two doors into the identity, and the second one is the one a rename cannot
+walk out of. The name is the first key: the app list holds packages, and the
+app's own process name is the package. The uid is the second: it is assigned
+at install time and the process cannot change it, while the name is one
+prctl(PR_SET_NAME) and one argv[0] write away -- and the packers that ship
+with the games rename themselves to the name of a system app about 0.12 s
+into the process's life.
+
+Root is never armed: a list that names it is a list that would arm every
+root process on the port, the port's own daemon among them.
+
+--- aopc: the identity is armed by the uid as well as by the name
+
+The name is the first key and the uid is the second one.  The uid is
+assigned at install time and the process cannot change it, while the name
+is one prctl(PR_SET_NAME) and one argv[0] write away -- and the packers
+that ship with the games rename the game to the name of a system app,
+about 0.12 s into the process's life.
+
+So the uid list is read next to the app list, and a process whose uid is
+on it carries the identity even when its name is not the package's name.
+The list is the daemon's own -- an image knows no uid -- and it is EMPTY
+when it is not there: the name is still the key and the uid is the second
+door, not the only one.
+
+The reader also counts what it applied and digests it, so a run record can
+say WHICH table a run was given: two runs with the same digest were given
+the same table, and a run with N entries had N properties to answer.
+
+Change-Id: Ibd757aa5774684eb224dd91f3911d608a1634999
+
+--- aopc: the guest cpuinfo file lives in the port's own directory
+
+The redirect that answers an armed process's read of /proc/cpuinfo with the
+port's own file pointed at /system/etc/houdini/cpuinfo.arm64.txt, and that
+directory named the translator.  The file moves to /system/etc/aopccpu/ and
+the bridge rewrites the path the translator reads, byte for byte (the libnb
+patch 0009), so the name in the image is the port's own.
+
+The file itself is NOT hidden by the path policy, and cannot be: the
+translator reads it in the game's own process, under the game's own uid, so
+a rule that reached it would take the guest's /proc/cpuinfo with it.
+
+Change-Id: Iff678da0890004bd4326d1803c376fd6f71797c4
+---
+ libc/libc.map.txt                        |   4 +
+ libc/private/aopc_identity.h             |  21 ++-
+ libc/system_properties/aopc_identity.cpp | 219 ++++++++++++++++++++++++++++---
+ 3 files changed, 226 insertions(+), 18 deletions(-)
+diff --git a/libc/libc.map.txt b/libc/libc.map.txt
+index 52a7445287..a58045a27f 100644
+--- a/libc/libc.map.txt
++++ b/libc/libc.map.txt
+@@ -231,10 +231,14 @@ LIBC {
+     android_set_abort_message;
+     aopc_identity_absent;
+     aopc_identity_arm;
++    aopc_identity_arm_source;
+     aopc_identity_armed;
+     aopc_identity_install_area;
+     aopc_identity_lookup;
+     aopc_identity_refresh;
++    aopc_identity_table_absent;
++    aopc_identity_table_digest;
++    aopc_identity_table_entries;
+     arc4random;
+     arc4random_buf;
+     arc4random_uniform;
+diff --git a/libc/private/aopc_identity.h b/libc/private/aopc_identity.h
+index 0edb403347..3bdeaa93a9 100644
+--- a/libc/private/aopc_identity.h
++++ b/libc/private/aopc_identity.h
+@@ -12,6 +12,7 @@
+ #include <stdbool.h>
+ #include <sys/cdefs.h>
+ #include <sys/system_properties.h>
++#include <sys/types.h>
+ 
+ __BEGIN_DECLS
+ 
+@@ -30,9 +31,27 @@ struct IdentityDescriptor {
+ };
+ 
+ void aopc_identity_refresh();
+-void aopc_identity_arm(const char* process_name);
++void aopc_identity_arm(const char* process_name, uid_t uid);
+ bool aopc_identity_armed();
+ 
++/*
++ * How THIS process was armed: 0 not armed, 1 by its name, 2 by its uid, 3 by
++ * both.  The run record carries it, so a record says which door armed the
++ * run -- and a run that was armed by its uid alone is a run that a rename
++ * did not take out of the identity.
++ */
++int aopc_identity_arm_source();
++
++/*
++ * The table's own numbers: how many entries it carried, how many of them are
++ * absent names, and a digest of the set.  The run record carries them, so a
++ * record says WHICH table the run was given: two runs with the same digest
++ * were given the same table.
++ */
++int aopc_identity_table_entries();
++int aopc_identity_table_absent();
++unsigned long long aopc_identity_table_digest();
++
+ /*
+  * The port's identity, in the AREA.
+  *
+diff --git a/libc/system_properties/aopc_identity.cpp b/libc/system_properties/aopc_identity.cpp
+index e0d965933b..0b5083e515 100644
+--- a/libc/system_properties/aopc_identity.cpp
++++ b/libc/system_properties/aopc_identity.cpp
+@@ -18,6 +18,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <sys/system_properties.h>
++#include <sys/types.h>
+ #include <unistd.h>
+ 
+ #include "private/aopc_identity.h"
+@@ -51,7 +52,7 @@ constexpr size_t kMaxValue = PROP_VALUE_MAX;
+ /* The path is a compile-time constant so the host test can point it at a
+  * fixture, the same way the identity directory is. */
+ #ifndef AOPC_GUEST_CPU_PATH
+-#define AOPC_GUEST_CPU_PATH "/system/etc/houdini/cpuinfo.arm64.txt"
++#define AOPC_GUEST_CPU_PATH "/system/etc/aopccpu/cpuinfo.arm64.txt"
+ #endif
+ constexpr char kGuestCpuPath[] = AOPC_GUEST_CPU_PATH;
+ 
+@@ -82,11 +83,11 @@ int gCores = -1;
+  * The cost is a .bss, and a .bss costs nothing until it is touched: the
+  * linker never calls the reader, so it never faults a page.
+  */
+-/* The warnings, one slot each.  The zygote reads the two files before EVERY
++/* The warnings, one slot each.  The zygote reads the files before EVERY
+  * fork, so a warning on every read would be a warning on every fork: once is
+  * enough.  A warning that does not fit is DROPPED, and a dropped warning says
+  * nothing at all, so there is one slot more than there are warnings. */
+-constexpr int kWarnSlots = 8;
++constexpr int kWarnSlots = 10;
+ 
+ constexpr size_t kListBytes = 16 * 1024;
+ constexpr size_t kTableBytes = 256 * 1024;
+@@ -94,6 +95,22 @@ constexpr size_t kTableBytes = 256 * 1024;
+ /* The list's buffer. */
+ char gListBuffer[kListBytes];
+ 
++/*
++ * The ARMED UIDS.
++ *
++ * The uid is assigned at install time and the process cannot change it,
++ * while the name is one prctl(PR_SET_NAME) and one argv[0] write away --
++ * and the packers that ship with the games DO rename themselves, about
++ * 0.12 s into the process's life, to the name of a system app.
++ *
++ * The daemon publishes this file from the package manager's own list: one
++ * line per armed package, the uid first and the package's name after it.
++ * A file that is not there is an EMPTY list, and an empty list arms nobody
++ * extra -- the name is still the key and the uid is the second door.
++ */
++constexpr size_t kUidBytes = 8 * 1024;
++char gUidBuffer[kUidBytes];
++
+ /* The CPU file: the host's own, and the port's own copy of the tablet's.
+  *
+  * The port's file is the one the translator serves to the guest (the seed
+@@ -131,6 +148,23 @@ IdentityDescriptor gDescriptors[kMaxEntries];
+  * always answers with the port's own properties. */
+ bool gArmed;
+ 
++/*
++ * How THIS process was armed: 0 not armed, 1 by its name, 2 by its uid, 3 by
++ * both.  The run record says it, so a record can tell a process that was
++ * armed by name from one that only its uid armed.
++ */
++int gArmSource;
++
++/*
++ * The table's own numbers.
++ *
++ * The digest is a cheap FNV-1a over the entries that were applied, computed
++ * when the table is loaded -- in the parent, before the fork.  The run record
++ * carries it, so two runs can be compared: the same digest is the same table.
++ */
++unsigned long long gTableDigest;
++size_t gAbsentCount;
++
+ /* Read a file into a buffer.
+  *
+  * The answer is the length, and two special answers:
+@@ -211,6 +245,29 @@ void package_of(const char* process_name, char* out, size_t size) {
+     out[i] = '\0';
+ }
+ 
++/*
++ * The item at the front of a line: the spaces around it dropped, a trailing CR
++ * dropped.  A comment and an empty line are not items.
++ *
++ * ONE rule for both readers: two readers of one file under two rules is a file
++ * that arms the kernel's hiding and not the identity -- and the uid list is
++ * read next to the app list, so it has to be read the same way.
++ */
++static const char* line_item(const char* line, size_t len, size_t* item_len) {
++    const char* item = line;
++    size_t n = len;
++
++    while (n > 0 && (item[0] == ' ' || item[0] == '\t')) {
++        item++;
++        n--;
++    }
++    while (n > 0 && (item[n - 1] == ' ' || item[n - 1] == '\t' || item[n - 1] == '\r')) {
++        n--;
++    }
++    *item_len = n;
++    return item;
++}
++
+ /* Is this package in the app list?
+  *
+  * The list is read by the parent before the fork and the child inherits it, so
+@@ -236,16 +293,8 @@ bool package_is_listed(const char* process_name) {
+     const char* line = gListBuffer;
+     while (*line != '\0') {
+         const size_t len = strcspn(line, "\n");
+-        const char* item = line;
+-        size_t item_len = len;
+-        while (item_len > 0 && (item[0] == ' ' || item[0] == '\t')) {
+-            item++;
+-            item_len--;
+-        }
+-        while (item_len > 0 && (item[item_len - 1] == ' ' || item[item_len - 1] == '\t' ||
+-                                item[item_len - 1] == '\r')) {
+-            item_len--;
+-        }
++        size_t item_len = 0;
++        const char* item = line_item(line, len, &item_len);
+         if (item_len > 0 && item[0] != '#' && item_len == package_len &&
+             strncmp(item, package, item_len) == 0) {
+             return true;
+@@ -256,6 +305,48 @@ bool package_is_listed(const char* process_name) {
+     return false;
+ }
+ 
++/*
++ * Is this uid in the armed-uid list?
++ *
++ * The list is read by the parent before the fork and the child inherits it,
++ * so this only COMPARES: the child does no I/O at all.
++ *
++ * The lines are read the way the app list is read: a comment and an empty
++ * line are not items, and the spaces around an item are dropped.  A line
++ * starts with a decimal uid, and the package's name may follow it -- the
++ * daemon writes both, and the name is there for the person who reads the
++ * file.  A line that does not start with a number is not a uid and is
++ * ignored.
++ */
++bool uid_is_listed(uid_t uid) {
++    /* Root is never an app, and a list that names it is a list that would
++     * arm every root process on the port -- the port's own daemon among
++     * them. */
++    if (uid == 0) return false;
++    const char* line = gUidBuffer;
++    while (*line != '\0') {
++        const size_t len = strcspn(line, "\n");
++        size_t item_len = 0;
++        const char* item = line_item(line, len, &item_len);
++        if (item_len > 0 && item[0] != '#') {
++            unsigned long value = 0;
++            size_t digits = 0;
++            while (digits < item_len && item[digits] >= '0' && item[digits] <= '9') {
++                /* A number longer than a uid can be is not a uid: the count
++                 * stops here, so a long line cannot wrap its way onto a
++                 * real uid. */
++                if (digits >= 9) break;
++                value = value * 10 + (unsigned long)(item[digits] - '0');
++                digits++;
++            }
++            if (digits > 0 && digits < 9 && value == (unsigned long)uid) return true;
++        }
++        line += len;
++        if (*line == '\n') line++;
++    }
++    return false;
++}
++
+ /* Copy a string into a fixed slot.
+  *
+  * A string that does not fit is SKIPPED, not truncated: a truncated name would
+@@ -321,6 +412,38 @@ void build_descriptors() {
+     }
+ }
+ 
++/*
++ * The digest of the table that was applied, and how many of its entries are
++ * absent names.
++ *
++ * The digest is a cheap FNV-1a over the ENTRIES and not over the file's
++ * bytes: the file carries comments and blank lines, and the entries are
++ * what the app reads.  Two runs with the same digest were given the same
++ * table, and the run record carries it so that they can be compared.
++ */
++void compute_digest() {
++    unsigned long long digest = 14695981039346656037ULL;
++    gAbsentCount = 0;
++    for (size_t i = 0; i < gEntryCount; i++) {
++        const Entry* entry = &gEntries[i];
++        for (const char* p = entry->name; *p != '\0'; p++) {
++            digest ^= (unsigned char)*p;
++            digest *= 1099511628211ULL;
++        }
++        digest ^= entry->absent ? 0x5aU : 0xa5U;
++        digest *= 1099511628211ULL;
++        if (entry->absent) {
++            gAbsentCount++;
++        } else {
++            for (const char* p = entry->value; *p != '\0'; p++) {
++                digest ^= (unsigned char)*p;
++                digest *= 1099511628211ULL;
++            }
++        }
++    }
++    gTableDigest = digest;
++}
++
+ void load_table() {
+     char path[512];
+     snprintf(path, sizeof(path), "%s/identity.env", AOPC_IDENTITY_DIR);
+@@ -332,6 +455,8 @@ void load_table() {
+          * loud, because an empty table and a table that is not armed look the
+          * same from the outside: every property reads the port's own value. */
+         gEntryCount = 0;
++        gAbsentCount = 0;
++        gTableDigest = 0;
+         warn_once(0, "the identity table cannot be read: every property reads the port's own value");
+         return;
+     }
+@@ -400,6 +525,7 @@ void load_table() {
+         warn_once(2, "the identity table has more entries than fit: the rest was not applied");
+     }
+     build_descriptors();
++    compute_digest();
+ }
+ 
+ /*
+@@ -463,6 +589,22 @@ void aopc_identity_refresh() {
+     }
+     load_table();
+ 
++    /*
++     * The armed uids: the same packages, by the uid the package manager gave
++     * them.  A file that is not there is an EMPTY list, and an empty list
++     * arms nobody extra -- the name is still the key and the uid is the
++     * second door.  The daemon writes this file; the image cannot, because a
++     * uid is assigned at install time and the image knows no uid.
++     */
++    snprintf(path, sizeof(path), "%s/identity.uids", AOPC_IDENTITY_DIR);
++    const ssize_t uid_len = read_file(path, gUidBuffer, kUidBytes);
++    if (uid_len == -1) {
++        gUidBuffer[0] = '\0';
++        warn_once(7, "the armed-uid list cannot be read: only the name arms a process");
++    } else if (uid_len == -2) {
++        warn_once(8, "the armed-uid list does not fit and was cut");
++    }
++
+     /* The cores the port claims to have.
+      *
+      * Read ONCE: the guest's CPU file does not change while the machine
+@@ -483,16 +625,59 @@ void aopc_identity_refresh() {
+  * authoritative one, and the list and the table are the ones the parent loaded
+  * before the fork.
+  */
+-void aopc_identity_arm(const char* process_name) {
+-    /* A process without a name carries no identity: the system server's fork
+-     * has no nice name at all. */
+-    gArmed = process_name != nullptr && package_is_listed(process_name);
++void aopc_identity_arm(const char* process_name, uid_t uid) {
++    /*
++     * Two doors, and the second one is the one a rename cannot walk out of.
++     *
++     * The name is the first key: the app list holds packages, and the app's
++     * own process name is the package.  The uid is the second: it is assigned
++     * at install time and the process cannot change it, while the name is one
++     * prctl(PR_SET_NAME) and one argv[0] write away -- and the packers that
++     * ship with the games rename themselves to the name of a system app about
++     * 0.12 s into the process's life.
++     *
++     * A process without a name carries no identity by name: the system
++     * server's fork has no nice name at all.
++     */
++    const bool by_name = process_name != nullptr && package_is_listed(process_name);
++    const bool by_uid = uid_is_listed(uid);
++    gArmed = by_name || by_uid;
++    gArmSource = 0;
++    if (gArmed) gArmSource = (by_name && by_uid) ? 3 : (by_name ? 1 : 2);
+ }
+ 
+ bool aopc_identity_armed() {
+     return gArmed;
+ }
+ 
++/*
++ * How this process was armed: 0 not armed, 1 by its name, 2 by its uid, 3 by
++ * both.  The run record carries it, so a record says WHICH door armed the
++ * run -- and a run that was armed by its uid alone is a run that a rename
++ * did not take out of the identity.
++ */
++int aopc_identity_arm_source() {
++    return gArmSource;
++}
++
++/*
++ * The table's own numbers: how many entries it carried, how many of them are
++ * absent names, and a digest of the set.  The run record carries them, so a
++ * record says WHICH table the run was given -- and a run that was given a
++ * table of N entries had N properties to answer.
++ */
++int aopc_identity_table_entries() {
++    return static_cast<int>(gEntryCount);
++}
++
++int aopc_identity_table_absent() {
++    return static_cast<int>(gAbsentCount);
++}
++
++unsigned long long aopc_identity_table_digest() {
++    return gTableDigest;
++}
++
+ /*
+  * The number of cores the port's identity claims, or -1.
+  *

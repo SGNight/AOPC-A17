@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Use: the hand, with the index finger pointing. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="@color/md3_on_surface_variant">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M10.8,13 L10.8,4.5 C10.8,3.561 11.561,3.061 12.5,3.061 C13.439,3.061 14.2,3.561 14.2,4.5 L14.2,13 Z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M8,11 L17,11 C18.105,11 19,11.895 19,13 L19,18 C19,19.105 18.105,20 17,20 L8,20 C6.895,20 6,19.105 6,18 L6,13 C6,11.895 6.895,11 8,11 Z" />
+</vector>

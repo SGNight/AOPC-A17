@@ -1,0 +1,18 @@
+{
+  "a252c506ea7435d99839f8ae741908f8c19e2d67a445919146128eabe7fee9cb": {
+    "description": "Intel Houdini donor, x86_64 (the blob in /run/media/lenovo/Dev/libhoudini)",
+    "mode_stores": [
+      2616631,
+      2619150,
+      2620416,
+      2869154,
+      2870286,
+      2871090
+    ],
+    "sites": {
+      "pool_b_init": 2693062,
+      "pool_b_reset": 2691921,
+      "ring_path_test": 4480273
+    }
+  }
+}

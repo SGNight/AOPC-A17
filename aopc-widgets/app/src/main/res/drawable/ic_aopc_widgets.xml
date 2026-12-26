@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The default glyph for a widget's title row: the Material "widgets" grid.
+
+  Material Symbols, 24dp, filled. The vectors carry no tint of their own: the
+  ImageView that holds them tints them with the M3 onSurfaceVariant role, so a
+  widget follows the scheme instead of carrying a baked-in colour.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13,13v8h8v-8h-8zM3,21h8v-8H3v8zM3,3v8h8V3H3zM11,3v8h8V3h-8z" />
+</vector>

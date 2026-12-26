@@ -1,0 +1,691 @@
+From 734c20f96066d5bb7ec786e16f986a9b324e8968 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 13 Oct 2026 11:28:43 +0530
+Subject: [PATCH] aopc_x86: the top bar is empty and the Action Center's quick settings come from the stock QSTiles
+
+The stock top bar is emptied and the stock shade is routed to the port's
+own Action Center, whose quick settings come from the stock QSTiles rather
+than from a list of its own -- so the tiles are the system's, and the
+Action Center draws them.
+
+--- aopc_x86: empty the top bar and route the stock shade to the Action Center
+
+A desktop leaves the top edge empty on purpose. The dock already carries the
+clock, the battery and the notification indicators, so the stock TYPE_STATUS_BAR
+window was duplicating them on the one edge a desktop does not use. The hardware
+log shows exactly that: the clock/battery row at the top of the desktop, and the
+stock quick-settings panel expanded over it from a tap on that row.
+
+Two changes, because either one alone leaves the other reachable.
+
+StatusBarWindowControllerImpl.attach() returns before addView, so the window is
+never created -- no clock, no battery icon, no panel, nothing on the top edge.
+That also removes the tap target itself: PhoneStatusBarViewController installs
+the expand listeners on the icon containers inside that view, so with no window
+there is nothing there to tap. mIsAttached is deliberately left false; claiming
+it would make stop() take the teardown path and log an error removing a view
+that was never added.
+
+Shade expansion is redirected, not suppressed. Handing a request to AOPCUI's
+Action Center keeps every action working: the long-press gesture, the empty-space
+drag, a quick-settings tile, SystemActions and GlobalActionsDialogLite all still
+reach a notification surface, just the desktop one.
+
+Gating BaseShadeControllerImpl alone was not enough, and hardware testing showed
+it: a two-finger touchpad scroll still expanded the stock shade. On scene builds
+-- the default here -- that gesture arrives via
+SceneContainerViewModel.onEmptySpaceMotionEvent, which drives the scene overlay
+directly and never goes through ShadeController. So the gate now sits in
+ShadeInteractorSceneContainerImpl, underneath the gesture as well as the
+command-queue and tile paths. The legacy interactor throws on both expand
+methods already, so it needs no gate.
+
+Notification CONTENT never went through ShadeController to begin with -- the
+Action Center has its own notification listener -- so this is purely about where
+an expand request lands.
+
+Both sites read persist.aopc.disable_system_statusbar with an AOSP default of
+false, so stock behaviour is untouched unless the device opts in; aopc-ui.mk sets
+it. The sites share one property deliberately: a single switch prevents the
+half-on state where the top bar is gone but the stock shade still opens over the
+desktop. config_statusBarTapToExpandShade cannot be used for this -- when it is
+false the listener still expands on a SOURCE_MOUSE ACTION_UP, which is exactly
+the path a PC mouse takes.
+
+ActionCenterBridge is a static_libs reference, the same way SystemUI already
+starts AopcUiStartable. It no-ops when the overlay has not attached its window.
+
+Change-Id: Id0ce15ecc919826167b2acff3e1d807162233ebc
+
+--- aopc_x86: the Action Center's quick settings come from the stock QSTiles
+
+The Action Center's quick settings were three separate changes: the bridge to the stock tiles, the tiles the shell publishes, and the two that were drawn dimmed and did nothing. They are one thing here.
+
+The Action Center's Wi-Fi, Bluetooth, airplane, rotation and battery-saver
+tiles were reimplementations in the plugin process. Four of them could not
+work from there: Wi-Fi via the API-29+ deprecated WifiManager.setWifiEnabled,
+airplane mode needs the framework change-broadcast alongside the settings
+write, battery saver a non-public PowerManager path, and Bluetooth an
+adapter call deprecated since API 33 that can silently return false. They
+rendered as tiles that did nothing.
+
+AOPCUIShared is a static_libs dependency of SystemUI, so the dependency only
+runs one way and the plugin cannot hold a QSHost. AopcQsBridge is the
+SystemUI-side half: it registers a QSTile.Callback on the five stock tiles,
+flattens each QSTile.State into QsTileInfo and publishes it, and delegates
+toggles to QSTile.click(). The plugin reaches it through the same static
+registry pattern ActionCenterBridge already uses.
+
+setListening is what triggers a tile's first refreshState() and starts the
+controllers it reads. Nothing calls it on these tiles, because the stock
+shade that normally would is suppressed, so the bridge calls it directly.
+
+Only the five tiles the grid renders are published. Publishing the whole
+tile list would leak AOSP's ordering and spec set into a fixed 4x2 layout.
+
+The state is flattened inside the callback rather than retained: QSTileImpl
+rewrites the same QSTile.State instance in place on its worker looper and
+passes that instance to every callback, so holding it would keep a live
+view that changes with no callback.
+
+The Action Center shows the framework's own quick settings tiles, but the
+bridge only published five of them. Every tile named here is one AOSP
+already builds on this device: they are all in quick_settings_tiles_stock,
+so publishing one is a matter of naming its spec. The shell's catalogue
+decides which of them the user has pinned.
+
+The screen record tile is the one the user asked for by name: AOSP builds
+it on every boot and the port never shows it, because the shade that
+would have shown it is suppressed. Publishing it is the whole change --
+the tile, the recorder and its dialog are the framework's.
+
+The dark theme tile joins it because the shell's own theme cannot change
+the system configuration, and the night light, hotspot, cast and extra
+dim tiles complete the catalogue the user can pin from.
+
+Flags.screen_reactions() must stay off: the controller it binds is an
+unimplemented stub whose createScreenRecordDialog() throws
+NotImplementedError, and a tile click there takes SystemUI down.
+
+Both of them were drawn dimmed and did nothing, and the reason was the
+stock tiles' own policy about when the toggle is worth offering:
+
+  * BatterySaverTile reports STATE_UNAVAILABLE while the device is
+    plugged in. This is a PC that is always on AC, so the tile was
+    permanently dimmed.
+
+  * UiModeNightTile reports STATE_UNAVAILABLE while the system is in
+    power save mode. Power save mode is what the user asked for, so the
+    tile was dimmed exactly when the dark theme was wanted.
+
+Both are driven here instead of through the stock tile. The state comes
+from the real system -- PowerManager's power save mode and the night mode
+the screen is actually using -- so the tile says what the system is doing,
+and the toggle writes the real setting. The grid draws an unavailable tile
+dimmed, so this is the difference between a tile and a decoration.
+
+The night mode is read the way the stock tile reads it. UiModeManager holds
+the choice the user made, and "auto" is a choice, not an answer: with the
+night mode on auto the screen goes dark at sunset while a tile that asked
+UiModeManager alone would still say the theme is off.
+
+The dark theme also refreshes itself when the configuration changes, the way
+the stock tile does. There is no stock tile for it here: the tile list is the
+stock default and "dark" is not in it, so the tile is never created and
+nothing would call back when the night mode changed. And with the night mode
+on auto the state is read from the configuration, which only catches up once
+the change has been broadcast -- so publishing straight after the toggle
+publishes the old state, and without a callback the tile would sit there
+unchanged until some unrelated tile happened to change.
+
+Change-Id: I0e4523c5470506a1c030925630aa7b114a3405b8
+---
+ .../android/systemui/dagger/SystemUIModule.java    |   7 +
+ .../src/com/android/systemui/qs/AopcQsBridge.kt    | 337 +++++++++++++++++++++
+ .../systemui/shade/BaseShadeControllerImpl.kt      |  38 ++-
+ .../ShadeInteractorSceneContainerImpl.kt           |  28 ++
+ .../window/StatusBarWindowControllerImpl.java      |  23 ++
+ 5 files changed, 431 insertions(+), 2 deletions(-)
+diff --git a/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java b/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
+index 2c79375413dfb..692249cb2762b 100644
+--- a/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
++++ b/packages/SystemUI/src/com/android/systemui/dagger/SystemUIModule.java
+@@ -112,6 +112,7 @@ import com.android.systemui.plugins.BcSmartspaceConfigPlugin;
+ import com.android.systemui.plugins.BcSmartspaceDataPlugin;
+ import com.android.systemui.privacy.PrivacyModule;
+ import com.android.systemui.process.condition.SystemProcessCondition;
++import com.android.systemui.qs.AopcQsBridge;
+ import com.android.systemui.qs.FgsManagerController;
+ import com.android.systemui.qs.FgsManagerControllerImpl;
+ import com.android.systemui.qs.footer.dagger.FooterActionsModule;
+@@ -352,6 +353,12 @@ public abstract class SystemUIModule {
+     @ClassKey(AopcUiStartable.class)
+     public abstract CoreStartable bindAopcUiStartable(AopcUiStartable impl);
+ 
++    /** Publishes the stock quick-settings tiles the AOPC Action Center drives. */
++    @Binds
++    @IntoMap
++    @ClassKey(AopcQsBridge.class)
++    public abstract CoreStartable bindAopcQsBridge(AopcQsBridge impl);
++
+     @Binds
+     abstract BootCompleteCache bindBootCompleteCache(BootCompleteCacheImpl bootCompleteCache);
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+new file mode 100644
+index 0000000000000..b37a1d1fcc7a2
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+@@ -0,0 +1,337 @@
++/*
++ * Copyright (C) 2026 The BoringDroid Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.systemui.qs
++
++import android.app.UiModeManager
++import android.content.Context
++import android.content.res.Configuration
++import android.os.PowerManager
++import android.service.quicksettings.Tile
++import android.util.Log
++import com.android.systemui.CoreStartable
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Application
++import com.android.systemui.plugins.qs.QSTile
++import com.android.systemui.qs.tiles.AirplaneModeTile
++import com.android.systemui.qs.tiles.BatterySaverTile
++import com.android.systemui.qs.tiles.BluetoothTile
++import com.android.systemui.qs.tiles.CastTile
++import com.android.systemui.qs.tiles.HotspotTile
++import com.android.systemui.qs.tiles.NightDisplayTile
++import com.android.systemui.qs.tiles.ReduceBrightColorsTile
++import com.android.systemui.qs.tiles.RotationLockTile
++import com.android.systemui.qs.tiles.ScreenRecordTile
++import com.android.systemui.qs.tiles.UiModeNightTile
++import com.android.systemui.qs.tiles.WifiTile
++import com.android.systemui.statusbar.policy.ConfigurationController
++import com.aopc.systemui.actioncenter.QsHostBridge
++import com.aopc.systemui.actioncenter.QsTileInfo
++import javax.inject.Inject
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++
++/**
++ * SystemUI-side half of [QsHostBridge]: drives the genuine stock [QSTile]s the Action Center shows.
++ *
++ * The Action Center is a static_libs dependency *of* SystemUI, so it cannot hold a [QSHost] itself
++ * and the two halves can never see each other's instances. This adapter is the injection point; the
++ * plugin side reaches it through the static registry on [QsHostBridge.Companion].
++ *
++ * Deliberately only the tiles the shell's catalogue can show. Publishing the whole tile list
++ * would leak AOSP's ordering and spec set into a layout that must not change shape.
++ */
++@SysUISingleton
++class AopcQsBridge @Inject constructor(
++    private val qsHost: QSHost,
++    @param:Application private val context: Context,
++    private val configurationController: ConfigurationController,
++) : QsHostBridge, CoreStartable, ConfigurationController.ConfigurationListener {
++
++    private val _tiles = MutableStateFlow(emptyList<QsTileInfo>())
++
++    override val tiles: StateFlow<List<QsTileInfo>> = _tiles.asStateFlow()
++
++    /** The real power save mode, which the stock battery saver tile refuses to show. */
++    private val powerManager: PowerManager? =
++        context.getSystemService(Context.POWER_SERVICE) as? PowerManager
++
++    /** The real night mode, which the stock dark theme tile refuses to show. */
++    private val uiModeManager: UiModeManager? =
++        context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
++
++    /** Bridged spec -> live tile. Guarded by [lock]; read from the main thread and tile looper. */
++    private val bridged = mutableMapOf<String, QSTile>()
++
++    /**
++     * Last projected state per spec, as the immutable [QsTileInfo] rather than the raw
++     * `QSTile.State`.
++     *
++     * `QSTileImpl.handleRefreshState` does `mTmpState.copyTo(mState)` and then hands that *same*
++     * `mState` instance to every callback, rewriting it in place on the tile's worker looper. So
++     * retaining the State object would keep a live view that changes without a callback -- and
++     * reading its fields from another thread is a race. Flattening inside the callback reads on
++     * the tile's own looper, immediately after it wrote the state, and leaves an immutable value
++     * behind.
++     */
++    private val states = mutableMapOf<String, QsTileInfo>()
++
++    private val lock = Any()
++
++    private val stateCallback =
++        object : QSTile.Callback {
++            override fun onStateChanged(state: QSTile.State) {
++                // `State.spec` is @Nullable in the plugin interface. It is populated in practice
++                // (QSTileImpl.resetStates plus copyTo carry it), but keying a map on a null would
++                // silently collapse every such tile onto one entry.
++                val spec = state.spec ?: return
++                synchronized(lock) { states[spec] = state.flatten(spec) }
++                publish()
++            }
++        }
++
++    /**
++     * The bridged set can change under us: [CurrentTilesInteractor] recreates every tile on user
++     * switch and on tile-list edits, and it populates asynchronously, so the list is often still
++     * empty when [start] runs.
++     */
++    private val hostCallback =
++        object : QSHost.Callback {
++            override fun onTilesChanged() {
++                bind()
++            }
++        }
++
++    override fun start() {
++        qsHost.addCallback(hostCallback)
++        // The dark theme has no stock tile on this device, so nothing else would publish its
++        // state when the night mode changes. See [onConfigChanged].
++        configurationController.addCallback(this)
++        bind()
++        QsHostBridge.attach(this)
++    }
++
++    /**
++     * The configuration changed, so the dark theme's state changed with it.
++     *
++     * The stock `UiModeNightTile` refreshes itself here. This device has no such tile: the
++     * tile list is the stock default and "dark" is not in it, so the tile is never created and
++     * nothing calls back when the night mode changes.
++     *
++     * That matters because the state is not read from the setting alone. With the night mode on
++     * "auto" the setting is a choice, not an answer, so the answer comes from the
++     * configuration -- and the configuration only catches up once the change has been
++     * broadcast. Publishing straight after the toggle therefore publishes the old state, and
++     * without this callback nothing would publish the new one: the tile would sit there
++     * unchanged until some unrelated tile happened to change.
++     *
++     * Both this and the controller are process-lifetime singletons, so the callback is not
++     * removed again.
++     */
++    override fun onConfigChanged(newConfig: Configuration?) {
++        publish()
++    }
++
++    override fun toggle(spec: String) {
++        // The two tiles the stock policy keeps from acting are driven here. See
++        // [batterySaverTile] and [darkThemeTile].
++        when (spec) {
++            BatterySaverTile.TILE_SPEC -> {
++                val pm = powerManager ?: return
++                val on = !pm.isPowerSaveMode
++                if (!runCatching { pm.setPowerSaveModeEnabled(on) }.isSuccess) {
++                    Log.w(TAG, "could not switch the power save mode")
++                }
++                publish()
++                return
++            }
++            UiModeNightTile.TILE_SPEC -> {
++                val um = uiModeManager ?: return
++                val on = !darkThemeOn()
++                if (!runCatching { um.setNightModeActivated(on) }.isSuccess) {
++                    Log.w(TAG, "could not switch the night mode")
++                }
++                publish()
++                return
++            }
++        }
++        val tile =
++            synchronized(lock) {
++                bridged[spec]
++            } ?: return
++        // No-op when the tile went unavailable between render and tap (Bluetooth radio off,
++        // airplane mode just enabled) rather than throwing.
++        tile.click(null)
++    }
++
++    /**
++     * Re-resolves the bridged tiles against the host's current set, dropping any that left it.
++     *
++     * Tiles that dropped out are destroyed by the interactor, so keeping a reference would let a
++     * tap reach a dead tile. Dropped tiles have their callbacks cleared by
++     * [QSTileImpl.handleDestroy], so unhooking here is only about our own maps.
++     */
++    private fun bind() {
++        val present = qsHost.tiles.associateBy { it.tileSpec }
++        synchronized(lock) {
++            bridged.keys.retainAll(present.keys)
++            states.keys.retainAll(present.keys)
++        }
++        for (spec in SPECS) {
++            val tile = present[spec] ?: continue
++            if (synchronized(lock) { bridged[spec] } === tile) continue
++            // addCallback delivers the current state straight away, so this also seeds `states`.
++            tile.addCallback(stateCallback)
++            // Nothing else ever calls this on these tiles, because the stock shade that would is
++            // suppressed. Without it the tile never refreshes: handleSetListening is what triggers
++            // the first refreshState(), and it also starts the controllers the tile reads.
++            tile.setListening(this, true)
++            synchronized(lock) { bridged[spec] = tile }
++        }
++        publish()
++    }
++
++    private fun publish() {
++        // Fixed order, not `bridged`'s: the grid addresses tiles by spec, so the list order carries
++        // no meaning and must not drift with tile churn. A spec with no state yet (the tile exists
++        // but has not delivered one) publishes as unavailable, which the grid renders dimmed.
++        _tiles.value =
++            synchronized(lock) {
++                SPECS.map { spec ->
++                    when (spec) {
++                        BatterySaverTile.TILE_SPEC -> batterySaverTile(states[spec])
++                        UiModeNightTile.TILE_SPEC -> darkThemeTile(states[spec])
++                        else -> states[spec] ?: unavailable(spec)
++                    }
++                }
++            }
++    }
++
++    /**
++     * The battery saver, which the stock tile refuses to act while the device is plugged in.
++     *
++     * `BatterySaverTile` reports STATE_UNAVAILABLE while the machine is on AC, and this port is
++     * a PC that is always on AC: the tile was drawn dimmed and its tap did nothing, which is
++     * the same as not having it. The state here is the real one -- `PowerManager`'s power save
++     * mode -- and the toggle writes the real setting.
++     *
++     * The stock shade's own tile stays dimmed while the machine is on AC: it refuses to act
++     * then, whatever the mode is. This tile is the one that works.
++     */
++    private fun batterySaverTile(base: QsTileInfo?): QsTileInfo {
++        return QsTileInfo(
++            spec = BatterySaverTile.TILE_SPEC,
++            label = base?.label.orEmpty(),
++            isOn = powerManager?.isPowerSaveMode == true,
++            isAvailable = true,
++        )
++    }
++
++    /**
++     * The dark theme, which the stock tile refuses to act while power save mode is on.
++     *
++     * `UiModeNightTile` reports STATE_UNAVAILABLE while the system is in power save mode, so
++     * the tile was dimmed and did nothing exactly when the user wanted to turn the dark theme
++     * back off. The state here is the real night mode and the toggle writes the real setting.
++     *
++     * The stock shade's own tile is dimmed in power save mode for the same reason it is dimmed
++     * for the battery saver. This tile is the one that works.
++     */
++    private fun darkThemeTile(base: QsTileInfo?): QsTileInfo {
++        return QsTileInfo(
++            spec = UiModeNightTile.TILE_SPEC,
++            label = base?.label.orEmpty(),
++            isOn = darkThemeOn(),
++            isAvailable = true,
++        )
++    }
++
++    /**
++     * Whether the dark theme is on right now.
++     *
++     * The stock tile answers this from the configuration, because that is what the screen
++     * actually uses. `UiModeManager` answers it differently: it holds the *choice* the user
++     * made, and "auto" (or a custom schedule) is a choice, not an answer. So the choice is
++     * followed where it is an answer -- light or dark -- and the configuration is asked where
++     * it is not.
++     *
++     * Without that, the tile and the screen disagree: with the night mode on "auto", the
++     * screen goes dark at sunset while the tile still says the theme is off.
++     */
++    private fun darkThemeOn(): Boolean {
++        return when (uiModeManager?.nightMode) {
++            UiModeManager.MODE_NIGHT_YES -> true
++            UiModeManager.MODE_NIGHT_NO -> false
++            else ->
++                (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
++                    Configuration.UI_MODE_NIGHT_YES
++        }
++    }
++
++    private fun unavailable(spec: String) =
++        QsTileInfo(spec = spec, label = "", isOn = false, isAvailable = false)
++
++    /**
++     * Runs on the tile's own looper right after it wrote [this], so reading the fields here is
++     * race-free -- which is the only reason the projection happens in the callback and not later.
++     */
++    private fun QSTile.State.flatten(spec: String) =
++        QsTileInfo(
++            spec = spec,
++            label = label?.toString().orEmpty(),
++            isOn = state == Tile.STATE_ACTIVE,
++            // QSTileImpl.isAvailable() is a constant-true creation-time check and is documented as
++            // "not to be used to conditionally hide tiles"; the live signal is the state itself.
++            // BatterySaverTile reports STATE_UNAVAILABLE while plugged in.
++            isAvailable = state != Tile.STATE_UNAVAILABLE,
++        )
++
++    private companion object {
++        /**
++         * The tiles the shell can show, in the order the catalogue lists them.
++         *
++         * Every one of these is a stock tile that AOSP already builds on this device -- they are
++         * all in `quick_settings_tiles_stock` -- so publishing one is a matter of naming its
++         * spec. The shell's catalogue decides which of them the user has pinned.
++         *
++         * ScreenRecordTile is here because the user asked for the framework's screen
++         * recorder by name: AOSP builds the tile on every boot -- it is in
++         * `quick_settings_tiles_stock` -- and the port never shows it, because the
++         * shade that would have shown it is suppressed. Publishing the tile is the
++         * whole change; the tile, the recorder and its dialog are the framework's.
++         *
++         * UiModeNightTile is the dark theme, which the shell's own theme cannot do:
++         * it changes the system configuration, not just the shell's colours.
++         */
++        val SPECS =
++            listOf(
++                AirplaneModeTile.TILE_SPEC,
++                BluetoothTile.TILE_SPEC,
++                BatterySaverTile.TILE_SPEC,
++                RotationLockTile.TILE_SPEC,
++                WifiTile.TILE_SPEC,
++                ScreenRecordTile.TILE_SPEC,
++                UiModeNightTile.TILE_SPEC,
++                NightDisplayTile.TILE_SPEC,
++                HotspotTile.TILE_SPEC,
++                CastTile.TILE_SPEC,
++                ReduceBrightColorsTile.TILE_SPEC,
++            )
++
++        private const val TAG = "AopcQsBridge"
++    }
++}
+\ No newline at end of file
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt b/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt
+index c039d9ba0cf95..177e9b3cf7b47 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/BaseShadeControllerImpl.kt
+@@ -16,6 +16,8 @@
+ 
+ package com.android.systemui.shade
+ 
++import android.os.SystemProperties
++import com.aopc.systemui.actioncenter.ActionCenterBridge
+ import com.android.keyguard.KeyguardViewController
+ import com.android.systemui.assist.AssistManager
+ import com.android.systemui.statusbar.CommandQueue
+@@ -40,7 +42,11 @@ abstract class BaseShadeControllerImpl(
+ 
+     final override fun animateExpandShade() {
+         if (isShadeEnabled) {
+-            expandToNotifications()
++            if (routeToAopcActionCenter) {
++                ActionCenterBridge.show()
++            } else {
++                expandToNotifications()
++            }
+         }
+     }
+ 
+@@ -49,10 +55,38 @@ abstract class BaseShadeControllerImpl(
+ 
+     final override fun animateExpandQs() {
+         if (isShadeEnabled) {
+-            expandToQs()
++            if (routeToAopcActionCenter) {
++                ActionCenterBridge.show()
++            } else {
++                expandToQs()
++            }
+         }
+     }
+ 
++    /**
++     * aopc_x86: on a desktop the stock notification/quick-settings shade is redundant. AOPCUI's
++     * Action Center is the notification surface on this build, so rather than making every stock
++     * expand path dead we hand off to it. That keeps the actions working -- the long-press
++     * gesture, the empty-space drag, a quick-settings tile, SystemActions and
++     * GlobalActionsDialogLite all still reach a notification surface -- instead of silently doing
++     * nothing.
++     *
++     * This is the single choke point both animateExpand methods funnel through, so redirecting
++     * here covers every path at once, including the ones with nothing to do with the status bar
++     * window that persist.aopc.disable_system_statusbar removes.
++     *
++     * Deliberately keyed off the same property as StatusBarWindowControllerImpl.attach(): one
++     * switch turns off both the stock window and the stock shade, so they cannot end up in the
++     * half-on state where the top bar is gone but the shade still opens over the desktop. Left in
++     * AOSP defaulting to false so stock behaviour is untouched unless the device opts in.
++     *
++     * Notification CONTENT is unaffected either way: AOPCUI's Action Center has its own
++     * notification listener and does not read the shade's, so nothing was ever being routed
++     * through ShadeController for display.
++     */
++    private val routeToAopcActionCenter: Boolean =
++        SystemProperties.getBoolean("persist.aopc.disable_system_statusbar", false)
++
+     /** Expand the shade showing only quick settings. */
+     protected abstract fun expandToQs()
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt b/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
+index 0abb5df6484bb..61772201183c5 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
+@@ -17,6 +17,8 @@
+ package com.android.systemui.shade.domain.interactor
+ 
+ import android.graphics.Rect
++import android.os.SystemProperties
++import com.aopc.systemui.actioncenter.ActionCenterBridge
+ import com.android.compose.animation.scene.ContentKey
+ import com.android.compose.animation.scene.ObservableTransitionState
+ import com.android.compose.animation.scene.OverlayKey
+@@ -155,6 +157,10 @@ constructor(
+     }
+ 
+     override fun expandNotificationsShade(loggingReason: String, transitionKey: TransitionKey?) {
++        if (routeToAopcActionCenter) {
++            ActionCenterBridge.show()
++            return
++        }
+         if (shadeModeInteractor.isDualShade) {
+             if (isBouncerActive()) {
+                 sceneLogger.logContentChangeRejection(
+@@ -202,6 +208,10 @@ constructor(
+     }
+ 
+     override fun expandQuickSettingsShade(loggingReason: String, transitionKey: TransitionKey?) {
++        if (routeToAopcActionCenter) {
++            ActionCenterBridge.show()
++            return
++        }
+         if (shadeModeInteractor.isDualShade) {
+             if (isBouncerActive()) {
+                 // TODO(b/540853921): Clicking the settings button on the volume dialog while on
+@@ -605,6 +615,24 @@ constructor(
+             }
+         }
+ 
++    /**
++     * aopc_x86: on a desktop the stock notification/quick-settings shade is redundant -- AOPCUI's
++     * Action Center is the notification surface. Every stock request to expand the stock shade is
++     * handed off to it instead.
++     *
++     * This is the real choke point on scene builds, which is the default here. Gating
++     * BaseShadeControllerImpl alone is not enough: a two-finger scroll arrives through
++     * SceneContainerViewModel.onEmptySpaceMotionEvent, which drives the scene overlay directly and
++     * never goes through ShadeController. Both expand functions here sit underneath that gesture,
++     * so gating them catches the scroll as well as the command-queue and tile paths.
++     *
++     * Shares persist.aopc.disable_system_statusbar with StatusBarWindowControllerImpl.attach(),
++     * which removes the status bar window; one switch, so the two cannot disagree. AOSP default is
++     * false, leaving stock behaviour untouched unless the device opts in via aopc-ui.mk.
++     */
++    private val routeToAopcActionCenter: Boolean =
++        SystemProperties.getBoolean("persist.aopc.disable_system_statusbar", false)
++
+     private val notificationsMutuallyExclusiveOverlays =
+         setOfNotNull(
+             Overlays.QuickSettingsShade,
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
+index f59004f92e586..93d50e4ad0e53 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
+@@ -37,6 +37,7 @@ import android.os.Binder;
+ import android.os.RemoteException;
+ import android.os.Trace;
+ import android.util.Log;
++import android.os.SystemProperties;
+ import android.view.Display;
+ import android.view.DisplayCutout;
+ import android.view.Gravity;
+@@ -76,6 +77,10 @@ import java.util.Optional;
+  */
+ public class StatusBarWindowControllerImpl implements StatusBarWindowController {
+     private static final String TAG = "StatusBarWindowController";
++
++    /** aopc_x86: set by the device; suppresses the stock status bar window entirely. */
++    private static final String PROP_DISABLE_SYSTEM_STATUSBAR =
++            "persist.aopc.disable_system_statusbar";
+     private static final boolean DEBUG = false;
+ 
+     private final Context mContext;
+@@ -171,6 +176,24 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+ 
+     @Override
+     public void attach() {
++        // aopc_x86: this is a desktop build. The dock (AOPCUI) already carries the clock, battery
++        // and indicators, so the stock TYPE_STATUS_BAR window is pure duplication on the one edge
++        // of the screen a desktop leaves empty. Not creating it also removes the tap target that
++        // expanded the stock quick-settings panel (see PhoneStatusBarViewController), which is the
++        // panel AOPCUI's own Action Center replaces.
++        //
++        // The guard stays in AOSP with its default false so stock behaviour is untouched; the
++        // device sets it in aopc-ui.mk. Anything that would have used the window -- shade
++        // expansion, long-press, the empty-space drag, cutout insets -- is additionally gated in
++        // BaseShadeControllerImpl, which is the single choke point every expand path funnels
++        // through, so suppressing the window cannot leave an expand reachable.
++        if (SystemProperties.getBoolean(PROP_DISABLE_SYSTEM_STATUSBAR, false)) {
++            Log.i(TAG, "status bar suppressed by " + PROP_DISABLE_SYSTEM_STATUSBAR + "; not attaching");
++            // Deliberately leaving mIsAttached false: the window really was never added. stop()
++            // tolerates that (removeView throws IllegalArgumentException, which it catches), but
++            // claiming attached here would make it take the teardown path and log an error.
++            return;
++        }
+         mStatusBarWindowView.setStatusBarConfigurationController(mStatusBarConfigurationController);
+         // Now that the status bar window encompasses the sliding panel and its
+         // translucent backdrop, the entire thing is made TRANSLUCENT and is

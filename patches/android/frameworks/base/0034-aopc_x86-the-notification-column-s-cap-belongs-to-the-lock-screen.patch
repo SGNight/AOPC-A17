@@ -1,0 +1,101 @@
+From 2862a9306a26bf698bebd507b8366497e88a0df5 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:31:05 +0530
+Subject: [PATCH] aopc_x86: the notification column's cap belongs to the lock
+ screen
+
+The notification column is capped at the right thirty per cent of the
+screen, because the lock screen's clock sits in the middle of the screen
+and the column must not reach it.
+
+The cap was applied to every shade, on the strength of a comment that
+said the stock shade is not shown on this port. It is: the stock shade is
+a switch the user can turn on, and the cap was still applied when it was
+on.
+
+The case: the user turns the stock top bar on, pulls the shade down, and
+the stock notifications come up squeezed into the right third of the
+display -- the stock column is the right half, and the cap took the other
+half away from it.
+
+The cap is for the lock screen's clock, so it is applied while the lock
+screen is on screen and at no other time. The stock shade's column is the
+stock column.
+
+Change-Id: I3a6f8c2e1d74950b8e4d3f7a20c965e1b8d6403
+---
+ .../SharedNotificationContainerViewModel.kt   | 46 ++++++++++++++-----
+ 1 file changed, 35 insertions(+), 11 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt
+index 8516ff2242315..481d56c17bd7e 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt
+@@ -293,6 +293,21 @@ constructor(
+             .distinctUntilChanged()
+             .dumpWhileCollecting("paddingTopDimen")
+ 
++    /**
++     * aopc_x86: whether the lock screen is on screen.
++     *
++     * <p>The lock screen's clock sits in the middle of the screen and the notification
++     * column has to keep away from it. The stock shade is a switch the user can turn
++     * on, so "the lock screen is not there" is a state the port is in, and the cap on
++     * the column belongs to the lock screen and not to the stock shade.
++     */
++    private val lockScreenOnScreen: Flow<Boolean> =
++        anyOf(
++            keyguardTransitionInteractor.transitionValue(AOD).map { it > 0f },
++            keyguardTransitionInteractor.transitionValue(DOZING).map { it > 0f },
++            keyguardTransitionInteractor.transitionValue(LOCKSCREEN).map { it > 0f },
++        )
++
+     val configurationBasedDimensions: Flow<ConfigurationBasedDimensions> =
+         if (SceneContainerFlag.isEnabled) {
+                 combine(
+@@ -301,7 +316,8 @@ constructor(
+                     },
+                     shadeModeInteractor.shadeModeFlow,
+                     configurationInteractor.onAnyConfigurationChange,
+-                ) { horizontalAlignment, shadeMode, _ ->
++                    lockScreenOnScreen,
++                ) { horizontalAlignment, shadeMode, _, lockScreenIsOnScreen ->
+                     with(context.resources) {
+                         val (marginStart, marginEnd) =
+                             calculateNotificationContainerMargins(shadeMode, horizontalAlignment)
+@@ -317,17 +333,25 @@ constructor(
+                         //
+                         // The column is therefore the right 30% of the screen, which is
+                         // where the port's own lock screen column used to be, and it starts
+-                        // 233px after the clock's right edge. The stock shade is not shown
+-                        // on this port (the Action Center is), so this cap only ever
+-                        // changes the lock screen.
++                        // 233px after the clock's right edge.
++                        //
++                        // The cap is for the lock screen's clock, so it is applied while
++                        // the lock screen is on screen and at no other time. The stock
++                        // shade is a switch the user can turn on, and its column is the
++                        // stock column: the cap took the stock shade's notifications and
++                        // squeezed them into the right third of the display.
++                        val stockWidth =
++                            if (shadeMode is Dual) {
++                                getDimensionPixelSize(R.dimen.overlay_panel_width)
++                            } else {
++                                Int.MAX_VALUE
++                            }
+                         val maxWidth =
+-                            (
+-                                if (shadeMode is Dual) {
+-                                    getDimensionPixelSize(R.dimen.overlay_panel_width)
+-                                } else {
+-                                    Int.MAX_VALUE
+-                                }
+-                            ).coerceAtMost(lockScreenColumnWidthPx())
++                            if (lockScreenIsOnScreen) {
++                                stockWidth.coerceAtMost(lockScreenColumnWidthPx())
++                            } else {
++                                stockWidth
++                            }
+ 
+                         val horizontalPosition =
+                             when (horizontalAlignment) {

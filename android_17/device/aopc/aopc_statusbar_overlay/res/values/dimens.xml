@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Zero-height stock status bar. See ../Android.bp for why this dimen and
+         why an overlay rather than a patch. -->
+    <dimen name="status_bar_height_default">0dp</dimen>
+</resources>

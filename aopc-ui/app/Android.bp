@@ -1,0 +1,58 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Compiled INTO SystemUI (via static_libs in frameworks/base/packages/SystemUI/Android.bp)
+// rather than shipped as a SystemUI plugin APK.
+//
+// Reason: AOSP force-loads "androidx.compose" from the *host* for every plugin
+// (PluginInstance.kt FILTERED_PACKAGES), and the host's compose-ui dex carries no
+// `$stable` markers. A separately-compiled Kotlin plugin therefore dies at runtime with
+// NoSuchFieldError/$stable or NoSuchMethodError/setContent. One classloader fixes both.
+android_library {
+    name: "AOPCUIShared",
+
+    srcs: ["src/main/java/**/*.kt"],
+
+    resource_dirs: ["src/main/res"],
+
+    manifest: "src/main/AndroidManifest.xml",
+
+    static_libs: [
+        "SystemUISharedLib",
+        "//frameworks/base/packages/SystemUI/pods:com.android.systemui_api",
+        // The framework's own brightness maths: the HLG transfer function the stock
+        // Android 17 shade slider uses, so the AOPC slider ends where the stock one does.
+        "//frameworks/base/packages/SettingsLib/DisplayUtils:SettingsLibDisplayUtils",
+        "androidx.annotation_annotation",
+        "androidx.compose.foundation_foundation",
+        "androidx.compose.material3_material3",
+        // Material 3's large-screen answer: the adaptive pane scaffolds (list-detail,
+        // three-pane, drag-to-resize). The shell's panels are floating windows, so the
+        // size class comes from the panel's own width, not the display's -- see
+        // theme/AdaptivePane.kt.
+        "androidx.compose.material3.adaptive_adaptive",
+        "androidx.compose.material3.adaptive_adaptive-layout",
+        "androidx.compose.runtime_runtime",
+        // The platform's own Monet engine. The Theme Service builds the applied palette
+        // with this library, and the Appearance page's swatch previews an accent with
+        // it -- the same engine, the same arguments, so the swatch shows what the
+        // system will wear and not an approximation of it.
+        "//frameworks/libs/systemui/monet:monet",
+        "//external/libmonet:libmonet",
+        "androidx.compose.ui_ui",
+        "androidx.core_core-ktx",
+        "androidx.lifecycle_lifecycle-runtime-ktx",
+        "androidx.savedstate_savedstate",
+        "androidx.recyclerview_recyclerview",
+        "kotlinx_coroutines_android",
+        "jsr330",
+    ],
+
+    // Hidden framework APIs (WindowOrganizer, WindowContainerTransaction,
+    // ActivityTaskManager, InsetsFrameProvider, TYPE_NAVIGATION_BAR_PANEL,
+    // SystemProperties, Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES) are
+    // needed by the overlay. sdk_version:"current" hides them, so this has to be a
+    // platform_apis module like the plugin APK used to be.
+    platform_apis: true,
+}

@@ -1,0 +1,81 @@
+From 3aa7401d2f8d5b9022113f0cb4020249168f9f77 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 07:31:33 +0530
+Subject: [PATCH] aopc: let the heap limit reach the builder that needs it
+
+The bootstrap's rule runs the builder under `env -i`:
+
+    command = cd "$$(dirname "$${builder}")" && ... && cd / && env -i $${env} \
+        "$$BUILDER" --top "$$TOP" ...
+
+so the builder's environment is EXACTLY what the edge's `env =` says and
+nothing else -- and that binding was empty.  A limit set around `m` was
+dropped on the floor, and the process that was thrashing had no way of
+being told.
+
+That matters here because the builder is the one process in the build that
+needs a limit.  The Android.bp graph is big enough that soong_build's heap
+grows past what the machine can hold: measured on the port's own host on
+2026-12-12, the builder sat at ~25 GB resident and pushed ~36 GB through
+the swap while the graph was written, and the build crawled through a
+memory stall every second for thirteen minutes (the log's own "memory
+stall 1045.633ms/s").  The machine has 31 GB of RAM; the collector was
+told nothing and the kernel swapped.
+
+The Go runtime reads its soft heap limit from the environment, and the
+environment is emptied, so the knob could not be reached at all -- not
+with GOMEMLIMIT, not with GOGC.
+
+And the limit is not a tax on the build's speed -- it is the other way
+round.  The same tree, the same build, one variable:
+
+    without the limit reaching the builder   13m19.87s, ~36 GB of swap
+    with GOMEMLIMIT=15GiB reaching it         8m57.21s,  4.5 GB of swap
+
+The stall was never the collector's arithmetic: it was the builder
+waiting for the kernel to give pages back.  Keeping the heap inside the
+machine's RAM removes the wait, and the graph is written a third faster.
+
+This passes both through the one map the bootstrap already has for it
+(`invocationEnv`, which the delve path already uses for GODEBUG), read
+from the environment soong_ui itself was started with.  A host that wants
+a limit sets it (build.sh sets half of the host's RAM); a host that wants
+none sets nothing, or sets GOMEMLIMIT=off, and the build behaves exactly
+as it does today.
+
+Change-Id: I3e85f9ca5919ff923eb5064b99035d098e3d0279
+---
+ ui/build/soong.go | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/ui/build/soong.go b/ui/build/soong.go
+index 2da78f0d59..22719af24b 100644
+--- a/ui/build/soong.go
++++ b/ui/build/soong.go
+@@ -340,6 +340,26 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
+ 		invocationEnv["GODEBUG"] = "asyncpreemptoff=1"
+ 	}
+ 
++	// The Go runtime reads its soft heap limit from the environment, and the
++	// builder is the process that needs one: the Android.bp graph is big
++	// enough that soong_build's heap grows past what the machine can hold.
++	// Measured on the port's own host on 2026-12-12: 25 GB resident and
++	// 36 GB of swap traffic while the graph was written, with the build
++	// crawling through a memory stall every second for 13 minutes.
++	//
++	// The bootstrap's rule runs the builder under `env -i`, so the builder's
++	// environment is EXACTLY what this map says and nothing else.  A limit
++	// set around `m` was dropped on the floor: the graph was written by a
++	// process that had no way of being told, and the host swapped instead of
++	// collecting.  GOGC is passed for the same reason -- the two are the Go
++	// runtime's own knobs, and a host that wants one of them set wants the
++	// other within reach.
++	for _, name := range []string{"GOMEMLIMIT", "GOGC"} {
++		if v, ok := pb.config.Environment().Get(name); ok && v != "" {
++			invocationEnv[name] = v
++		}
++	}
++
+ 	var allArgs []string
+ 	allArgs = append(allArgs, pb.specificArgs...)
+ 

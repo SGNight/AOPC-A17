@@ -1,0 +1,179 @@
+From 35634f502a8fac9736f31a7716272eb72961c702 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 21:23:33 +0530
+Subject: [PATCH] proc: the maps filter serves a foreign reader the phone's
+ answer
+
+The filter (0008) hides the host's x86 binaries from one app's maps and
+keeps its libraries, because the translator needs its own mapping to be
+there: with every x86 mapping gone it kills the guest (measured
+2026-12-05).  The libraries are also what the anti-cheat reads -- its
+scan keeps the paths that end in ".so" -- so the flag stayed up, and
+0008 recorded that as the reason the filter could not be the answer.
+
+But the guest's read of /proc/self/maps and the anti-cheat's read of the
+same file are not the same READ.  The guest reads its OWN maps -- the
+translator runs inside the app's process, so the mapping's mm is the
+reader's own mm -- and the anti-cheat's read is another process, a helper
+it spawned, reading this process's maps.  The filter is applied to the
+READER, so the two can be told apart: vma->vm_mm == current->mm.
+
+So the rule is two rules now.  The reader that is the process itself
+keeps what it had: the host's x86 binaries go, its libraries stay.  A
+FOREIGN reader gets the phone's answer: the host's x86 libraries go with
+its binaries, and what is left is the guest's own arm64 modules.
+
+The port's own names go from a foreign reader too -- libhoudini.so,
+libnb.so, aopchd64, aopc.so and the __aopc__ overlays.  A phone has none
+of them, and the host-side maps the port measured carried fifteen lines
+naming houdini and libnb (2026-12-20).
+
+The guest's own read keeps the translator's own two, because the
+translator's self-check looks for its library there.
+
+It is still off unless the command line asks for it: aopc_maps_filter=10131
+hides them from that uid only, aopc_maps_filter=1 from every app.  The
+port's own tooling reads the maps as root and is not touched.
+---
+ fs/proc/task_mmu.c | 101 +++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 92 insertions(+), 9 deletions(-)
+
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index 75c6fe153f60..fbc33b33cb94 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -784,6 +784,58 @@ static u16 aopc_maps_machine(struct file *file)
+ 	return machine;
+ }
+ 
++/*
++ * Should this mapping be kept out of the maps the caller is reading?
++ */
++/*
++ * The port's own names.
++ *
++ * The translator's library, the bridge that loads it, the runner, the port's
++ * own library and the port's own overlays are the port's own names.  A phone
++ * has no libhoudini.so, no libnb.so and no aopchd64 anywhere, and a game that
++ * reads another process's maps must not be given them either.
++ *
++ * The translator's own two are the exception in the OTHER direction: the
++ * guest's own read has to keep them, because the translator's self-check
++ * looks for its own library there (with it gone the guest kills the process,
++ * measured 2026-12-05).
++ */
++static const char *const aopc_maps_names[] = {
++	"libhoudini.so",
++	"libnb.so",
++	"aopchd64",
++	"aopc.so",
++	"__aopc__",
++};
++
++/* How many of the names above are the translator's own. */
++#define AOPC_MAPS_TRANSLATOR_NAMES	2
++
++/*
++ * Is this one of the port's own names?
++ *
++ * The match is a substring, because the overlay's file name carries the
++ * marker in the middle of it ("framework-res__aopc__auto_generated.apk").
++ */
++static bool aopc_maps_port_name(struct file *file, bool own)
++{
++	const char *name = file->f_path.dentry->d_name.name;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(aopc_maps_names); i++) {
++		if (!strstr(name, aopc_maps_names[i]))
++			continue;
++
++		/* The translator's own two stay in the guest's own read. */
++		if (own && i < AOPC_MAPS_TRANSLATOR_NAMES)
++			return false;
++
++		return true;
++	}
++
++	return false;
++}
++
+ /*
+  * Should this mapping be kept out of the maps the caller is reading?
+  */
+@@ -793,6 +845,7 @@ static bool aopc_maps_hide(struct vm_area_struct *vma)
+ 	const char *name;
+ 	size_t len;
+ 	unsigned int uid;
++	bool own;
+ 
+ 	if (!aopc_maps_enabled)
+ 		return false;
+@@ -811,6 +864,30 @@ static bool aopc_maps_hide(struct vm_area_struct *vma)
+ 	if (!file)
+ 		return false;
+ 
++	/*
++	 * WHO IS READING.
++	 *
++	 * The guest's read of /proc/self/maps and the anti-cheat's read of the
++	 * same file are not the same READ.  The guest reads its OWN maps -- the
++	 * translator runs inside the app's process, so vma->vm_mm is
++	 * current->mm -- and the anti-cheat's read is another process, a helper
++	 * it spawned, reading this process's maps.
++	 *
++	 * The filter is applied to the READER, so the two can be told apart
++	 * here, and they have to be: the translator needs its own mappings in
++	 * the guest's own read, and the helper must be given the phone's
++	 * answer -- the game's own arm64 libraries and nothing of the host's.
++	 */
++	own = (vma->vm_mm == current->mm);
++
++	/*
++	 * The port's own names go from a foreign read.  In the guest's own read
++	 * they stay: the translator's two have to, and the rest are the port's
++	 * own business rather than the guest's.
++	 */
++	if (!own && aopc_maps_port_name(file, own))
++		return true;
++
+ 	switch (aopc_maps_machine(file)) {
+ 	case AOPC_MAPS_EM_X86_64:
+ 	case AOPC_MAPS_EM_386:
+@@ -820,18 +897,24 @@ static bool aopc_maps_hide(struct vm_area_struct *vma)
+ 	}
+ 
+ 	/*
+-	 * The host's x86 LIBRARIES stay in the maps.
++	 * The host's x86 LIBRARIES stay in the guest's own read.
+ 	 *
+ 	 * The translator needs its own mapping to be there: with every x86
+-	 * mapping gone it kills the guest (measured 2026-12-05).  And they are
+-	 * what the anti-cheat reads -- its scan keeps the paths that end in
+-	 * ".so" -- so hiding them is what the flag would need, and what the
+-	 * translator cannot have.
++	 * mapping gone it kills the guest (measured 2026-12-05).  So the guest's
++	 * own read keeps them, exactly as it did before.
++	 *
++	 * A FOREIGN read gets the phone's answer: the host's x86 libraries go
++	 * with its binaries, and what is left is the guest's own arm64
++	 * modules.  That is the read the anti-cheat's helper makes, and it is
++	 * where the port's own names were read (measured 2026-12-21: 15 lines
++	 * naming houdini and libnb, and 1448 host .so lines).
+ 	 */
+-	name = file->f_path.dentry->d_name.name;
+-	len = file->f_path.dentry->d_name.len;
+-	if (len >= 3 && !memcmp(name + len - 3, ".so", 3))
+-		return false;
++	if (own) {
++		name = file->f_path.dentry->d_name.name;
++		len = file->f_path.dentry->d_name.len;
++		if (len >= 3 && !memcmp(name + len - 3, ".so", 3))
++			return false;
++	}
+ 
+ 	return true;
+ }
+-- 
+2.56.1
+

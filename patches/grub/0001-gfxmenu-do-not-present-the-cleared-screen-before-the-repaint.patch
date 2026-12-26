@@ -1,0 +1,38 @@
+From 3c4d61062ebad456e6050d91fe33b4482137cc5d Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Fri, 11 Dec 2026 12:04:47 +0530
+Subject: [PATCH] gfxmenu: do not present the cleared screen before the repaint
+
+---
+ grub-core/gfxmenu/view.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/grub-core/gfxmenu/view.c b/grub-core/gfxmenu/view.c
+index 6358004..05e622c 100644
+--- a/grub-core/gfxmenu/view.c
++++ b/grub-core/gfxmenu/view.c
+@@ -346,11 +346,19 @@ grub_gfxmenu_view_draw (grub_gfxmenu_view_t view)
+ 
+   init_background (view);
+ 
+-  /* Clear the screen; there may be garbage left over in video memory. */
++  /* Clear the screen; there may be garbage left over in video memory.
++     The cleared buffer is NOT put on the screen on its own: the repaint
++     below covers the whole screen anyway, and presenting the clear first is
++     what puts a black frame on the display every time a menu is drawn.
++
++     That is invisible for the first menu -- the screen still holds whatever
++     the firmware left -- but it is a black flash whenever a submenu is
++     opened: the menu that was on the screen goes away and comes back, and
++     the flash is in between.  The frame is presented only when the new menu
++     is complete, so the old one is replaced by the new one.  */
+   grub_video_fill_rect (grub_video_map_rgb (0, 0, 0),
+                         view->screen.x, view->screen.y,
+                         view->screen.width, view->screen.height);
+-  grub_video_swap_buffers ();
+   if (view->double_repaint)
+     grub_video_fill_rect (grub_video_map_rgb (0, 0, 0),
+ 			  view->screen.x, view->screen.y,
+-- 
+2.56.1
+

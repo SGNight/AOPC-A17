@@ -1,0 +1,2249 @@
+From d61f41c8152a150f8d0e4ce651116defe4240dba Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:58:21 +0530
+Subject: [PATCH 1/3] libnb: one file per patch, and the engine writes one site
+ at a time
+
+The patch table was one file with everything in it: seven byte sites, two
+string rewrites, four trampolines, and three copies of the symbol-lookup
+analysis -- two of which described DIFFERENT patches, and NEITHER of which
+was in the table.  A reader could not tell which bytes the shim writes.
+
+Each patch now has its own file under src/patches/<build>/, with the
+analysis that belongs to it, and build.cpp is the manifest: the build's id,
+its version, and the patches it carries, in the order they are applied.
+The engine knows nothing about the translator -- it takes a table of sites
+and writes the ones whose byte is the one the table expects.
+
+The engine's three near-identical apply paths collapse into one: the
+mprotect/write/read-back dance lives in one place, and the trampoline path
+uses it instead of its own copy.  The trampoline also had NO test at all --
+the host test covered bytes and strings and never the third kind -- so it
+gets one: the body is replaced by a jump to an ABSOLUTE address, and the
+test checks the bytes the engine wrote.
+
+tools/check-patches.py and tools/verify-on-device.sh read the sites out of
+the source, so they follow the sites to their new files.
+---
+ AGENTS.md                                     |  21 +-
+ Android.bp                                    |   9 +-
+ CMakeLists.txt                                |   7 +-
+ README.md                                     |  16 +-
+ include/nbtools/patchHex.h                    |  11 +-
+ include/patches.h                             | 121 ++--
+ src/houdini_17_39885_patches.cpp              | 562 ------------------
+ src/main.cpp                                  |   7 +-
+ src/nb_dispatch.S                             |   2 +-
+ src/nb_guest.cpp                              |   3 +-
+ src/patch_engine.cpp                          | 252 +++-----
+ src/patches/houdini_17_39885/build.cpp        |  89 +++
+ .../houdini_17_39885/companion_name.cpp       |  45 ++
+ src/patches/houdini_17_39885/groups.h         |  42 ++
+ .../houdini_17_39885/guest_cpuinfo_path.cpp   |  42 ++
+ .../houdini_17_39885/pool_workspace.cpp       |  50 ++
+ src/patches/houdini_17_39885/ring_path.cpp    |  51 ++
+ .../houdini_17_39885/syscall_dispatch.cpp     | 120 ++++
+ src/patches/houdini_17_39885/vendor_gate.cpp  | 116 ++++
+ test/CMakeLists.txt                           |   2 +-
+ test/dispatch_stubs.c                         |   2 +-
+ test/patch_engine_test.cpp                    |  58 +-
+ test/probe_target.c                           |   6 +
+ tools/check-patches.py                        |  31 +-
+ tools/verify-on-device.sh                     |  15 +-
+ 25 files changed, 852 insertions(+), 828 deletions(-)
+ delete mode 100644 src/houdini_17_39885_patches.cpp
+ create mode 100644 src/patches/houdini_17_39885/build.cpp
+ create mode 100644 src/patches/houdini_17_39885/companion_name.cpp
+ create mode 100644 src/patches/houdini_17_39885/groups.h
+ create mode 100644 src/patches/houdini_17_39885/guest_cpuinfo_path.cpp
+ create mode 100644 src/patches/houdini_17_39885/pool_workspace.cpp
+ create mode 100644 src/patches/houdini_17_39885/ring_path.cpp
+ create mode 100644 src/patches/houdini_17_39885/syscall_dispatch.cpp
+ create mode 100644 src/patches/houdini_17_39885/vendor_gate.cpp
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 10854fc..d42d548 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -11,7 +11,7 @@ user-facing document; this one is the list of things that will bite you.
+ ## What this repo is, in one line
+ 
+ The Intel blob ships **unmodified**; the patch lives in source, in
+-`src/houdini_17_39885_patches.cpp`, next to a table that says what each byte
++`src/patches/houdini_17_39885/`, next to a table that says what each byte
+ does. The shim checks the byte before it writes it, so a blob that is not the
+ one the table was written for is detected and left alone.
+ 
+@@ -146,7 +146,7 @@ in the last clause.
+   used. On a non-Intel CPU the CPU-feature library returns without
+   publishing its feature bitmap and the tier dispatchers above it spin
+   forever -- the translator hangs before it translates anything.
+-  `src/houdini_17_39885_patches.cpp` skips each check by making its
++  `src/patches/houdini_17_39885/vendor_gate.cpp` skips each check by making its
+   GUARD unconditional (`76`/`74` -> `eb`): the guard's target is the
+   address the check falls through to, so the jump lands where the check
+   would have landed.  One byte per site.
+@@ -225,13 +225,24 @@ libnb/
+ ├── libnb.mk                            the product-side wiring
+ ├── include/
+ │   ├── nativebridge.h                  ART's native-bridge contract (v8)
+-│   ├── patches.h                       the patch table interface
++│   ├── patches.h                       the contract: the site kinds, the engine
++│   ├── nb_loader.h                     the host's loader, seen from a guest process
+ │   ├── log.h                           logcat helpers
+ │   └── nbtools/patchHex.h              module introspection + patching
+ ├── src/
+ │   ├── main.cpp                        the shim
+-│   ├── patch_engine.cpp                the patcher
+-│   └── houdini_17_39885_patches.cpp    the table for THIS build
++│   ├── patch_engine.cpp                the patcher: one site at a time
++│   ├── nb_loader.cpp                   the host's loader probe
++│   └── patches/
++│       └── houdini_17_39885/           THIS build's patches, one file each
++│           ├── groups.h                the patch list of this build
++│           ├── build.cpp               the manifest: the id, and the order
++│           ├── pool_workspace.cpp      the pool-B workspace count
++│           ├── ring_path.cpp           the shared-ring translation path
++│           ├── vendor_gate.cpp         the four "GenuineIntel" gates
++│           ├── guest_cpuinfo_path.cpp  the guest's cpuinfo path
++│           ├── companion_name.cpp      the companion's name
++│           └── syscall_dispatch.cpp    the four syscall bodies
+ ├── test/                               host regression tests
+ ├── etc/init/init.libnb.rc              the init rc for the libnb.so bridge name
+ ├── sepolicy/libnb_binfmt.te            the SELinux init needs to register binfmt
+diff --git a/Android.bp b/Android.bp
+index 9d15cab..f3f4053 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -19,7 +19,14 @@ cc_library_shared {
+     srcs: [
+         "src/main.cpp",
+         "src/patch_engine.cpp",
+-        "src/houdini_17_39885_patches.cpp",
++        // The patches, one file per patch, in the directory of THIS build.
++        "src/patches/houdini_17_39885/build.cpp",
++        "src/patches/houdini_17_39885/companion_name.cpp",
++        "src/patches/houdini_17_39885/guest_cpuinfo_path.cpp",
++        "src/patches/houdini_17_39885/pool_workspace.cpp",
++        "src/patches/houdini_17_39885/ring_path.cpp",
++        "src/patches/houdini_17_39885/syscall_dispatch.cpp",
++        "src/patches/houdini_17_39885/vendor_gate.cpp",
+         "src/nb_guest.cpp",
+         // The port's own policy for the maps the guest reads.
+         "src/nb_maps.cpp",
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b9e745d..70babac 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -112,10 +112,15 @@ option(FORCE_GUEST_ISA "Hand the real bridge the guest isa (arm64)" OFF)
+ 
+ # --- the library ------------------------------------------------------------
+ 
++# The patches, one file per patch, in the directory of THIS build.
++file(GLOB NB_PATCH_SOURCES ${CMAKE_SOURCE_DIR}/src/patches/houdini_${NB_VERSION}/*.cpp)
++
+ add_library(nb SHARED
+     src/main.cpp
+     src/patch_engine.cpp
+-    src/houdini_${NB_VERSION}_patches.cpp
++    ${NB_PATCH_SOURCES}
++    # The host's loader, seen from inside a guest process.
++    src/nb_loader.cpp
+     # The guest-call interception: the port's own path policy for the guest
+     # and the maps the guest reads.
+     src/nb_guest.cpp
+diff --git a/README.md b/README.md
+index 9902f68..5ca5bfa 100644
+--- a/README.md
++++ b/README.md
+@@ -41,9 +41,19 @@ the blob and the table disagree.
+ 
+ ## The patches
+ 
+-There are two groups. The **first three** are what makes the games run at
+-all on an Intel host; the **other 4** remove the translator's Intel-only
+-CPU gate, so the same blob also runs on an AMD APU.
++**One patch, one file.** Every patch lives under
++`src/patches/houdini_17_39885/`, with the analysis that belongs to it, and
++`build.cpp` is the manifest that says which patches this build carries and
++in which order they are applied. The engine (`src/patch_engine.cpp`) knows
++nothing about the translator: it writes a site whose byte is the one the
++table expects, and refuses to write anything else.
++
++The bytes below are in two groups. The **first three** are what makes the
++games run at all on an Intel host; the **other 4** remove the translator's
++Intel-only CPU gate, so the same blob also runs on an AMD APU. Two more
++patches rewrite a whole NAME (`guest_cpuinfo_path`, `companion_name`) and
++one more replaces the translator's four syscall bodies with trampolines
++(`syscall_dispatch`).
+ 
+ All 7 are single bytes in `.text`, at the vaddr == file offset of the
+ first LOAD segment (the engine does not rely on that: it resolves vaddrs
+diff --git a/include/nbtools/patchHex.h b/include/nbtools/patchHex.h
+index 6d3929d..2693048 100644
+--- a/include/nbtools/patchHex.h
++++ b/include/nbtools/patchHex.h
+@@ -49,6 +49,9 @@ namespace libnb {
+ 
+ // The module we are patching, found through dl_iterate_phdr().
+ //
++// ModuleView itself lives in include/patches.h: the engine and the patch
++// files both need it, and it is the contract between them.
++//
+ // The FIELDS are copied out of the callback's argument, and the pointer to
+ // the argument is NOT kept: bionic's do_dl_iterate_phdr() builds its
+ // dl_phdr_info on its own stack frame
+@@ -68,14 +71,6 @@ namespace libnb {
+ //
+ // dlpi_phdr itself is fine to keep: it points into the linker's program
+ // header array for the loaded object, which lives as long as the object does.
+-struct ModuleView {
+-  uintptr_t base = 0;
+-  bool found = false;
+-  uintptr_t addr = 0;                 // dlpi_addr: the load bias
+-  const ElfW(Phdr)* phdr = nullptr;   // dlpi_phdr
+-  size_t phnum = 0;                   // dlpi_phnum
+-};
+-
+ inline int FindModule(dl_phdr_info* info, size_t /*size*/, void* arg) {
+   ModuleView* view = static_cast<ModuleView*>(arg);
+   // static_cast, not reinterpret_cast: on bionic Elf64_Addr is
+diff --git a/include/patches.h b/include/patches.h
+index ed9fb5a..86e3a8b 100644
+--- a/include/patches.h
++++ b/include/patches.h
+@@ -1,19 +1,32 @@
+ /*
+- * The patch interface between the shim and the per-build patch table.
++ * The contract between the shim, the engine and the per-build patches.
+  *
+  * libnb is a shim: it loads the real native bridge, patches a few bytes of
+  * it in memory, and then forwards every ART callback to it.  WHICH bytes are
+- * patched depends on the bridge build, so the table lives in a per-build
+- * file (src/houdini_17_39885_patches.cpp) and this header is the contract
+- * between the two.
++ * patched depends on the bridge build, so the patches live in their own
++ * files, under src/patches/<build>/, and this header is the contract
++ * between the engine and those files.
++ *
++ * The shape of the tree:
++ *
++ *   include/patches.h              this contract
++ *   src/patch_engine.cpp            the engine: it writes a site, and nothing else
++ *   src/patches/<build>/             one file per patch, with what it does and why
++ *   src/patches/<build>/build.cpp   the manifest: the build's id, and its patches
++ *
++ * A patch file holds a TABLE of sites and a function that applies it.  The
++ * engine knows nothing about the translator; the patch file knows everything
++ * about its own patch.  A new Intel build gets a new directory, and the old
++ * one stays where it is.
+  */
+ 
+ #ifndef LIBNB_PATCHES_H_
+ #define LIBNB_PATCHES_H_
+ 
++#include <link.h>
++
+ #include <cstddef>
+ #include <cstdint>
+-#include <string>
+ 
+ // NOTE: nativebridge.h is NOT included here.  Nothing in this header needs
+ // it -- the patch table is plain data -- and it pulls in <jni.h>, which would
+@@ -50,13 +63,6 @@ struct PatchStringSite {
+   const char* what;      // what the string does, for the log
+ };
+ 
+-// What the patcher did with one site.
+-enum class SiteResult {
+-  kApplied,   // the byte was written
+-  kAlready,   // the byte already carried the replacement
+-  kFailed,    // the byte carried neither -> wrong build, nothing written
+-};
+-
+ // One TRAMPOLINE: a body in the bridge whose replacement is a jump to a
+ // function whose address is only known at run time.
+ //
+@@ -80,44 +86,73 @@ struct BridgeDiagnostic {
+   uint32_t expect_pre_init;  // the value it must have before initialize()
+ };
+ 
+-// Implemented by the per-build file.
+-PatchSite const* BridgePatchSites(size_t* count);
+-PatchStringSite const* BridgeStringSites(size_t* count);
+-TrampolineSite const* BridgeTrampolineSites(size_t* count);
+-BridgeDiagnostic const* BridgeDiagnostics(size_t* count);
+-const char* BridgeBuildId();
+-const char* BridgeVersionString();
++// What the engine did with one site.
++enum class SiteResult {
++  kApplied,   // the byte was written
++  kAlready,   // the byte already carried the replacement
++  kFailed,    // the byte carried neither -> wrong build, nothing written
++};
+ 
+-// The engine.  `base` is the load bias of the bridge module.
+-void ApplyBridgePatches(void* base);
++// The counts of a run of sites.
++struct PatchStats {
++  int applied = 0;
++  int already = 0;
++  int failed = 0;
++
++  void add(SiteResult r) {
++    if (r == SiteResult::kApplied) {
++      applied++;
++    } else if (r == SiteResult::kAlready) {
++      already++;
++    } else {
++      failed++;
++    }
++  }
++
++  void merge(const PatchStats& other) {
++    applied += other.applied;
++    already += other.already;
++    failed += other.failed;
++  }
++};
+ 
+-// The strings: the same engine, for the rewrites that are more than one
+-// byte.  They are a table of their own so that a byte site stays a byte
+-// site: a site with a length and two pointers would make every entry in
+-// the table carry four fields it does not use.
+-void ApplyBridgeStringPatches(void* base);
++// The module being patched, found through dl_iterate_phdr().
++//
++// The FIELDS are copied out of the callback's argument, and the pointer to
++// the argument is NOT kept: bionic's do_dl_iterate_phdr() builds its
++// dl_phdr_info on its own stack frame, so the pointer is only valid while
++// the callback runs.  Keeping it and reading it afterwards reads whatever
++// the stack holds by then -- and that is what killed the zygote once.
++// See include/nbtools/patchHex.h.
++struct ModuleView {
++  uintptr_t base = 0;
++  bool found = false;
++  uintptr_t addr = 0;                 // dlpi_addr: the load bias
++  const ElfW(Phdr)* phdr = nullptr;   // dlpi_phdr
++  size_t phnum = 0;                   // dlpi_phnum
++};
+ 
+-// The same engine with an explicit table, for the host regression test --
+-// the build's own table names addresses inside the Intel blob, which cannot
+-// be loaded here.  See ApplyBridgePatchesWith.
+-void ApplyBridgeStringPatchesWith(const PatchStringSite* sites, size_t count, void* base);
++// --- the engine ------------------------------------------------------------
++//
++// It knows nothing about the translator.  It takes a table of sites and a
++// module, and it writes the sites whose byte is the one the table expects.
+ 
+-// The trampolines: the same engine, for the bodies whose replacement is a
+-// jump to an address that is only known when the process runs.
+-void ApplyBridgeTrampolines(void* base);
++bool FindModuleView(void* base, ModuleView* view);
+ 
+-// The same engine with an explicit table.
+-//
+-// The build's own table names addresses inside the Intel blob, which cannot
+-// be loaded on the host (it wants bionic).  With the table as an argument
+-// the engine can be run against a module that IS loadable here, which is
+-// what the host regression test does: it patches a byte in a real loaded
+-// object and checks that the write happened, that it is visible, and that
+-// the page's protection was put back the way it was.
+-void ApplyBridgePatchesWith(const PatchSite* sites, size_t count, void* base);
++PatchStats ApplyByteSites(const ModuleView& view, const PatchSite* sites, size_t count);
++PatchStats ApplyStringSites(const ModuleView& view, const PatchStringSite* sites, size_t count);
++PatchStats ApplyTrampolineSites(const ModuleView& view, const TrampolineSite* sites, size_t count);
+ 
+ // Read the build's diagnostic globals and log them.
+-void LogBridgeDiagnostics(void* base);
++void LogBridgeDiagnostics(const ModuleView& view, const BridgeDiagnostic* diags, size_t count);
++
++// --- the build -------------------------------------------------------------
++//
++// Implemented by src/patches/<build>/build.cpp: the build's id, its version,
++// and the patches it carries, in the order they are applied.
++void ApplyBuildPatches(void* base);
++const char* BridgeBuildId();
++const char* BridgeVersionString();
+ 
+ }  // namespace libnb
+ 
+diff --git a/src/houdini_17_39885_patches.cpp b/src/houdini_17_39885_patches.cpp
+deleted file mode 100644
+index 86bca78..0000000
+--- a/src/houdini_17_39885_patches.cpp
++++ /dev/null
+@@ -1,562 +0,0 @@
+-/*
+- * The patch table for Intel Houdini 17.0.0_z.39885.g
+- * (the translator shipped in the Android 17 GoogleBook image,
+- *  build id 2747b95bd407148e139ca403d595f9f954561741).
+- *
+- * This is the build that ships in Android 17 (GoogleBook).  Its addresses are
+- * NOT the ones in the upstream test_libnb project -- that one carries tables
+- * for houdini 11/12/13/14, and every byte in a houdini image moves between
+- * releases, so a table from another build must never be reused here.
+- *
+- * The three bytes below are the fixes the stock blob needs before ARM64
+- * games run.  They are applied here, in memory, at load time, so the Intel
+- * blob itself ships unmodified.
+- *
+- * ---------------------------------------------------------------------------
+- * 1+2.  pool-B workspace count: 1 -> 16      (vaddr 0x291357, 0x2917cc)
+- * ---------------------------------------------------------------------------
+- * Houdini translates guest code in a *workspace* taken from a free-list
+- * bitmap.  Pool A holds the translator's worker threads; pool B holds the
+- * workspaces that GUEST THREADS execute translated code in.
+- *
+- * The stock blob ships pool B = 1, hard-coded as the immediate of two
+- * "movl $1, pool_b_count(%rip)" instructions:
+- *
+- *     0x291351  c7 05 81 9b 5e 00 01 00 00 00   movl $1, 0x87aedc
+- *     0x2917c6  c7 05 0c 97 5e 00 01 00 00 00   movl $1, 0x87aedc
+- *
+- * A guest thread returns its workspace only when the THREAD EXITS, not when
+- * the translated block finishes.  With one workspace, the second guest thread
+- * that needs one spins forever in the raw sched_yield loop at 0x291c20: no
+- * timeout, no abort, no fallback.  The app freezes with every core at 100 %
+- * and only a new process clears it.
+- *
+- * Changing the immediate from 1 to 16 gives sixteen guest threads a
+- * workspace each.  The free bitmap is a single u32, so 16 is well inside
+- * the limit of 31.
+- *
+- * ---------------------------------------------------------------------------
+- * 3.  shared-ring translation path: unreachable   (vaddr 0x445d11)
+- * ---------------------------------------------------------------------------
+- * For every translation request Houdini decides between translating INLINE
+- * and handing the request to a shared "contexts ring", with one global
+- * counter:
+- *
+- *     0x445d0b  83 3d 5a e9 22 00 02   cmp dword [0x67466c], 2
+- *     0x445d12  0f 83 c6 09 00 00      jae 0x4466de   ; -> ring consumer
+- *
+- * The counter starts at 1.  Six direct stores and one INDIRECT writer (which
+- * saves the counter's address in a struct field and stores through it later)
+- * raise it to 2.  At 2, the `jae` is taken and the request goes to the ring
+- * consumer at 0x291a70.
+- *
+- * But the ring only exists after the pool initialiser at 0x291550 has run,
+- * and the initialiser is only reached from the dispatcher at 0x472e10,
+- * which only runs on the EIGHTH translation request of a context
+- * (cmp ecx, 8 at 0x4464ce).  If the counter reaches 2 first, the guest
+- * thread takes the ring path, there is no ring, and the process spins in the
+- * ring-empty wait at 0x291b42 forever: THE GAME NEVER DRAWS A FIRST FRAME.
+- *
+- * The immediate of the `cmp` is a sign-extended byte, so changing it from
+- * 02 to ff compares against -1: `jae` is then taken only when the counter is
+- * >= 0xffffffff, i.e. never.  One byte, and it also covers the indirect
+- * writer that a per-site patch cannot reach.
+- *
+- * Note that the counter itself still reads 2 in a healthy process -- what
+- * matters is whether the ring PATH is taken, not what the counter says.
+- *
+- * ---------------------------------------------------------------------------
+- * 4.  the GenuineIntel gate: 4 bytes, and the port's AMD support
+- * ---------------------------------------------------------------------------
+- * The translator compares the host CPU's vendor string against "GenuineIntel"
+- * in FOUR places, and the binary contains no "AuthenticAMD" at all -- not as a
+- * constant, not as a string.  There is no AMD branch and no unknown-vendor
+- * branch: the blob knows one vendor.
+- *
+- * Each of the four sites is the same three comparisons:
+- *
+- *     cpuid                     ; leaf 0: EBX/ECX/EDX = the vendor string
+- *     cmp  ebx, 0x756E6547      ; "Genu"
+- *     jne  <mismatch>           ; <- one branch per register
+- *     cmp  edx, 0x49656E69      ; "ineI"
+- *     jne  <mismatch>
+- *     cmp  ecx, 0x6C65746E      ; "ntel"
+- *     jne  <mismatch>
+- *
+- * Three of the four sites sit behind a self-decaying counter whose
+- * counter/threshold pair lives in .data, PRE-INITIALISED TO 10 -- so the
+- * check runs on the very FIRST call (++counter > threshold is 11 > 10), not
+- * eventually.  The fourth has an escape hatch (the vendor compares are
+- * skipped when the caller's first argument is zero).
+- *
+- * On a non-Intel CPU the four sites fail like this:
+- *
+- *   - the CPU-feature library returns WITHOUT publishing its feature bitmap,
+- *     so its caller -- and the two tier dispatchers above it -- spin forever.
+- *     The translator never translates a block; it hangs at init.
+- *   - the translation dispatcher reports an error and enters a trap that ends
+- *     in a jump to itself.
+- *   - the two pool initialisers report an error and return early, leaving the
+- *     pools uninitialised.
+- *
+- * THE PATCH.  Each of the four checks sits behind a two-byte CONDITIONAL
+- * branch that skips over it:
+- *
+- *     0x291d91  76 4a   jbe 0x291ddd   ; <- site 1's guard
+- *     0x292b67  76 4a   jbe 0x292bb3   ; <- site 2's guard
+- *     0x445ba3  76 4a   jbe 0x445bef   ; <- site 3's guard
+- *     0x4947af  74 2a   je  0x4947db   ; <- site 4's guard
+- *
+- * and each guard's target is the very instruction the check FALLS THROUGH
+- * to -- the same address the three `jne`s end at.  So the whole check is
+- * skipped by making its guard unconditional: 0x76/0x74 -> 0xeb turns
+- * `jbe`/`je` into `jmp`, and the displacement is untouched, so the target
+- * does not move.  ONE BYTE PER SITE, FOUR BYTES FOR THE WHOLE GATE.
+- *
+- * (The obvious patch -- zeroing the rel32 of the twelve `jne`s so each
+- * becomes `jnz $+0` -- is the same effect in 24 bytes, and it leaves the
+- * check itself running.)
+- *
+- * What the skipped code does not touch:
+- *   - `cpuid` leaf 0 has no side effects, and at sites 1-3 its result is
+- *     dead outside the check: the three registers are read only inside the
+- *     check block.  Site 4's guard sits AFTER its cpuid, so only the three
+- *     compares are skipped there and the max-leaf check above still runs.
+- *   - the counter/threshold pair each guard keeps in .data
+- *     (0x67bbac/0x67bbb0, 0x67bc00/0x67bc04, 0x674670/0x674674) is read and
+- *     written only inside its own function, so a counter that is no longer
+- *     reset changes nothing anybody can observe.
+- *
+- * On an Intel host the patch is INERT: the comparison already matches there,
+- * so the check was never going to fail, and nothing outside the check reads
+- * what it computes.  Nothing about an Intel run changes.  The patch exists
+- * for the AMD APU case only.
+- *
+- * The alternatives were considered and rejected:
+- *   - flipping `jnz` to `jz` inverts the sense: on INTEL the comparison IS
+- *     equal, so `jz` would be taken and the Intel host would take the
+- *     mismatch path.  It breaks the port as it stands today.
+- *   - NOPping the leading 0F leaves `85 <disp32>` behind, which decodes as
+- *     `test eax, [rbp+disp32]` -- a memory read at an address nobody
+- *     controls.  It can fault.
+- *   - rewriting the `cmp` immediates to "AuthenticAMD" makes the patch
+- *     vendor-specific: it would work on AMD and break the port on Intel.
+- *   - NOPping all six bytes of each `jnz` is the same effect in 72 bytes
+- *     instead of 4.
+- *
+- * The evidence, the census and the offline verification are in
+- * docs/libhoudini/10-cpu-vendor-gate.md in the port's tree.
+- */
+-
+-#include <cstddef>
+-
+-#include <patches.h>
+-
+-namespace libnb {
+-
+-namespace {
+-
+-// vaddr, expect (unpatched), replace, name, what
+-const PatchSite kHoudini17Sites[] = {
+-    {0x291357, 0x01, 0x10, "pool_b_reset",
+-     "pool-B workspace count 1 -> 16 (the reset path)"},
+-    {0x2917cc, 0x01, 0x10, "pool_b_init",
+-     "pool-B workspace count 1 -> 16 (the gate function)"},
+-    {0x445d11, 0x02, 0xff, "ring_path_test",
+-     "shared-ring translation path made unreachable (compare against -1)"},
+-
+-    // --- the GenuineIntel gate: four sites, one byte each ---
+-    // Each of these is the two-byte CONDITIONAL branch that skips over a
+-    // vendor check, and each one's target is the instruction the check falls
+-    // through to.  Making the branch unconditional (0x76/0x74 -> 0xeb) skips
+-    // the check and leaves the target where it was.
+-    // vnd_feat_guard is belt and braces: its caller passes zero, and the
+-    // guard's own escape hatch (test ebp, ebp / je) skips the compares on
+-    // that path, so those three compares are dead code today -- but the
+-    // wrapper that passes one still exists, so the byte stays.
+-    {0x00291d91, 0x76, 0xeb, "vnd_pool_guard",
+-     "GenuineIntel gate (pool init): the check is skipped"},
+-    {0x00292b67, 0x76, 0xeb, "vnd_cpu_guard",
+-     "GenuineIntel gate (per-CPU pool init): the check is skipped"},
+-    {0x00445ba3, 0x76, 0xeb, "vnd_disp_guard",
+-     "GenuineIntel gate (dispatcher): the check is skipped"},
+-    {0x004947af, 0x74, 0xeb, "vnd_feat_guard",
+-     "GenuineIntel gate (cpu feature library): the compares are skipped"},
+-
+-    // --- the translator's symbol lookup: no bucket table means "not found"
+-    // FOUR bytes, and the reason for every one of them is in the block of
+-    // comments below the table.
+-    //
+-    // The SysV path of the lookup divides by the bucket count:
+-    //
+-    //     30cc5d  cmp %rax,%rsi        ; the hash and the bucket count
+-    //     30cc60  jb  30cc68           ; the hash is inside the table: use it
+-    //     30cc62  xor %edx,%edx
+-    //     30cc64  div %esi             ; <- SIGFPE when the count is 0
+-    //     30cc66  mov %eax,%edx
+-    //     30cc68  mov 0x18(%rsp),%rdx
+-    //     30cc6d  mov (%rcx,%rax,4),%ebp
+-    //     30cc70  jmp 30cce3           ; the chain walk
+-    //
+-    // The count is 0 for an ELF the translator parsed without a DT_HASH
+-    // table, and then the division traps: SIGFPE, and the game is gone.
+-    //
+-    // THE PATCH replaces the comparison with a test of the COUNT and sends
+-    // only the count-is-zero case to the function's own "not found" exit:
+-    //
+-    //     30cc5d  48 85 f6             test %rsi,%rsi
+-    //     30cc60  74 4c                je  30ccae
+-    //
+-    // and leaves EVERYTHING AFTER THE BRANCH EXACTLY AS IT WAS.  The
+-    // division still runs, the bucket is still read from the SysV table,
+-    // and the chain walk is still entered at 30cce3 -- the SysV path's own
+-    // entry, with its own rules.
+-    //
+-    // 30ccae is the GNU path's own "jz 30cfbb", and 30cfbb is the
+-    // function's not-found exit ("xor %r15d,%r15d", so the function returns
+-    // 0).  The jump tests the flags the patch's own `test` left, so the
+-    // count-is-zero case answers "not found" without dividing.  The direct
+-    // jump to 30cfbb is not an option: it is 0x359 bytes away and a short
+-    // jump reaches 127.
+-    //
+-    // WHY THE FIRST PATCH (2026-12-05) WAS WRONG: it redirected the WHOLE
+-    // SysV path into the GNU path's code, so the SysV path inherited the
+-    // GNU path's rule "an empty bucket means not found" -- and it zeroed
+-    // three bytes of the code the SysV path needs.  The games that used to
+-    // run then died in the translator (measured on the port: Angry Birds at
+-    // libcrashlytics.so+0x135a0, "meet illegal address ... without
+-    // executable permission", the same crash with and without the spoof
+-    // module).  The patch in this table changes NOTHING but the divisor's
+-    // test, and tools/check-patches.py refuses a table that touches the
+-    // code after the branch.
+-    // --- the translator's symbol lookup: no bucket table means "not found"
+-    // FOUR bytes, and the reason for every one of them is in the block of
+-    // comments below the table.
+-    //
+-    // The SysV path of the lookup divides by the bucket count:
+-    //
+-    //     30cc5d  cmp %rax,%rsi        ; the hash and the bucket count
+-    //     30cc60  jb  30cc68           ; the hash is inside the table: use it
+-    //     30cc62  xor %edx,%edx
+-    //     30cc64  div %esi             ; <- SIGFPE when the count is 0
+-    //     30cc66  mov %eax,%edx
+-    //     30cc68  mov 0x18(%rsp),%rdx
+-    //     30cc6d  mov (%rcx,%rax,4),%ebp
+-    //     30cc70  jmp 30cce3           ; the chain walk
+-    //
+-    // The count is 0 for an ELF the translator parsed without a DT_HASH
+-    // table, and then the division traps: SIGFPE, and the game is gone.
+-    //
+-    // THE PATCH replaces the comparison with a test of the COUNT and sends
+-    // the count-is-zero case to the GNU path -- the translator's own
+-    // GNU-hash lookup, which never divides:
+-    //
+-    //     30cc5d  48 85 f6             test %rsi,%rsi
+-    //     30cc60  74 10                je  30cc72
+-    //
+-    // and leaves EVERYTHING AFTER THE BRANCH EXACTLY AS IT WAS.  The
+-    // division still runs when there IS a bucket table, the bucket is still
+-    // read from the SysV table, and the chain walk is still entered at
+-    // 30cce3 -- the SysV path's own entry, with its own rules.
+-    //
+-    // WHY THE GNU PATH AND NOT "NOT FOUND": the two earlier attempts
+-    // (2026-12-05) answered "not found" -- one by jumping into the GNU
+-    // path's code, one by jumping to the function's not-found exit.  Both
+-    // broke the games that used to run (measured on the port: Angry Birds
+-    // died at libcrashlytics.so+0x135a0, "meet illegal address ... without
+-    // executable permission", the same crash with the spoof module armed
+-    // and with it disarmed).  A lookup that answers "not found" is not the
+-    // same thing as a lookup that finds the symbol: the translator then
+-    // resolves the symbol somewhere else -- in a host library -- and the
+-    // guest ends up calling a HOST address, which the translator refuses.
+-    //
+-    // The GNU path is the right answer because a context whose SysV table
+-    // is empty is a context whose ELF has a GNU hash table and no DT_HASH
+-    // one: the translator's own flag (bit 0x40 of the context) says so,
+-    // and the GNU path looks the symbol up there.  The GNU path is
+-    // self-contained -- it computes its own hash, loads its own tables and
+-    // enters the same chain walk -- so jumping into it from here needs
+-    // nothing but %rbx, which the SysV path has already set.
+-    //
+-    // If the context has NEITHER table (Epic's anti-cheat, whose parse
+-    // bailed out entirely), the GNU path's bloom filter rejects the name
+-    // and the lookup answers "not found" -- without a division and without
+-    // a trap.
+-    //
+-    // tools/check-patches.py refuses a table that touches the code after
+-    // the branch: the first version of this patch zeroed three bytes of
+-    // the SysV path's own code, and that is what the games died of.
+-    //
+-    // The two strings the blob carries that the port rewrites are in the
+-    // STRING table below, not here: they are rewrites of a whole name,
+-    // and a rewrite that lands on five of six bytes is worse than either
+-    // name.  See kHoudini17Strings.
+-
+-};
+-
+-// The two STRINGS the port rewrites.  A string site is compared as a whole
+-// and written as a whole -- see PatchStringSite -- and both of these are
+-// names the port cannot afford to half-rewrite.
+-const PatchStringSite kHoudini17Strings[] = {
+-    // --- the guest cpuinfo path: the directory's own name ---
+-    //
+-    // The blob carries the path of the file the translator reads for the
+-    // guest's /proc/cpuinfo:
+-    //
+-    //     501406  "/system/etc/houdini/cpuinfo.arm64.txt"
+-    //
+-    // and "houdini" is the one word in the port's own image that says what
+-    // the device is: every app that lists /system/etc sees it, and the
+-    // guest sees it too.  The path is rewritten to the port's own
+-    // directory, BYTE FOR BYTE: seven characters, the same seven
+-    // characters, so nothing around the string moves and the string that
+-    // follows it in .rodata (the translator's second candidate,
+-    // "/system/lib64/arm64/cpuinfo") is left exactly where it is.
+-    {0x00501412, "houdini", "aopccpu", "cpuinfo_path",
+-     "the guest cpuinfo path: 'houdini' -> 'aopccpu' (the port's own name)"},
+-
+-    // --- the companion's own name: "libtcb.so" -> "libdvb.so" ------------
+-    //
+-    // The donor loads its companion at init: it calls android_dlopen_ext()
+-    // with the path "<dir>/<name>", the name being this very string, and the
+-    // donor's own private namespace (libhoudini.so+0x2acfe4).  The name is
+-    // also used a second time, in a comparison against the donor's own table
+-    // of loaded images -- so the file on disk has to carry the same name, or
+-    // the two stops agreeing.
+-    //
+-    // "libtcb.so" is a name the anti-cheat's own rule set knows.  The
+-    // donor's own string is patched to a name that is in no rule set, and
+-    // the file in the tree is installed under that name.
+-    //
+-    // The string is at 0x500761, in .rodata, right after the "%s/%s" format
+-    // the path builder uses (0x50075b).
+-    //
+-    // The name has to be NINE bytes: the donor's string is nine bytes long,
+-    // and a tenth one shifts everything behind it in .rodata.  Measured
+-    // 2026-12-22: with a ten-byte name the donor opened
+-    // "/system/lib64/libuuidso" and every ARM process died with the
+-    // donor's own trap, Fatal error (ID:0x0190017f).
+-    {0x00500761, "libtcb.so", "libdvb.so", "companion_name",
+-     "the companion's name: 'libtcb.so' -> 'libdvb.so'"},
+-};
+-
+-/* ---------------------------------------------------------------------------
+- * 5.  the translator's syscall dispatcher: three bodies, three trampolines
+- * ---------------------------------------------------------------------------
+- * libhoudini.so issues every syscall it makes -- the host's and the guest's
+- * -- through a family of small bodies in the middle of its text.  There is
+- * ONE BODY PER ARGUMENT COUNT, not one per syscall:
+- *
+- *   0x321bc0  push %rax; mov %rdi,%rax;              syscall   (0 args)
+- *   0x321bd0  ... mov %rsi,%rdi                      syscall   (1 arg)
+- *   0x321be0  ... mov %rdx,%rsi                      syscall   (2 args)
+- *   0x321bf0  ... mov %rcx,%rdx                      syscall   (3 args)
+- *   0x321c10  ... mov %r8,%r10                       syscall   (4 args)
+- *
+- * and the syscall NUMBER is the first argument, in %rdi, set by the caller.
+- * The guest's own file opens arrive here and go straight to the kernel, so
+- * they never reach libc and a libc hook cannot see them.
+- *
+- * The four bodies that matter are replaced with a trampoline to the
+- * shim's own dispatcher (src/nb_dispatch.S), which asks the module -- if the
+- * module registered a filter for this app -- before and after the syscall:
+- *
+- *   the four-argument body  the OPEN of the maps comes through it
+- *   the three-argument body the READ of the maps comes through it, and
+- *                          that is where the content is rewritten
+- *   the two-argument body   access() and stat() come through it, and a
+- *                          detector that asks whether a file exists
+- *                          asks it that way
+- *   the six-argument body   the guest's process_vm_readv() comes through it,
+- *                          and that is the call the anti-cheat's own
+- *                          emulator probe (the rule ss_c_a_e) makes to
+- *                          read eight bytes of its own process
+- *
+- * Until 2026-12-05 the MODULE replaced these three bodies itself, in every
+- * armed app, by scanning /proc/self/maps for their bytes and retrying for
+- * two minutes until the translator appeared.  The shim already loads the
+- * translator and knows its load base, so it does it by OFFSET, at load
+- * time, before the guest's first instruction -- and the bytes the guest
+- * sees in the translator point at the port's own layer instead of at the
+- * module's.
+- * --------------------------------------------------------------------------- */
+-
+-extern "C" void nb_dispatch4(void);
+-extern "C" void nb_dispatch3(void);
+-extern "C" void nb_dispatch2(void);
+-extern "C" void nb_dispatch6(void);
+-
+-// The bodies, byte for byte.  Each one occurs exactly once in the A17 blob
+-// (measured), and the patch refuses to write anything it cannot prove.
+-static const unsigned char kDispatch2Bytes[14] = {
+-    0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48,
+-    0x89, 0xd6, 0x0f, 0x05, 0x59, 0xc3,
+-};
+-
+-static const unsigned char kDispatch3Bytes[17] = {
+-    0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48, 0x89, 0xd6,
+-    0x48, 0x89, 0xca, 0x0f, 0x05, 0x59, 0xc3,
+-};
+-
+-static const unsigned char kDispatch4Bytes[20] = {
+-    0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48, 0x89, 0xd6,
+-    0x48, 0x89, 0xca, 0x4d, 0x89, 0xc2, 0x0f, 0x05, 0x59, 0xc3,
+-};
+-
+-// The six-argument body, byte for byte (measured on the A17 blob, 2026-12-05):
+-//
+-//   321c50  50                 push %rax
+-//   321c51  4d 89 cb           mov %r9,%r11
+-//   321c54  48 89 f8           mov %rdi,%rax
+-//   321c57  48 89 f7           mov %rsi,%rdi
+-//   321c5a  48 89 d6           mov %rdx,%rsi
+-//   321c5d  4d 89 c2           mov %r8,%r10
+-//   321c60  4c 8b 4c 24 10     mov 0x10(%rsp),%r9
+-//   321c65  48 89 ca           mov %rcx,%rdx
+-//   321c68  4d 89 d8           mov %r11,%r8
+-//   321c6b  0f 05              syscall
+-//   321c6d  59                 pop %rcx
+-//   321c6e  c3                 ret
+-//
+-// The guest's process_vm_readv() arrives here -- it is the only one of the
+-// guest's calls with six arguments -- and it is the call the anti-cheat's
+-// own emulator probe (the rule ss_c_a_e) makes to read eight bytes of its
+-// own process.
+-static const unsigned char kDispatch6Bytes[31] = {
+-    0x50, 0x4d, 0x89, 0xcb, 0x48, 0x89, 0xf8, 0x48,
+-    0x89, 0xf7, 0x48, 0x89, 0xd6, 0x4d, 0x89, 0xc2,
+-    0x4c, 0x8b, 0x4c, 0x24, 0x10, 0x48, 0x89, 0xca,
+-    0x4d, 0x89, 0xd8, 0x0f, 0x05, 0x59, 0xc3,
+-};
+-
+-const TrampolineSite kHoudini17Trampolines[] = {
+-    {0x00321be0, 14, kDispatch2Bytes, reinterpret_cast<void*>(&nb_dispatch2),
+-     "dispatch2",
+-     "the two-argument syscall body: access() and stat() go through it"},
+-    {0x00321bf0, 17, kDispatch3Bytes, reinterpret_cast<void*>(&nb_dispatch3),
+-     "dispatch3",
+-     "the three-argument syscall body: the translator's own read of the maps"},
+-    {0x00321c10, 20, kDispatch4Bytes, reinterpret_cast<void*>(&nb_dispatch4),
+-     "dispatch4",
+-     "the four-argument syscall body: the guest's open() goes through it"},
+-    {0x00321c50, 31, kDispatch6Bytes, reinterpret_cast<void*>(&nb_dispatch6),
+-     "dispatch6",
+-     "the six-argument syscall body: the guest's process_vm_readv() goes through it"},
+-};
+-
+-/* ---------------------------------------------------------------------------
+- * 6.  the symbol lookup: no bucket table means "not found"
+- * ---------------------------------------------------------------------------
+- * The translator resolves a symbol in a guest library through the SysV
+- * DT_HASH table: it hashes the name, takes `hash % nbucket` and walks the
+- * chain.  The bucket count lives in the ELF context at +0x48:
+- *
+- *     30cc4d  mov 0x48(%rbx),%rsi     ; the bucket count
+- *     30cc51  mov 0x58(%rbx),%rcx     ; the bucket array
+- *     30cc5d  cmp %rax,%rsi
+- *     30cc60  jb  30cc68
+- *     30cc62  xor %edx,%edx
+- *     30cc64  div %esi                ; <- SIGFPE when the count is 0
+- *     30cc66  mov %eax,%edx
+- *     30cc68  mov 0x18(%rsp),%rdx
+- *     30cc6d  mov (%rcx,%rax,4),%ebp
+- *     30cc70  jmp 30cce3              ; the chain walk
+- *
+- * When the count is 0 the division traps: SIGFPE, FPE_INTDIV, and the game
+- * is gone.  Measured on the port, 2026-12-05: Fortnite
+- * (com.epicgames.fortnite) dies 0.4 s after the launch with exactly this
+- * fault, at libhoudini.so+0x30cc64 -- and it dies the same way with the
+- * spoof module DISARMED, so the module is not the cause.
+- *
+- * Why the count is 0: the translator's parse of Epic's anti-cheat
+- * (libeac.so) bailed out, so the ELF context it holds for that library has
+- * no string table, no symbol table and neither hash table.  libeac.so's
+- * program headers are laid out so that the vaddr-offset delta grows from
+- * segment to segment (0x0, 0x4000, 0x8000, 0xc000, 0x10000), which is the
+- * shape an anti-analysis packer wants.
+- *
+- * THE PATCH.  Four bytes, and they change one thing: the divisor is tested
+- * before it is used.
+- *
+- *     30cc5d  48 85 f6             test %rsi,%rsi
+- *     30cc60  74 10                je  30cc72
+- *
+- * The count-is-zero case goes to 30cc72, the GNU path's own entry: the
+- * translator's GNU-hash lookup, which computes its own hash, loads its own
+- * tables (the context's +0x158 and +0x160), runs its own bloom filter and
+- * enters the same chain walk.  It never divides, so there is no trap, and
+- * it needs nothing from the SysV path except %rbx -- the context pointer,
+- * which the SysV path has already set.
+- *
+- * WHY NOT "NOT FOUND".  Two earlier versions of this patch answered "not
+- * found" for the count-is-zero case: one jumped into the GNU path's code
+- * (which also gave the SysV path the GNU path's rule "an empty bucket
+- * means not found"), the other jumped to the function's not-found exit.
+- * Both broke the games that used to run: measured on the port, Angry Birds
+- * died at libcrashlytics.so+0x135a0 with "meet illegal address ...
+- * without executable permission", the same crash with the spoof module
+- * armed and with it disarmed.  A lookup that answers "not found" is not
+- * the same thing as a lookup that finds the symbol: the translator then
+- * resolves the symbol somewhere else -- in a host library -- and the guest
+- * ends up calling a HOST address, which the translator refuses.  The GNU
+- * path finds the symbol where it actually is.
+- *
+- * If the context has NEITHER hash table (Epic's anti-cheat), the GNU
+- * path's bloom filter rejects the name and the lookup answers "not found"
+- * -- still without a division and without a trap.
+- *
+- * EVERYTHING ELSE IS LEFT ALONE.  The `hash < nbucket` shortcut is gone
+- * (the division is always computed), but the result is the same:
+- * `hash % nbucket == hash` whenever `hash < nbucket`.  The bucket is still
+- * read from the SysV table, and the chain walk is still entered at 30cce3
+- * -- the SysV path's own entry.
+- *
+- * tools/check-patches.py refuses a table that touches the code after the
+- * branch: the first version of this patch zeroed three bytes of the SysV
+- * path's own code, and that is what the games died of.
+- *
+- * NOT CLAIMED: that Fortnite then runs.  The lookup now answers instead of
+- * trapping, and what the guest does with a symbol it cannot resolve is the
+- * next question.
+- * --------------------------------------------------------------------------- */
+-
+-// The pool-B count itself, 0x87aedc.  It lives in .bss, so it reads 0 until
+-// the pool initialiser runs.  If it already reads 1 here, the pool was
+-// sized by the UNPATCHED code before we got to patch it, and the patched
+-// byte never governed the pool size -- which would show up later as a
+-// pool-B deadlock.
+-const BridgeDiagnostic kHoudini17Diagnostics[] = {
+-    {0x87aedc, "pool_b_count", 0},
+-};
+-
+-}  // namespace
+-
+-PatchSite const* BridgePatchSites(size_t* count) {
+-  *count = sizeof(kHoudini17Sites) / sizeof(kHoudini17Sites[0]);
+-  return kHoudini17Sites;
+-}
+-
+-PatchStringSite const* BridgeStringSites(size_t* count) {
+-  *count = sizeof(kHoudini17Strings) / sizeof(kHoudini17Strings[0]);
+-  return kHoudini17Strings;
+-}
+-
+-TrampolineSite const* BridgeTrampolineSites(size_t* count) {
+-  *count = sizeof(kHoudini17Trampolines) / sizeof(kHoudini17Trampolines[0]);
+-  return kHoudini17Trampolines;
+-}
+-
+-BridgeDiagnostic const* BridgeDiagnostics(size_t* count) {
+-  *count = sizeof(kHoudini17Diagnostics) / sizeof(kHoudini17Diagnostics[0]);
+-  return kHoudini17Diagnostics;
+-}
+-
+-const char* BridgeBuildId() {
+-  return "2747b95bd407148e139ca403d595f9f954561741";
+-}
+-
+-const char* BridgeVersionString() {
+-  return "Intel Houdini 17.0.0_z.39885.g";
+-}
+-
+-}  // namespace libnb
+diff --git a/src/main.cpp b/src/main.cpp
+index f07de7e..b055527 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -137,10 +137,9 @@ bool RealBridge() {
+                cb->version);
+ 
+     if (base != nullptr) {
+-      libnb::ApplyBridgePatches(base);
+-      libnb::ApplyBridgeStringPatches(base);
+-      libnb::ApplyBridgeTrampolines(base);
+-      libnb::LogBridgeDiagnostics(base);
++      // The build's manifest applies every patch this build carries, each
++      // from its own file under src/patches/.
++      libnb::ApplyBuildPatches(base);
+       // The maps policy needs the base too: the dispatcher hands over the
+       // return address of the call site that made the syscall, and that
+       // address is inside the translator's image.
+diff --git a/src/nb_dispatch.S b/src/nb_dispatch.S
+index dedbd9e..d8f70a6 100644
+--- a/src/nb_dispatch.S
++++ b/src/nb_dispatch.S
+@@ -40,7 +40,7 @@
+  * The original file is MIT (aopc-spoof); this one stays under the same
+  * terms, and the shim is Apache-2.0, which is compatible with it.
+  *
+-/* houdini.S -- the translator's syscall dispatcher, replaced.
++   houdini.S -- the translator's syscall dispatcher, replaced.
+  *
+  * WHAT THIS REPLACES
+  *
+diff --git a/src/nb_guest.cpp b/src/nb_guest.cpp
+index a1326dd..22703a3 100644
+--- a/src/nb_guest.cpp
++++ b/src/nb_guest.cpp
+@@ -27,7 +27,8 @@ namespace {
+  *
+  * The translator's COMPANION -- the file libhoudini.so dlopen()s at init --
+  * is renamed and installed under the new name (the donor's own string is
+- * patched in memory; see src/houdini_17_39885_patches.cpp).  The guest must
++ * patched in memory; see src/patches/houdini_17_39885/companion_name.cpp).  The
++ * guest must
+  * not find it: the file is an x86-64 ELF that carries Intel's and Houdini's
+  * own build strings, and one open of it tells the anti-cheat what the
+  * device is.
+diff --git a/src/patch_engine.cpp b/src/patch_engine.cpp
+index d1066f7..75544a0 100644
+--- a/src/patch_engine.cpp
++++ b/src/patch_engine.cpp
+@@ -5,6 +5,10 @@
+  * refuses to write any of them unless the byte it found is exactly the one
+  * the unpatched build has there.  See include/nbtools/patchHex.h for why the
+  * addressing and the mprotect() have to be done the way they are.
++ *
++ * The engine knows NOTHING about the translator: it takes a table of sites
++ * and a module and writes the sites.  What a site MEANS lives in the file
++ * of the patch it belongs to, under src/patches/<build>/.
+  */
+ 
+ #include <cerrno>
+@@ -65,44 +69,44 @@ bool WriteBytes(const ModuleView& view, const ElfW(Phdr)* ph, uint32_t vaddr,
+   return true;
+ }
+ 
+-}  // namespace
+-
+-void ApplyBridgePatches(void* base) {
+-  size_t count = 0;
+-  const PatchSite* sites = BridgePatchSites(&count);
+-  ApplyBridgePatchesWith(sites, count, base);
++// The trampoline: thirteen bytes that turn a body into a jump to a function
++// whose address is only known when the process runs.
++//
++//   50              push %rax
++//   48 B8 <tgt64>   movabs $tgt, %rax
++//   FF E0           jmp %rax
++//
++// The `push %rax` keeps the caller's %rax: the original body pushed it too
++// and popped it into %rcx, and the dispatcher has to leave %rcx holding
++// what the body would have.
++//
++// The jump is ABSOLUTE.  The shim and the translator are both in this
++// process, but nothing says they are within 2 GB of each other, and a
++// relative jump that does not reach would send every guest syscall to a
++// wild address.
++void WriteTrampoline(void* target, unsigned char* out) {
++  out[0] = 0x50;
++  out[1] = 0x48;
++  out[2] = 0xB8;
++  const uint64_t t = reinterpret_cast<uint64_t>(target);
++  memcpy(out + 3, &t, sizeof(t));
++  out[11] = 0xFF;
++  out[12] = 0xE0;
+ }
+ 
+-void ApplyBridgePatchesWith(const PatchSite* sites, size_t count, void* base) {
+-  if (sites == nullptr || count == 0) {
+-    info_print("no patch table for this bridge -- nothing to do");
+-    return;
+-  }
+-
+-  ModuleView view;
+-  view.base = reinterpret_cast<uintptr_t>(base);
+-  if (dl_iterate_phdr(FindModule, &view) == 0 || !view.found || view.phdr == nullptr) {
+-    error_print("no program headers for the bridge at %p -- nothing patched", base);
+-    return;
+-  }
+-
+-  const std::string want_id = BridgeBuildId();
+-  const std::string have_id = ModuleBuildId(view);
+-  if (!have_id.empty()) {
+-    if (!want_id.empty() && want_id != have_id) {
+-      warn_print("bridge build id %s, patch table is for %s -- the byte checks decide",
+-                 have_id.c_str(), want_id.c_str());
+-    } else {
+-      info_print("bridge build id %s (%s)", have_id.c_str(), BridgeVersionString());
+-    }
+-  }
++}  // namespace
+ 
+-  const uintptr_t page = PageSize();
+-  int applied = 0;
+-  int already = 0;
+-  int failed = 0;
+-  int live = 0;
++bool FindModuleView(void* base, ModuleView* view) {
++  view->base = reinterpret_cast<uintptr_t>(base);
++  view->found = false;
++  view->addr = 0;
++  view->phdr = nullptr;
++  view->phnum = 0;
++  return dl_iterate_phdr(FindModule, view) != 0 && view->found && view->phdr != nullptr;
++}
+ 
++PatchStats ApplyByteSites(const ModuleView& view, const PatchSite* sites, size_t count) {
++  PatchStats stats;
+   for (size_t i = 0; i < count; i++) {
+     const PatchSite& s = sites[i];
+     const ElfW(Phdr)* ph = SegmentFor(view, s.vaddr);
+@@ -115,36 +119,35 @@ void ApplyBridgePatchesWith(const PatchSite* sites, size_t count, void* base) {
+       // dl_iterate_phdr bug: a shim that kills the zygote does not look
+       // like a crash in the shim, it looks like a device that boot-loops.
+       error_print("%s: vaddr 0x%x is in no loaded segment -- not patching", s.name, s.vaddr);
+-      failed++;
++      stats.add(SiteResult::kFailed);
+       continue;
+     }
+ 
+     uint8_t* addr = reinterpret_cast<uint8_t*>(view.base + s.vaddr);
+     const uint8_t cur = *addr;
+     if (cur == s.replace) {
+-      already++;
+-      live++;
++      stats.add(SiteResult::kAlready);
+       info_print("%-14s already patched (0x%02x) at vaddr 0x%x -- %s", s.name, cur, s.vaddr, s.what);
+-    } else if (cur == s.expect) {
+-      const unsigned char bytes[1] = {s.replace};
+-      if (WriteBytes(view, ph, s.vaddr, bytes, 1, s.name)) {
+-        applied++;
+-        live++;
+-        info_print("%-14s 0x%02x -> 0x%02x at vaddr 0x%x -- %s", s.name, cur, s.replace, s.vaddr,
+-                   s.what);
+-      } else {
+-        failed++;
+-      }
+-    } else {
+-      failed++;
++      continue;
++    }
++    if (cur != s.expect) {
++      stats.add(SiteResult::kFailed);
+       error_print("%-14s byte at vaddr 0x%x is 0x%02x, expected 0x%02x -- wrong build, "
+                   "not patching (%s)",
+                   s.name, s.vaddr, cur, s.expect, s.what);
++      continue;
+     }
+-  }
+ 
+-  info_print("patch summary: %d applied, %d already present, %d failed, %d/%d verified live",
+-             applied, already, failed, live, applied + already);
++    const unsigned char bytes[1] = {s.replace};
++    if (!WriteBytes(view, ph, s.vaddr, bytes, 1, s.name)) {
++      stats.add(SiteResult::kFailed);
++      continue;
++    }
++    stats.add(SiteResult::kApplied);
++    info_print("%-14s 0x%02x -> 0x%02x at vaddr 0x%x -- %s", s.name, cur, s.replace, s.vaddr,
++               s.what);
++  }
++  return stats;
+ }
+ 
+ // The strings: the same engine, for the rewrites that are more than one
+@@ -154,29 +157,8 @@ void ApplyBridgePatchesWith(const PatchSite* sites, size_t count, void* base) {
+ // whole point of the site: six separate byte writes can land on five of
+ // the six, and a path that is neither the old name nor the new one is
+ // worse than either -- the guest's cpuinfo is simply gone.
+-void ApplyBridgeStringPatches(void* base) {
+-  size_t count = 0;
+-  const PatchStringSite* sites = BridgeStringSites(&count);
+-  ApplyBridgeStringPatchesWith(sites, count, base);
+-}
+-
+-void ApplyBridgeStringPatchesWith(const PatchStringSite* sites, size_t count, void* base) {
+-  if (sites == nullptr || count == 0) {
+-    info_print("no string table for this bridge -- nothing to do");
+-    return;
+-  }
+-
+-  ModuleView view;
+-  view.base = reinterpret_cast<uintptr_t>(base);
+-  if (dl_iterate_phdr(FindModule, &view) == 0 || !view.found || view.phdr == nullptr) {
+-    error_print("no program headers for the bridge at %p -- no string rewritten", base);
+-    return;
+-  }
+-
+-  int applied = 0;
+-  int already = 0;
+-  int failed = 0;
+-
++PatchStats ApplyStringSites(const ModuleView& view, const PatchStringSite* sites, size_t count) {
++  PatchStats stats;
+   for (size_t i = 0; i < count; i++) {
+     const PatchStringSite& s = sites[i];
+     const size_t len = strlen(s.expect);
+@@ -186,14 +168,14 @@ void ApplyBridgeStringPatchesWith(const PatchStringSite* sites, size_t count, vo
+     if (len == 0 || strlen(s.replace) != len) {
+       error_print("%s: '%s' and '%s' are not the same length -- the table is wrong", s.name,
+                   s.expect, s.replace);
+-      failed++;
++      stats.add(SiteResult::kFailed);
+       continue;
+     }
+ 
+     const ElfW(Phdr)* ph = SegmentFor(view, s.vaddr);
+     if (ph == nullptr) {
+       error_print("%s: vaddr 0x%x is in no loaded segment -- not rewriting", s.name, s.vaddr);
+-      failed++;
++      stats.add(SiteResult::kFailed);
+       continue;
+     }
+     // The string has to be inside the segment: a string that runs past the
+@@ -202,18 +184,18 @@ void ApplyBridgeStringPatchesWith(const PatchStringSite* sites, size_t count, vo
+     if (s.vaddr + len > ph->p_vaddr + ph->p_memsz) {
+       error_print("%s: the string at vaddr 0x%x runs past the end of its segment -- "
+                   "not rewriting", s.name, s.vaddr);
+-      failed++;
++      stats.add(SiteResult::kFailed);
+       continue;
+     }
+ 
+     const unsigned char* addr = reinterpret_cast<const unsigned char*>(view.base + s.vaddr);
+     if (memcmp(addr, s.replace, len) == 0) {
+-      already++;
++      stats.add(SiteResult::kAlready);
+       info_print("%-14s already rewritten at vaddr 0x%x -- %s", s.name, s.vaddr, s.what);
+       continue;
+     }
+     if (memcmp(addr, s.expect, len) != 0) {
+-      failed++;
++      stats.add(SiteResult::kFailed);
+       error_print("%-14s vaddr 0x%x does not hold '%s' -- wrong build, not rewriting (%s)",
+                   s.name, s.vaddr, s.expect, s.what);
+       continue;
+@@ -221,134 +203,62 @@ void ApplyBridgeStringPatchesWith(const PatchStringSite* sites, size_t count, vo
+ 
+     if (!WriteBytes(view, ph, s.vaddr, reinterpret_cast<const unsigned char*>(s.replace),
+                     static_cast<uint32_t>(len), s.name)) {
+-      failed++;
++      stats.add(SiteResult::kFailed);
+       continue;
+     }
+-    applied++;
++    stats.add(SiteResult::kApplied);
+     info_print("%-14s '%s' -> '%s' at vaddr 0x%x -- %s", s.name, s.expect, s.replace, s.vaddr,
+                s.what);
+   }
+-
+-  info_print("string summary: %d applied, %d already present, %d failed", applied, already,
+-             failed);
+-}
+-
+-// The trampoline: thirteen bytes that turn a body into a jump to a function
+-// whose address is only known when the process runs.
+-//
+-//   50              push %rax
+-//   48 B8 <tgt64>   movabs $tgt, %rax
+-//   FF E0           jmp %rax
+-//
+-// The `push %rax` keeps the caller's %rax: the original body pushed it too
+-// and popped it into %rcx, and the dispatcher has to leave %rcx holding
+-// what the body would have.
+-//
+-// The jump is ABSOLUTE.  The shim and the translator are both in this
+-// process, but nothing says they are within 2 GB of each other, and a
+-// relative jump that does not reach would send every guest syscall to a
+-// wild address.
+-static size_t WriteTrampoline(void* target, unsigned char* out) {
+-  out[0] = 0x50;
+-  out[1] = 0x48;
+-  out[2] = 0xB8;
+-  const uint64_t t = reinterpret_cast<uint64_t>(target);
+-  memcpy(out + 3, &t, sizeof(t));
+-  out[11] = 0xFF;
+-  out[12] = 0xE0;
+-  return 13;
++  return stats;
+ }
+ 
+-void ApplyBridgeTrampolines(void* base) {
+-  size_t count = 0;
+-  const TrampolineSite* sites = BridgeTrampolineSites(&count);
+-  if (sites == nullptr || count == 0) {
+-    info_print("no trampoline table for this bridge -- nothing to do");
+-    return;
+-  }
+-
+-  ModuleView view;
+-  view.base = reinterpret_cast<uintptr_t>(base);
+-  if (dl_iterate_phdr(FindModule, &view) == 0 || !view.found || view.phdr == nullptr) {
+-    error_print("no program headers for the bridge at %p -- no trampoline written", base);
+-    return;
+-  }
+-
+-  const uintptr_t page = PageSize();
+-  int applied = 0;
+-  int already = 0;
+-  int failed = 0;
+-
++// The trampolines: the same engine, for the bodies whose replacement is a
++// jump to an address that is only known when the process runs.
++PatchStats ApplyTrampolineSites(const ModuleView& view, const TrampolineSite* sites,
++                                 size_t count) {
++  PatchStats stats;
+   for (size_t i = 0; i < count; i++) {
+     const TrampolineSite& s = sites[i];
+     const ElfW(Phdr)* ph = SegmentFor(view, s.vaddr);
+     if (ph == nullptr) {
+       error_print("%s: vaddr 0x%x is in no loaded segment -- not patching", s.name, s.vaddr);
+-      failed++;
++      stats.add(SiteResult::kFailed);
+       continue;
+     }
+ 
+     uint8_t* addr = reinterpret_cast<uint8_t*>(view.base + s.vaddr);
+-    uintptr_t page_start = PageDown(reinterpret_cast<uintptr_t>(addr), page);
+-    const int orig = ProtOf(ph->p_flags);
+-    const int want = orig | PROT_WRITE;
+-
+     unsigned char tramp[13];
+     WriteTrampoline(s.target, tramp);
+ 
+-    if (want != orig && mprotect(reinterpret_cast<void*>(page_start), page, want) != 0) {
+-      error_print("%s: mprotect(%p, %lu, %d) failed: %s", s.name,
+-                  reinterpret_cast<void*>(page_start), static_cast<unsigned long>(page), want,
+-                  strerror(errno));
+-      failed++;
+-      continue;
+-    }
+-
+     // The body must be the one this build has.  A body that is neither the
+     // expected bytes nor the trampoline means the build is not the one the
+     // table was written for, and a jump into the wrong place is a wild
+     // jump -- so nothing is written.
+     if (memcmp(addr, s.expect, s.expect_len) != 0) {
+       if (memcmp(addr, tramp, sizeof(tramp)) == 0) {
+-        already++;
++        stats.add(SiteResult::kAlready);
+         info_print("%-14s already patched at vaddr 0x%x -- %s", s.name, s.vaddr, s.what);
+       } else {
+-        failed++;
+-        error_print("%s: the bytes at vaddr 0x%x are not the ones this build has "
++        stats.add(SiteResult::kFailed);
++        error_print("%-14s the bytes at vaddr 0x%x are not the ones this build has "
+                     "-- wrong build, not patching (%s)",
+                     s.name, s.vaddr, s.what);
+       }
+-      if (want != orig) mprotect(reinterpret_cast<void*>(page_start), page, orig);
+       continue;
+     }
+ 
+-    memcpy(addr, tramp, sizeof(tramp));
+-    applied++;
+-    info_print("%-14s vaddr 0x%x now jumps to %p -- %s", s.name, s.vaddr, s.target, s.what);
+-
+-    if (want != orig) mprotect(reinterpret_cast<void*>(page_start), page, orig);
+-
+-    // Read the bytes back: a patch that is not visible in the mapping is
+-    // not a patch.
+-    if (memcmp(addr, tramp, sizeof(tramp)) != 0) {
+-      failed++;
+-      error_print("%s: vaddr 0x%x does not read back as the trampoline", s.name, s.vaddr);
++    if (!WriteBytes(view, ph, s.vaddr, tramp, sizeof(tramp), s.name)) {
++      stats.add(SiteResult::kFailed);
++      continue;
+     }
++    stats.add(SiteResult::kApplied);
++    info_print("%-14s vaddr 0x%x now jumps to %p -- %s", s.name, s.vaddr, s.target, s.what);
+   }
+-
+-  info_print("trampoline summary: %d applied, %d already present, %d failed", applied, already,
+-             failed);
++  return stats;
+ }
+ 
+-void LogBridgeDiagnostics(void* base) {
+-  size_t count = 0;
+-  const BridgeDiagnostic* diags = BridgeDiagnostics(&count);
+-  if (diags == nullptr || count == 0) return;
+-
+-  ModuleView view;
+-  view.base = reinterpret_cast<uintptr_t>(base);
+-  if (dl_iterate_phdr(FindModule, &view) == 0 || !view.found || view.phdr == nullptr) return;
+-
++void LogBridgeDiagnostics(const ModuleView& view, const BridgeDiagnostic* diags, size_t count) {
+   for (size_t i = 0; i < count; i++) {
+     uint32_t value = 0;
+     if (!ReadGlobal(view, diags[i].vaddr, &value)) {
+diff --git a/src/patches/houdini_17_39885/build.cpp b/src/patches/houdini_17_39885/build.cpp
+new file mode 100644
+index 0000000..01fcf2b
+--- /dev/null
++++ b/src/patches/houdini_17_39885/build.cpp
+@@ -0,0 +1,89 @@
++/*
++ * The manifest of this build: Intel Houdini 17.0.0_z.39885.g
++ * (the translator shipped in the Android 17 GoogleBook image,
++ *  build id 2747b95bd407148e139ca403d595f9f954561741).
++ *
++ * This is the build that ships in Android 17 (GoogleBook).  Its addresses are
++ * NOT the ones in the upstream test_libnb project -- that one carries tables
++ * for houdini 11/12/13/14, and every byte in a houdini image moves between
++ * releases, so a table from another build must never be reused here.
++ *
++ * The manifest says WHICH patches this build carries and in which order they
++ * are applied.  Each patch lives in its own file next to this one, with the
++ * analysis that belongs to it.
++ *
++ * The Intel blob itself ships UNMODIFIED: every patch is applied here, in
++ * memory, at load time.
++ */
++
++#include <log.h>
++#include <nbtools/patchHex.h>
++#include <patches.h>
++
++#include "groups.h"
++
++namespace libnb {
++
++namespace {
++
++// The pool-B count itself, 0x87aedc.  It lives in .bss, so it reads 0 until
++// the pool initialiser runs.  If it already reads 1 here, the pool was
++// sized by the UNPATCHED code before we got to patch it, and the patched
++// byte never governed the pool size -- which would show up later as a
++// pool-B deadlock.
++const BridgeDiagnostic kHoudini17Diagnostics[] = {
++    {0x87aedc, "pool_b_count", 0},
++};
++
++}  // namespace
++
++void ApplyBuildPatches(void* base) {
++  ModuleView view;
++  if (!FindModuleView(base, &view)) {
++    error_print("no program headers for the bridge at %p -- nothing patched", base);
++    return;
++  }
++
++  const std::string want_id = BridgeBuildId();
++  const std::string have_id = ModuleBuildId(view);
++  if (!have_id.empty()) {
++    if (!want_id.empty() && want_id != have_id) {
++      warn_print("bridge build id %s, patch table is for %s -- the byte checks decide",
++                 have_id.c_str(), want_id.c_str());
++    } else {
++      info_print("bridge build id %s (%s)", have_id.c_str(), BridgeVersionString());
++    }
++  }
++
++  PatchStats bytes;
++  PatchStats strings;
++  PatchStats trampolines;
++
++  bytes.merge(ApplyPoolWorkspace(view));
++  bytes.merge(ApplyRingPath(view));
++  bytes.merge(ApplyVendorGate(view));
++  strings.merge(ApplyGuestCpuinfoPath(view));
++  strings.merge(ApplyCompanionName(view));
++  trampolines.merge(ApplySyscallDispatch(view));
++
++  info_print("patch summary: %d applied, %d already present, %d failed, %d/%d verified live",
++             bytes.applied, bytes.already, bytes.failed, bytes.applied + bytes.already,
++             bytes.applied + bytes.already);
++  info_print("string summary: %d applied, %d already present, %d failed", strings.applied,
++             strings.already, strings.failed);
++  info_print("trampoline summary: %d applied, %d already present, %d failed", trampolines.applied,
++             trampolines.already, trampolines.failed);
++
++  LogBridgeDiagnostics(view, kHoudini17Diagnostics,
++                       sizeof(kHoudini17Diagnostics) / sizeof(kHoudini17Diagnostics[0]));
++}
++
++const char* BridgeBuildId() {
++  return "2747b95bd407148e139ca403d595f9f954561741";
++}
++
++const char* BridgeVersionString() {
++  return "Intel Houdini 17.0.0_z.39885.g";
++}
++
++}  // namespace libnb
+diff --git a/src/patches/houdini_17_39885/companion_name.cpp b/src/patches/houdini_17_39885/companion_name.cpp
+new file mode 100644
+index 0000000..47951cd
+--- /dev/null
++++ b/src/patches/houdini_17_39885/companion_name.cpp
+@@ -0,0 +1,45 @@
++/*
++ * The companion's name: "libtcb.so" -> "libdvb.so".
++ *
++ * The donor loads its companion at init: it calls android_dlopen_ext()
++ * with the path "<dir>/<name>", the name being this very string, and the
++ * donor's own private namespace (libhoudini.so+0x2acfe4).  The name is
++ * also used a second time, in a comparison against the donor's own table
++ * of loaded images -- so the file on disk has to carry the same name, or
++ * the two stops agreeing.
++ *
++ * "libtcb.so" is a name the anti-cheat's own rule set knows.  The donor's
++ * own string is patched to a name that is in no rule set, and the file in
++ * the tree is installed under that name.
++ *
++ * The string is at 0x500761, in .rodata, right after the "%s/%s" format
++ * the path builder uses (0x50075b).
++ *
++ * The name has to be NINE bytes: the donor's string is nine bytes long,
++ * and a tenth one shifts everything behind it in .rodata.  Measured
++ * 2026-12-22: with a ten-byte name the donor opened
++ * "/system/lib64/libuuidso" and every ARM process died with the
++ * donor's own trap, Fatal error (ID:0x0190017f).
++ */
++
++#include <patches.h>
++
++#include "groups.h"
++
++namespace libnb {
++
++namespace {
++
++const PatchStringSite kCompanionNameSites[] = {
++    {0x00500761, "libtcb.so", "libdvb.so", "companion_name",
++     "the companion's name: 'libtcb.so' -> 'libdvb.so'"},
++};
++
++}  // namespace
++
++PatchStats ApplyCompanionName(const ModuleView& view) {
++  return ApplyStringSites(view, kCompanionNameSites,
++                           sizeof(kCompanionNameSites) / sizeof(kCompanionNameSites[0]));
++}
++
++}  // namespace libnb
+diff --git a/src/patches/houdini_17_39885/groups.h b/src/patches/houdini_17_39885/groups.h
+new file mode 100644
+index 0000000..bc27fdc
+--- /dev/null
++++ b/src/patches/houdini_17_39885/groups.h
+@@ -0,0 +1,42 @@
++/*
++ * The patches of THIS build, one function each.
++ *
++ * Every patch lives in its own file next to this one, with the analysis that
++ * belongs to it: what the bytes do, what breaks without them, and what was
++ * measured.  The manifest (build.cpp) says which of them this build carries
++ * and in which order they are applied.
++ *
++ * A patch file holds a TABLE of sites and the function that applies it.  The
++ * table is what tools/check-patches.py reads: it checks every site against
++ * the blob that ships, so a new Intel build that moves a byte fails the
++ * build instead of shipping a patch that lands in the wrong place.
++ */
++
++#ifndef LIBNB_PATCHES_GROUPS_H_
++#define LIBNB_PATCHES_GROUPS_H_
++
++#include <patches.h>
++
++namespace libnb {
++
++// The pool-B workspace count: 1 -> 16.
++PatchStats ApplyPoolWorkspace(const ModuleView& view);
++
++// The shared-ring translation path, made unreachable.
++PatchStats ApplyRingPath(const ModuleView& view);
++
++// The four "GenuineIntel" gates, one byte each.
++PatchStats ApplyVendorGate(const ModuleView& view);
++
++// The guest's cpuinfo path: the port's own name.
++PatchStats ApplyGuestCpuinfoPath(const ModuleView& view);
++
++// The companion's name.
++PatchStats ApplyCompanionName(const ModuleView& view);
++
++// The translator's syscall dispatcher: four bodies, four trampolines.
++PatchStats ApplySyscallDispatch(const ModuleView& view);
++
++}  // namespace libnb
++
++#endif  // LIBNB_PATCHES_GROUPS_H_
+diff --git a/src/patches/houdini_17_39885/guest_cpuinfo_path.cpp b/src/patches/houdini_17_39885/guest_cpuinfo_path.cpp
+new file mode 100644
+index 0000000..a6976f5
+--- /dev/null
++++ b/src/patches/houdini_17_39885/guest_cpuinfo_path.cpp
+@@ -0,0 +1,42 @@
++/*
++ * The guest's cpuinfo path: the port's own name.
++ *
++ * The blob carries the path of the file the translator reads for the guest's
++ * /proc/cpuinfo:
++ *
++ *     501406  "/system/etc/houdini/cpuinfo.arm64.txt"
++ *
++ * and "houdini" is the one word in the port's own image that says what the
++ * device is: every app that lists /system/etc sees it, and the guest sees
++ * it too.  The path is rewritten to the port's own directory, BYTE FOR
++ * BYTE: seven characters, the same seven characters, so nothing around the
++ * string moves and the string that follows it in .rodata (the translator's
++ * second candidate, "/system/lib64/arm64/cpuinfo") is left exactly where it
++ * is.
++ *
++ * The name has to be SEVEN bytes: a longer one shifts everything behind it
++ * in .rodata, and the translator then reads a path that is neither the old
++ * one nor the new one.
++ */
++
++#include <patches.h>
++
++#include "groups.h"
++
++namespace libnb {
++
++namespace {
++
++const PatchStringSite kGuestCpuinfoPathSites[] = {
++    {0x00501412, "houdini", "aopccpu", "cpuinfo_path",
++     "the guest cpuinfo path: 'houdini' -> 'aopccpu' (the port's own name)"},
++};
++
++}  // namespace
++
++PatchStats ApplyGuestCpuinfoPath(const ModuleView& view) {
++  return ApplyStringSites(view, kGuestCpuinfoPathSites,
++                           sizeof(kGuestCpuinfoPathSites) / sizeof(kGuestCpuinfoPathSites[0]));
++}
++
++}  // namespace libnb
+diff --git a/src/patches/houdini_17_39885/pool_workspace.cpp b/src/patches/houdini_17_39885/pool_workspace.cpp
+new file mode 100644
+index 0000000..ed552d8
+--- /dev/null
++++ b/src/patches/houdini_17_39885/pool_workspace.cpp
+@@ -0,0 +1,50 @@
++/*
++ * The pool-B workspace count: 1 -> 16.
++ *
++ * Houdini translates guest code in a *workspace* taken from a free-list
++ * bitmap.  Pool A holds the translator's worker threads; pool B holds the
++ * workspaces that GUEST THREADS execute translated code in.
++ *
++ * The stock blob ships pool B = 1, hard-coded as the immediate of two
++ * "movl $1, pool_b_count(%rip)" instructions:
++ *
++ *     0x291351  c7 05 81 9b 5e 00 01 00 00 00   movl $1, 0x87aedc
++ *     0x2917c6  c7 05 0c 97 5e 00 01 00 00 00   movl $1, 0x87aedc
++ *
++ * A guest thread returns its workspace only when the THREAD EXITS, not when
++ * the translated block finishes.  With one workspace, the second guest thread
++ * that needs one spins forever in the raw sched_yield loop at 0x291c20: no
++ * timeout, no abort, no fallback.  The app freezes with every core at 100 %
++ * and only a new process clears it.
++ *
++ * Changing the immediate from 1 to 16 gives sixteen guest threads a
++ * workspace each.  The free bitmap is a single u32, so 16 is well inside
++ * the limit of 31.
++ *
++ * Two sites, because the count is written in two places: the reset path and
++ * the gate function that initialises the pool.
++ */
++
++#include <patches.h>
++
++#include "groups.h"
++
++namespace libnb {
++
++namespace {
++
++const PatchSite kPoolWorkspaceSites[] = {
++    {0x291357, 0x01, 0x10, "pool_b_reset",
++     "pool-B workspace count 1 -> 16 (the reset path)"},
++    {0x2917cc, 0x01, 0x10, "pool_b_init",
++     "pool-B workspace count 1 -> 16 (the gate function)"},
++};
++
++}  // namespace
++
++PatchStats ApplyPoolWorkspace(const ModuleView& view) {
++  return ApplyByteSites(view, kPoolWorkspaceSites,
++                        sizeof(kPoolWorkspaceSites) / sizeof(kPoolWorkspaceSites[0]));
++}
++
++}  // namespace libnb
+diff --git a/src/patches/houdini_17_39885/ring_path.cpp b/src/patches/houdini_17_39885/ring_path.cpp
+new file mode 100644
+index 0000000..d95259c
+--- /dev/null
++++ b/src/patches/houdini_17_39885/ring_path.cpp
+@@ -0,0 +1,51 @@
++/*
++ * The shared-ring translation path, made unreachable.
++ *
++ * For every translation request Houdini decides between translating INLINE
++ * and handing the request to a shared "contexts ring", with one global
++ * counter:
++ *
++ *     0x445d0b  83 3d 5a e9 22 00 02   cmp dword [0x67466c], 2
++ *     0x445d12  0f 83 c6 09 00 00      jae 0x4466de   ; -> ring consumer
++ *
++ * The counter starts at 1.  Six direct stores and one INDIRECT writer (which
++ * saves the counter's address in a struct field and stores through it later)
++ * raise it to 2.  At 2, the 'jae' is taken and the request goes to the ring
++ * consumer at 0x291a70.
++ *
++ * But the ring only exists after the pool initialiser at 0x291550 has run,
++ * and the initialiser is only reached from the dispatcher at 0x472e10,
++ * which only runs on the EIGHTH translation request of a context
++ * (cmp ecx, 8 at 0x4464ce).  If the counter reaches 2 first, the guest
++ * thread takes the ring path, there is no ring, and the process spins in the
++ * ring-empty wait at 0x291b42 forever: THE GAME NEVER DRAWS A FIRST FRAME.
++ *
++ * The immediate of the 'cmp' is a sign-extended byte, so changing it from
++ * 02 to ff compares against -1: 'jae' is then taken only when the counter is
++ * >= 0xffffffff, i.e. never.  One byte, and it also covers the indirect
++ * writer that a per-site patch cannot reach.
++ *
++ * Note that the counter itself still reads 2 in a healthy process -- what
++ * matters is whether the ring PATH is taken, not what the counter says.
++ */
++
++#include <patches.h>
++
++#include "groups.h"
++
++namespace libnb {
++
++namespace {
++
++const PatchSite kRingPathSites[] = {
++    {0x445d11, 0x02, 0xff, "ring_path_test",
++     "shared-ring translation path made unreachable (compare against -1)"},
++};
++
++}  // namespace
++
++PatchStats ApplyRingPath(const ModuleView& view) {
++  return ApplyByteSites(view, kRingPathSites, sizeof(kRingPathSites) / sizeof(kRingPathSites[0]));
++}
++
++}  // namespace libnb
+diff --git a/src/patches/houdini_17_39885/syscall_dispatch.cpp b/src/patches/houdini_17_39885/syscall_dispatch.cpp
+new file mode 100644
+index 0000000..63a59bb
+--- /dev/null
++++ b/src/patches/houdini_17_39885/syscall_dispatch.cpp
+@@ -0,0 +1,120 @@
++/*
++ * The translator's syscall dispatcher: four bodies, four trampolines.
++ *
++ * libhoudini.so issues every syscall it makes -- the host's and the guest's
++ * -- through a family of small bodies in the middle of its text.  There is
++ * ONE BODY PER ARGUMENT COUNT, not one per syscall:
++ *
++ *   0x321bc0  push %rax; mov %rdi,%rax;              syscall   (0 args)
++ *   0x321bd0  ... mov %rsi,%rdi                      syscall   (1 arg)
++ *   0x321be0  ... mov %rdx,%rsi                      syscall   (2 args)
++ *   0x321bf0  ... mov %rcx,%rdx                      syscall   (3 args)
++ *   0x321c10  ... mov %r8,%r10                       syscall   (4 args)
++ *
++ * and the syscall NUMBER is the first argument, in %rdi, set by the caller.
++ * The guest's own file opens arrive here and go straight to the kernel, so
++ * they never reach libc and a libc hook cannot see them.
++ *
++ * The four bodies that matter are replaced with a trampoline to the
++ * shim's own dispatcher (src/nb_dispatch.S), which asks the module -- if the
++ * module registered a filter for this app -- before and after the syscall:
++ *
++ *   the four-argument body  the OPEN of the maps comes through it
++ *   the three-argument body the READ of the maps comes through it, and
++ *                          that is where the content is rewritten
++ *   the two-argument body   access() and stat() come through it, and a
++ *                          detector that asks whether a file exists
++ *                          asks it that way
++ *   the six-argument body   the guest's process_vm_readv() comes through it,
++ *                          and that is the call the anti-cheat's own
++ *                          emulator probe (the rule ss_c_a_e) makes to
++ *                          read eight bytes of its own process
++ *
++ * Until 2026-12-05 the MODULE replaced these three bodies itself, in every
++ * armed app, by scanning /proc/self/maps for their bytes and retrying for
++ * two minutes until the translator appeared.  The shim already loads the
++ * translator and knows its load base, so it does it by OFFSET, at load
++ * time, before the guest's first instruction -- and the bytes the guest
++ * sees in the translator point at the port's own layer instead of at the
++ * module's.
++ */
++
++#include <patches.h>
++
++#include "groups.h"
++
++extern "C" void nb_dispatch4(void);
++extern "C" void nb_dispatch3(void);
++extern "C" void nb_dispatch2(void);
++extern "C" void nb_dispatch6(void);
++
++namespace libnb {
++
++namespace {
++
++// The bodies, byte for byte.  Each one occurs exactly once in the A17 blob
++// (measured), and the patch refuses to write anything it cannot prove.
++const unsigned char kDispatch2Bytes[14] = {
++    0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48,
++    0x89, 0xd6, 0x0f, 0x05, 0x59, 0xc3,
++};
++
++const unsigned char kDispatch3Bytes[17] = {
++    0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48, 0x89, 0xd6,
++    0x48, 0x89, 0xca, 0x0f, 0x05, 0x59, 0xc3,
++};
++
++const unsigned char kDispatch4Bytes[20] = {
++    0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48, 0x89, 0xd6,
++    0x48, 0x89, 0xca, 0x4d, 0x89, 0xc2, 0x0f, 0x05, 0x59, 0xc3,
++};
++
++// The six-argument body, byte for byte (measured on the A17 blob, 2026-12-05):
++//
++//   321c50  50                 push %rax
++//   321c51  4d 89 cb           mov %r9,%r11
++//   321c54  48 89 f8           mov %rdi,%rax
++//   321c57  48 89 f7           mov %rsi,%rdi
++//   321c5a  48 89 d6           mov %rdx,%rsi
++//   321c5d  4d 89 c2           mov %r8,%r10
++//   321c60  4c 8b 4c 24 10     mov 0x10(%rsp),%r9
++//   321c65  48 89 ca           mov %rcx,%rdx
++//   321c68  4d 89 d8           mov %r11,%r8
++//   321c6b  0f 05              syscall
++//   321c6d  59                 pop %rcx
++//   321c6e  c3                 ret
++//
++// The guest's process_vm_readv() arrives here -- it is the only one of
++// the guest's calls with six arguments -- and it is the call the anti-cheat's
++// own emulator probe (the rule ss_c_a_e) makes to read eight bytes of its
++// own process.
++const unsigned char kDispatch6Bytes[31] = {
++    0x50, 0x4d, 0x89, 0xcb, 0x48, 0x89, 0xf8, 0x48,
++    0x89, 0xf7, 0x48, 0x89, 0xd6, 0x4d, 0x89, 0xc2,
++    0x4c, 0x8b, 0x4c, 0x24, 0x10, 0x48, 0x89, 0xca,
++    0x4d, 0x89, 0xd8, 0x0f, 0x05, 0x59, 0xc3,
++};
++
++const TrampolineSite kSyscallDispatchSites[] = {
++    {0x00321be0, 14, kDispatch2Bytes, reinterpret_cast<void*>(&nb_dispatch2),
++     "dispatch2",
++     "the two-argument syscall body: access() and stat() go through it"},
++    {0x00321bf0, 17, kDispatch3Bytes, reinterpret_cast<void*>(&nb_dispatch3),
++     "dispatch3",
++     "the three-argument syscall body: the translator's own read of the maps"},
++    {0x00321c10, 20, kDispatch4Bytes, reinterpret_cast<void*>(&nb_dispatch4),
++     "dispatch4",
++     "the four-argument syscall body: the guest's open() goes through it"},
++    {0x00321c50, 31, kDispatch6Bytes, reinterpret_cast<void*>(&nb_dispatch6),
++     "dispatch6",
++     "the six-argument syscall body: the guest's process_vm_readv() goes through it"},
++};
++
++}  // namespace
++
++PatchStats ApplySyscallDispatch(const ModuleView& view) {
++  return ApplyTrampolineSites(view, kSyscallDispatchSites,
++                               sizeof(kSyscallDispatchSites) / sizeof(kSyscallDispatchSites[0]));
++}
++
++}  // namespace libnb
+diff --git a/src/patches/houdini_17_39885/vendor_gate.cpp b/src/patches/houdini_17_39885/vendor_gate.cpp
+new file mode 100644
+index 0000000..9a6415a
+--- /dev/null
++++ b/src/patches/houdini_17_39885/vendor_gate.cpp
+@@ -0,0 +1,116 @@
++/*
++ * The "GenuineIntel" gate: four bytes, and the port's AMD support.
++ *
++ * The translator compares the host CPU's vendor string against
++ * "GenuineIntel" in FOUR places, and the binary contains no "AuthenticAMD"
++ * at all -- not as a constant, not as a string.  There is no AMD branch and
++ * no unknown-vendor branch: the blob knows one vendor.
++ *
++ * Each of the four sites is the same three comparisons:
++ *
++ *     cpuid                     ; leaf 0: EBX/ECX/EDX = the vendor string
++ *     cmp  ebx, 0x756E6547      ; "Genu"
++ *     jne  <mismatch>           ; <- one branch per register
++ *     cmp  edx, 0x49656E69      ; "ineI"
++ *     jne  <mismatch>
++ *     cmp  ecx, 0x6C65746E      ; "ntel"
++ *     jne  <mismatch>
++ *
++ * Three of the four sites sit behind a self-decaying counter whose
++ * counter/threshold pair lives in .data, PRE-INITIALISED TO 10 -- so the
++ * check runs on the very FIRST call (++counter > threshold is 11 > 10), not
++ * eventually.  The fourth has an escape hatch (the vendor compares are
++ * skipped when the caller's first argument is zero).
++ *
++ * On a non-Intel CPU the four sites fail like this:
++ *
++ *   - the CPU-feature library returns WITHOUT publishing its feature bitmap,
++ *     so its caller -- and the two tier dispatchers above it -- spin forever.
++ *     The translator never translates a block; it hangs at init.
++ *   - the translation dispatcher reports an error and enters a trap that ends
++ *     in a jump to itself.
++ *   - the two pool initialisers report an error and return early, leaving the
++ *     pools uninitialised.
++ *
++ * THE PATCH.  Each of the four checks sits behind a two-byte CONDITIONAL
++ * branch that skips over it:
++ *
++ *     0x291d91  76 4a   jbe 0x291ddd   ; <- site 1's guard
++ *     0x292b67  76 4a   jbe 0x292bb3   ; <- site 2's guard
++ *     0x445ba3  76 4a   jbe 0x445bef   ; <- site 3's guard
++ *     0x4947af  74 2a   je  0x4947db   ; <- site 4's guard
++ *
++ * and each guard's target is the very instruction the check FALLS THROUGH
++ * to -- the same address the three 'jne's end at.  So the whole check is
++ * skipped by making its guard unconditional: 0x76/0x74 -> 0xeb turns
++ * 'jbe'/'je' into 'jmp', and the displacement is untouched, so the target
++ * does not move.  ONE BYTE PER SITE, FOUR BYTES FOR THE WHOLE GATE.
++ *
++ * (The obvious patch -- zeroing the rel32 of the twelve 'jne's so each
++ * becomes 'jnz $+0' -- is the same effect in 24 bytes, and it leaves the
++ * check itself running.)
++ *
++ * What the skipped code does not touch:
++ *   - 'cpuid' leaf 0 has no side effects, and at sites 1-3 its result is
++ *     dead outside the check: the three registers are read only inside the
++ *     check block.  Site 4's guard sits AFTER its cpuid, so only the three
++ *     compares are skipped there and the max-leaf check above still runs.
++ *   - the counter/threshold pair each guard keeps in .data
++ *     (0x67bbac/0x67bbb0, 0x67bc00/0x67bc04, 0x674670/0x674674) is read and
++ *     written only inside its own function, so a counter that is no longer
++ *     reset changes nothing anybody can observe.
++ *
++ * On an Intel host the patch is INERT: the comparison already matches there,
++ * so the check was never going to fail, and nothing outside the check reads
++ * what it computes.  Nothing about an Intel run changes.  The patch exists
++ * for the AMD APU case only.
++ *
++ * The alternatives were considered and rejected:
++ *   - flipping 'jnz' to 'jz' inverts the sense: on INTEL the comparison IS
++ *     equal, so 'jz' would be taken and the Intel host would take the
++ *     mismatch path.  It breaks the port as it stands today.
++ *   - NOPping the leading 0F leaves '85 <disp32>' behind, which decodes as
++ *     'test eax, [rbp+disp32]' -- a memory read at an address nobody
++ *     controls.  It can fault.
++ *   - rewriting the 'cmp' immediates to "AuthenticAMD" makes the patch
++ *     vendor-specific: it would work on AMD and break the port on Intel.
++ *   - NOPping all six bytes of each 'jnz' is the same effect in 72 bytes
++ *     instead of 4.
++ *
++ * The evidence, the census and the offline verification are in
++ * docs/libhoudini/10-cpu-vendor-gate.md in the port's tree.
++ */
++
++#include <patches.h>
++
++#include "groups.h"
++
++namespace libnb {
++
++namespace {
++
++// vaddr, expect (unpatched), replace, name, what
++//
++// vnd_feat_guard is belt and braces: its caller passes zero, and the
++// guard's own escape hatch (test ebp, ebp / je) skips the compares on
++// that path, so those three compares are dead code today -- but the
++// wrapper that passes one still exists, so the byte stays.
++const PatchSite kVendorGateSites[] = {
++    {0x00291d91, 0x76, 0xeb, "vnd_pool_guard",
++     "GenuineIntel gate (pool init): the check is skipped"},
++    {0x00292b67, 0x76, 0xeb, "vnd_cpu_guard",
++     "GenuineIntel gate (per-CPU pool init): the check is skipped"},
++    {0x00445ba3, 0x76, 0xeb, "vnd_disp_guard",
++     "GenuineIntel gate (dispatcher): the check is skipped"},
++    {0x004947af, 0x74, 0xeb, "vnd_feat_guard",
++     "GenuineIntel gate (cpu feature library): the compares are skipped"},
++};
++
++}  // namespace
++
++PatchStats ApplyVendorGate(const ModuleView& view) {
++  return ApplyByteSites(view, kVendorGateSites,
++                        sizeof(kVendorGateSites) / sizeof(kVendorGateSites[0]));
++}
++
++}  // namespace libnb
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 0716432..45f37e2 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -86,7 +86,7 @@ set_target_properties(probe_target PROPERTIES
+ 
+ # The engine itself, plus the build's patch table (the table names addresses
+ # inside the Intel blob, so the test supplies its own).
+-file(GLOB BRIDGE_PATCH_TABLE ${CMAKE_CURRENT_SOURCE_DIR}/../src/houdini_*_patches.cpp)
++file(GLOB BRIDGE_PATCH_TABLE ${CMAKE_CURRENT_SOURCE_DIR}/../src/patches/*/*.cpp)
+ if(BRIDGE_PATCH_TABLE)
+     add_executable(patch_engine_test
+         patch_engine_test.cpp
+diff --git a/test/dispatch_stubs.c b/test/dispatch_stubs.c
+index 778bb40..522c47d 100644
+--- a/test/dispatch_stubs.c
++++ b/test/dispatch_stubs.c
+@@ -2,7 +2,7 @@
+  *
+  * WHY THEY EXIST
+  *
+- * The patch table (src/houdini_*_patches.cpp) names the shim's own
++ * The patch sources (src/patches/<build>/) name the shim's own
+  * dispatchers as the targets of the trampolines it writes into the
+  * translator.  Those dispatchers are ASSEMBLY (src/nb_dispatch.S) and they
+  * are built for the device.
+diff --git a/test/patch_engine_test.cpp b/test/patch_engine_test.cpp
+index c57d134..43b1fba 100644
+--- a/test/patch_engine_test.cpp
++++ b/test/patch_engine_test.cpp
+@@ -24,6 +24,7 @@
+ #include <link.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <string>
+ #include <sys/stat.h>
+ 
+ #include "patches.h"
+@@ -65,6 +66,10 @@ std::string perms_of(void* addr) {
+   return out;
+ }
+ 
++// The function the trampoline test jumps to.  It is never called:
++// the test checks the BYTES the engine wrote, not what they do.
++void trampoline_target() {}
++
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -92,6 +97,10 @@ int main(int argc, char** argv) {
+   const uint32_t vaddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(probe) - base);
+   printf("     base=%p vaddr=0x%x\n", reinterpret_cast<void*>(base), vaddr);
+ 
++  libnb::ModuleView view;
++  check(libnb::FindModuleView(reinterpret_cast<void*>(base), &view),
++        "the module's program headers were found");
++
+   const std::string before = perms_of(probe);
+ 
+   // The probe is const, so its page is NOT writable and the engine really
+@@ -103,20 +112,20 @@ int main(int argc, char** argv) {
+ 
+   // 1. The byte carries the expected value -> the patch is applied.
+   const libnb::PatchSite site = {vaddr, 0x01, 0x10, "probe", "the byte the test patches"};
+-  libnb::ApplyBridgePatchesWith(&site, 1, reinterpret_cast<void*>(base));
++  libnb::ApplyByteSites(view, &site, 1);
+   check(*probe == 0x10, "the expected byte was patched");
+   check(*neighbour == 0x02 && *other == 0x03, "the neighbours were not touched");
+ 
+   // 2. The byte already carries the replacement -> nothing is written.
+   const libnb::PatchSite already = {vaddr, 0x01, 0x10, "probe", "already patched"};
+-  libnb::ApplyBridgePatchesWith(&already, 1, reinterpret_cast<void*>(base));
++  libnb::ApplyByteSites(view, &already, 1);
+   check(*probe == 0x10, "an already patched byte stays as it is");
+ 
+   // 3. The byte carries neither -> NOTHING is written.  This is the
+   //    fail-safe: a module that is not the build the table was written for
+   //    must come out untouched.
+   const libnb::PatchSite wrong = {vaddr, 0x01, 0x20, "probe", "a different build"};
+-  libnb::ApplyBridgePatchesWith(&wrong, 1, reinterpret_cast<void*>(base));
++  libnb::ApplyByteSites(view, &wrong, 1);
+   check(*probe == 0x10, "a byte that carries neither value is NOT patched");
+ 
+   // 4. The protection of the page has to be the way it was found: the
+@@ -140,7 +149,7 @@ int main(int argc, char** argv) {
+   //    crucially nothing READ either: that address is not mapped, and the
+   //    engine must not touch it.
+   const libnb::PatchSite nowhere = {0x7f000000u, 0x01, 0x10, "nowhere", "not mapped"};
+-  libnb::ApplyBridgePatchesWith(&nowhere, 1, reinterpret_cast<void*>(base));
++  libnb::ApplyByteSites(view, &nowhere, 1);
+   check(*probe == 0x10, "an address in no segment is refused");
+   check(*data == 0x04, "the .data byte was not touched either");
+ 
+@@ -158,11 +167,11 @@ int main(int argc, char** argv) {
+ 
+     const libnb::PatchStringSite ssite = {str_vaddr, "houdini", "aopccpu", "test_string",
+                                            "the string the test rewrites"};
+-    libnb::ApplyBridgeStringPatchesWith(&ssite, 1, reinterpret_cast<void*>(base));
++    libnb::ApplyStringSites(view, &ssite, 1);
+     check(strcmp(reinterpret_cast<char*>(str), "aopccpu") == 0, "the string was rewritten");
+ 
+     // Already rewritten: nothing is written and nothing is broken.
+-    libnb::ApplyBridgeStringPatchesWith(&ssite, 1, reinterpret_cast<void*>(base));
++    libnb::ApplyStringSites(view, &ssite, 1);
+     check(strcmp(reinterpret_cast<char*>(str), "aopccpu") == 0,
+           "an already rewritten string stays as it is");
+ 
+@@ -171,7 +180,7 @@ int main(int argc, char** argv) {
+     // could not do.
+     const libnb::PatchStringSite wrong = {str_vaddr, "houDini", "aopccpu", "test_string",
+                                            "a different build"};
+-    libnb::ApplyBridgeStringPatchesWith(&wrong, 1, reinterpret_cast<void*>(base));
++    libnb::ApplyStringSites(view, &wrong, 1);
+     check(strcmp(reinterpret_cast<char*>(str), "aopccpu") == 0,
+           "a string that does not match is NOT rewritten");
+ 
+@@ -179,7 +188,7 @@ int main(int argc, char** argv) {
+     // move everything behind them in .rodata.
+     const libnb::PatchStringSite other_len = {str_vaddr, "houdini", "aopccpu2", "test_string",
+                                                "a different length"};
+-    libnb::ApplyBridgeStringPatchesWith(&other_len, 1, reinterpret_cast<void*>(base));
++    libnb::ApplyStringSites(view, &other_len, 1);
+     check(strcmp(reinterpret_cast<char*>(str), "aopccpu") == 0,
+           "a string of a different length is refused");
+ 
+@@ -187,6 +196,39 @@ int main(int argc, char** argv) {
+           "the string's page protection was put back the way it was");
+   }
+ 
++  // 7. A TRAMPOLINE: a body replaced by a jump to a function whose
++  //    address is only known when the process runs.  The engine writes
++  //    thirteen bytes -- push %rax / movabs $target,%rax / jmp %rax -- and
++  //    the address is ABSOLUTE, because nothing says the shim and the
++  //    translator are within 2 GB of each other.
++  unsigned char* body = static_cast<unsigned char*>(dlsym(handle, "nb_test_body"));
++  check(body != nullptr, "the probe module carries a body to replace");
++  if (body != nullptr) {
++    const uint32_t body_vaddr =
++        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(body) - base);
++    const unsigned char expect[13] = {0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7,
++                                       0x48, 0x89, 0xd6, 0x0f, 0x05, 0x59};
++    const libnb::TrampolineSite tsite = {
++        body_vaddr, 13, expect, reinterpret_cast<void*>(&trampoline_target),
++        "probe_body", "the body the test turns into a jump"};
++    libnb::ApplyTrampolineSites(view, &tsite, 1);
++
++    // The jump is: push %rax / movabs $target,%rax / jmp %rax.
++    const unsigned char* t = body;
++    const uint64_t target = reinterpret_cast<uint64_t>(&trampoline_target);
++    check(t[0] == 0x50 && t[1] == 0x48 && t[2] == 0xb8, "the trampoline starts with the push and the movabs");
++    check(memcmp(t + 3, &target, sizeof(target)) == 0, "the trampoline carries the ABSOLUTE target");
++    check(t[11] == 0xff && t[12] == 0xe0, "the trampoline ends with jmp %rax");
++
++    // A body that is neither the expected bytes nor a trampoline is a
++    // different build: nothing is written.
++    const libnb::TrampolineSite twrong = {
++        body_vaddr, 13, expect, reinterpret_cast<void*>(&trampoline_target),
++        "probe_body", "a different build"};
++    libnb::ApplyTrampolineSites(view, &twrong, 1);
++    check(t[0] == 0x50, "a trampoline that is already there stays as it is");
++  }
++
+   dlclose(handle);
+   printf("%s\n", g_failures == 0 ? "PASS" : "FAIL");
+   return g_failures == 0 ? 0 : 1;
+diff --git a/test/probe_target.c b/test/probe_target.c
+index 1fd8fd5..45bb53a 100644
+--- a/test/probe_target.c
++++ b/test/probe_target.c
+@@ -30,4 +30,10 @@ const unsigned char nb_test_probe = 0x01;      /* the byte the test patches */
+ const char nb_test_string[] = "houdini";
+ const unsigned char nb_test_neighbour = 0x02;  /* must not be touched */
+ const unsigned char nb_test_other = 0x03;      /* must not be touched */
++/* A body the trampoline test replaces: thirteen bytes of the translator's
++ * own syscall body, which the engine overwrites with a jump. */
++const unsigned char nb_test_body[16] = {
++    0x50, 0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48,
++    0x89, 0xd6, 0x0f, 0x05, 0x59, 0xc3, 0x90, 0x90,
++};
+ unsigned char nb_test_data = 0x04;             /* must stay writable */
+diff --git a/tools/check-patches.py b/tools/check-patches.py
+index ab2503c..2d9531b 100755
+--- a/tools/check-patches.py
++++ b/tools/check-patches.py
+@@ -119,11 +119,18 @@ def default_blob():
+     return None
+ 
+ 
+-def default_table():
+-    """The one patch table this repo ships."""
++def default_sources():
++    """The patch sources this repo ships: one file per patch, per build."""
+     import glob
+-    tables = sorted(glob.glob(os.path.join(REPO, 'src', 'houdini_*_patches.cpp')))
+-    return tables[0] if len(tables) == 1 else None
++    return sorted(glob.glob(os.path.join(REPO, 'src', 'patches', '*', '*.cpp')))
++
++
++def sources_of(path):
++    """The patch sources named by the argument: a file, or a directory."""
++    if os.path.isdir(path):
++        import glob
++        return sorted(glob.glob(os.path.join(path, '*.cpp')))
++    return [path]
+ 
+ 
+ def program_headers(data):
+@@ -182,34 +189,34 @@ def elf_build_id(data):
+ 
+ def main():
+     blob = sys.argv[1] if len(sys.argv) > 1 else default_blob()
+-    table = sys.argv[2] if len(sys.argv) > 2 else default_table()
++    sources = default_sources() if len(sys.argv) <= 2 else sources_of(sys.argv[2])
+ 
+     if not blob:
+         print('!! no libhoudini.so given and none found in the vendor tree.\n'
+-              '   usage: check-patches.py <libhoudini.so> [<patch-table.cpp>]',
++              '   usage: check-patches.py <libhoudini.so> [<patch-sources>]',
+               file=sys.stderr)
+         return 1
+-    if not table:
+-        print('!! no patch table given and src/houdini_*_patches.cpp is not unique',
++    if not sources:
++        print('!! no patch sources given and src/patches/*/*.cpp is empty',
+               file=sys.stderr)
+         return 1
+ 
+     try:
+         data = open(blob, 'rb').read()
+-        src = open(table).read()
++        src = '\n'.join(open(path).read() for path in sources)
+     except OSError as e:
+         print(f'!! cannot read {e.filename}: {e.strerror}', file=sys.stderr)
+         return 1
+ 
+     sites = SITE_RE.findall(src)
+     if not sites:
+-        print(f'!! no patch sites found in {table} -- the table format changed, '
++        print(f'!! no patch sites found in {sources} -- the table format changed, '
+               f'this check needs updating', file=sys.stderr)
+         return 1
+ 
+     strings = STRING_SITE_RE.findall(src)
+     if not strings:
+-        print(f'!! no string sites found in {table} -- the table format changed, '
++        print(f'!! no string sites found in {sources} -- the table format changed, '
+               f'this check needs updating', file=sys.stderr)
+         return 1
+ 
+@@ -223,7 +230,7 @@ def main():
+     if want_id and have_id and want_id != have_id:
+         print(f'!! the patch table is for build id {want_id}, the blob is {have_id}.\n'
+               f'   A new Intel blob needs a new table: re-run the analysis that\n'
+-              f'   produced {table} against the new blob, then update it.',
++              f'   produced {sources} against the new blob, then update it.',
+               file=sys.stderr)
+         return 1
+ 
+diff --git a/tools/verify-on-device.sh b/tools/verify-on-device.sh
+index 03bacc4..ae8e91d 100755
+--- a/tools/verify-on-device.sh
++++ b/tools/verify-on-device.sh
+@@ -22,17 +22,20 @@ REPO="$(dirname "$HERE")"
+ BRIDGE_PATH=${BRIDGE_PATH:-/system/lib64/libhoudini.so}
+ LIBNB_PATH=${LIBNB_PATH:-/system/lib64/libnb.so}
+ 
+-# --- the patch sites, from the table -----------------------------------------
+-
+-TABLE=$(ls "$REPO"/src/houdini_*_patches.cpp 2>/dev/null | head -1)
+-if [ -z "$TABLE" ]; then
+-    echo "!! no patch table in $REPO/src" >&2
++# --- the patch sites, from the patch sources -------------------------------
++
++# The sites live in the patch files, one file per patch, under
++# src/patches/<build>/.  Every byte site is "{0x291357, 0x01, 0x10, "name","
++# and they are read out of those files.
++SOURCES=$(ls "$REPO"/src/patches/*/*.cpp 2>/dev/null)
++if [ -z "$SOURCES" ]; then
++    echo "!! no patch sources in $REPO/src/patches" >&2
+     exit 1
+ fi
+ 
+ # "{0x291357, 0x01, 0x10, "pool_b_reset","  ->  "0x291357 01 10"
+ # The 0x prefixes come off the byte values: od prints them bare ("01").
+-SITES=$(grep -oE '\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' "$TABLE" \
++SITES=$(grep -hoE '\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' $SOURCES \
+         | sed -E 's/\{[[:space:]]*//; s/[[:space:]]*,[[:space:]]*/ /g; s/0x([0-9a-fA-F]+)/0x\1 /g' \
+         | awk '{print $1, substr($2,3), substr($3,3)}')
+ if [ -z "$SITES" ]; then

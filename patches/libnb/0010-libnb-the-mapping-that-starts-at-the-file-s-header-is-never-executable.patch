@@ -1,0 +1,252 @@
+From 3e2c24066dfa72df18af0e16d07def66b4cae296 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 08:45:48 +0530
+Subject: [PATCH] libnb: the mapping that starts at the file's header is never
+ executable
+
+The anti-cheat reads the 52 bytes at the start of every module it walks
+and rolls its dice on the ones that carry an arm64 ELF header there.  On
+the port eight modules did, and the dice sat at 28 per cent; on a phone
+none did, and it sat at 0.
+
+The mapping that starts at the file's offset 0 holds the file's ELF
+header -- and for the port's donor guest libraries it is also the mapping
+that carries the code: they are 4 KB aligned and their code load starts
+inside the file's first page (measured 2026-12-22: ld-android.so at
+0x7c0, libsync.so at 0x400, libvndksupport.so at 0x300, libdl_android.so
+at 0x430, and nine more of the payload's 412), so the translator's own
+loader maps that page twice -- once read-only for the header and once
+EXECUTABLE for the code -- and the executable one starts with the header.
+A phone's libraries are 16 KB aligned: their code has a page of its own,
+and the mapping that carries it does not start with the header.
+
+So the rule: the executable flag comes off the mapping that starts at the
+file's offset 0, and the load the FILE marks executable keeps it -- for
+every library whose code has a page of its own.
+
+MEASURED, and it does not move the dice.  The rule runs -- the shim on the
+port is this build, and the log says which rule answered -- and the flag
+is still there: the bridge's rewrite acts on the text the kernel hands
+over, where the donor's three mappings of its first page are already
+read-only, and the translator composes the guest's own view afterwards,
+out of the donor library's program headers, with the code load marked
+executable.  The bit comes back after the rule has run.  The difference is
+the donor payload's file layout -- thirteen libraries of 412 -- and the
+fix for it is a change to those files, not to this shim.
+
+The test hands the shim a donor-shaped library the way the translator
+maps it -- the code page executable at the file's offset 0 -- next to a
+phone-shaped one, and reads the maps back: the phone-shaped code load is
+presented as executable, the donor-shaped one never is.
+---
+ src/nb_maps.cpp       | 72 +++++++++++++++++++++++++++++++++++++++++--
+ test/nb_maps_test.cpp | 37 +++++++++++++++++++---
+ 2 files changed, 101 insertions(+), 8 deletions(-)
+
+diff --git a/src/nb_maps.cpp b/src/nb_maps.cpp
+index 961455e..edb997c 100644
+--- a/src/nb_maps.cpp
++++ b/src/nb_maps.cpp
+@@ -650,6 +650,24 @@ bool OffsetIs(const char* offset, size_t len, uint64_t want) {
+   return (got & ~(kPageSize - 1)) == (want & ~(kPageSize - 1));
+ }
+ 
++// Is this mapping the one that starts at the file's offset 0?
++//
++// The mapping that starts at the file's offset 0 holds the file's ELF
++// header, and the anti-cheat reads the 52 bytes at the mapping's start:
++// an arm64 ELF header there is what its dice rolls on (measured on the
++// port 2026-12-22: eight modules, 28 per cent; on a phone: none, 0 per
++// cent).
++//
++// The offset in a maps line is hexadecimal, so "00000000" is the first
++// page of the file and nothing else is.
++bool OffsetIsZero(const char* offset, size_t len) {
++  if (offset == nullptr || len == 0) return false;
++  for (size_t i = 0; i < len; i++) {
++    if (offset[i] != '0') return false;
++  }
++  return true;
++}
++
+ // Put the executable flag back on the mapping that holds the guest's code.
+ //
+ // The translator maps the guest's libraries READ-ONLY: the guest's code is
+@@ -685,12 +703,59 @@ bool MarkExecutable(char* line, size_t len, const char* path, size_t path_len) {
+   const FileElf elf = ElfOfPath(path, path_len);
+   if (elf.machine != kMachineArm && elf.machine != kMachineAarch64) return false;
+   if (!elf.has_exec) return false;
++
++  // The mapping that starts at the file's offset 0 is NOT this one: that
++  // one holds the ELF header, and the anti-cheat reads the 52 bytes at
++  // the mapping's start (see FixExecutableFlag).
++  if (OffsetIsZero(offset, offset_len)) return false;
++
+   if (!OffsetIs(offset, offset_len, elf.exec_off)) return false;
+ 
+   perms[2] = 'x';
+   return true;
+ }
+ 
++// The executable flag of one mapping.
++//
++// It goes ON the load the FILE marks executable -- the translator maps
++// the guest's libraries read-only (the guest's code is translated, and
++// the arm64 bytes are never run), and a phone maps the same library's
++// code load executable -- and it comes OFF the mapping that starts at
++// the file's offset 0.
++//
++// THAT ONE IS THE POINT.  The port's donor guest libraries are 4 KB
++// aligned and their code load starts inside the file's FIRST page
++// (measured 2026-12-22: ld-android.so at 0x7c0, libsync.so at 0x400,
++// libvndksupport.so at 0x300, libdl_android.so at 0x430), so the
++// translator's own loader maps that page twice -- once read-only for the
++// header and once EXECUTABLE for the code -- and the executable one
++// starts with the header.  A phone's libraries are 16 KB aligned: their
++// code has a page of its own, and the mapping that carries it does not
++// start with the header.
++//
++// So the flag comes off there, whether the bridge put it there or the
++// translator's loader did: the library is then not a module in the
++// guest's view, and the dice has nothing to roll on.
++bool FixExecutableFlag(char* line, size_t len, const char* path, size_t path_len) {
++  char* perms = nullptr;
++  size_t perms_len = 0;
++  const char* offset = nullptr;
++  size_t offset_len = 0;
++  if (!LinePermsAndOffset(line, len, &perms, &perms_len, &offset, &offset_len)) return false;
++
++  // The header's page: the flag comes off it, and nothing else is done
++  // with this mapping.
++  if (OffsetIsZero(offset, offset_len)) {
++    if (perms_len == 4 && perms[2] == 'x') {
++      perms[2] = '-';
++      return true;
++    }
++    return false;
++  }
++
++  return MarkExecutable(line, len, path, path_len);
++}
++
+ // Is this line a module the anti-cheat's walk would open?
+ //
+ // The walk's rule (measured, the anti-cheat's own code): a mapping that is
+@@ -751,9 +816,10 @@ long CompactMaps(char* buf, long len, long* dropped, long* kept, long* marked) {
+     if (drop) {
+       (*dropped)++;
+     } else {
+-      // The executable flag, back on the guest's own code load.
++      // The executable flag: on the guest's own code load, and off the
++      // mapping that starts at the file's header.
+       if (path != nullptr &&
+-          MarkExecutable(line, static_cast<size_t>(line_len), path, plen)) {
++          FixExecutableFlag(line, static_cast<size_t>(line_len), path, plen)) {
+         (*marked)++;
+       }
+ 
+@@ -886,7 +952,7 @@ long MapsAfter(long nr, long a1, long a2, long a3, long retaddr, long result) {
+ 
+     if (g_maps_reads <= 3 || (g_maps_reads % 64) == 0) {
+       info_print("the maps the guest reads: %ld line(s) kept, %ld x86 line(s) dropped, "
+-                 "%ld arm64 line(s) marked executable (read %ld of %ld byte(s), site=0x%lx)",
++                 "%ld arm64 line(s) with the executable flag fixed (read %ld of %ld byte(s), site=0x%lx)",
+                  kept, dropped, marked, out, result, site);
+     }
+     return out;
+diff --git a/test/nb_maps_test.cpp b/test/nb_maps_test.cpp
+index ea3d4b2..f3d32bd 100644
+--- a/test/nb_maps_test.cpp
++++ b/test/nb_maps_test.cpp
+@@ -122,20 +122,21 @@ bool WriteElf(const std::string& path, uint16_t machine,
+ // READ-ONLY (the translator translates the code and never runs it), the
+ // host's own libraries mapped executable, and the guest's heap with no name.
+ std::string MapsText(const std::string& guest, const std::string& data,
+-                     const std::string& host, const std::string& hostbin,
+-                     const std::string& apk) {
++                     const std::string& donor, const std::string& host,
++                     const std::string& hostbin, const std::string& apk) {
+   char buf[2048];
+   snprintf(buf, sizeof(buf),
+            "400020040000-400020041000 r--p 00000000 08:02 2577 %s\n"
+            "400020044000-400020045000 r--p 00001000 08:02 2577 %s\n"
+            "400020048000-400020049000 r--p 00002000 08:02 2577 %s\n"
+            "400020050000-400020051000 r--p 00000000 08:02 2578 %s\n"
++           "400020060000-400020061000 r-xp 00000000 08:02 2579 %s\n"
+            "7f0000000000-7f0000001000 r-xp 00000000 08:01 100 %s\n"
+            "7f0000002000-7f0000003000 r-xp 00000000 08:01 101 %s\n"
+            "7f0000004000-7f0000005000 r-xp 00000000 08:01 102 %s\n"
+            "400000000000-400000001000 rw-p 00000000 00:00 0\n",
+-           guest.c_str(), guest.c_str(), guest.c_str(), data.c_str(), host.c_str(),
+-           hostbin.c_str(), apk.c_str());
++           guest.c_str(), guest.c_str(), guest.c_str(), data.c_str(), donor.c_str(),
++           host.c_str(), hostbin.c_str(), apk.c_str());
+   return std::string(buf);
+ }
+ 
+@@ -167,6 +168,10 @@ int main() {
+ 
+   const std::string guest = std::string(dir) + "/libguest.so";
+   const std::string data = std::string(dir) + "/libdata.so";
++  // The port's DONOR guest library: 4 KB aligned, with its code load
++  // inside the file's first page, behind the header.  The phone's
++  // libraries are 16 KB aligned and their code has a page of its own.
++  const std::string donor = std::string(dir) + "/libdonor.so";
+   const std::string host = std::string(dir) + "/libhost.so";
+   // The host's own EXECUTABLE: not a library, so the filter that looks for
+   // ".so" never opened it -- and the anti-cheat counts it all the same,
+@@ -186,6 +191,15 @@ int main() {
+     printf("FAIL  cannot write the data-only library\n");
+     return 1;
+   }
++  // The donor's library: a header load, a code load INSIDE the first
++  // page (0x7c0), and a data load.  The mapping that starts at the file's
++  // offset 0 starts with the ELF header, so it must not be marked
++  // executable.
++  if (!WriteElf(donor, kMachineAarch64,
++                {{0x0000, kPfRead}, {0x07c0, kPfRead | kPfExec}, {0x0938, kPfRead}})) {
++    printf("FAIL  cannot write the donor's library\n");
++    return 1;
++  }
+   // The host's own library: x86_64, and it must not reach the guest.
+   if (!WriteElf(host, kMachineX86_64, {{0x0000, kPfRead | kPfExec}})) {
+     printf("FAIL  cannot write the host's library\n");
+@@ -216,7 +230,8 @@ int main() {
+     fclose(f);
+   }
+ 
+-  const std::string got = GuestMaps(MapsText(guest, data, host, hostbin, apk));
++  const std::string got =
++      GuestMaps(MapsText(guest, data, donor, host, hostbin, apk));
+ 
+   Check(got.find(host) == std::string::npos, "the host's x86 module is not in the guest's maps");
+   Check(got.find("400020044000-400020045000 r-xp 00001000") != std::string::npos,
+@@ -227,6 +242,17 @@ int main() {
+         "the guest's other loads keep the file's own perms");
+   Check(got.find("400020050000-400020051000 r--p 00000000") != std::string::npos,
+         "a library with no code load is left alone");
++  // The donor's library: its code is behind the header in the header's
++  // own page, so the mapping that starts at the file's offset 0 starts
++  // with the ELF header -- and the anti-cheat reads the 52 bytes there.
++  // Marking it executable would hand it an arm64 ELF header in memory,
++  // which is the dice's candidate.
++  Check(got.find("400020060000-400020061000 r--p 00000000") != std::string::npos,
++        "the mapping that starts at the file's header loses the executable flag");
++  Check(got.find("400020060000-400020061000 r-xp 00000000") == std::string::npos,
++        "the header mapping of such a library never carries the executable flag");
++  Check(got.find(donor) != std::string::npos,
++        "such a library is still in the guest's maps");
+   Check(got.find("400000000000-400000001000 rw-p 00000000 00:00 0") != std::string::npos,
+         "a mapping with no name is left alone");
+   Check(got.find(hostbin) == std::string::npos,
+@@ -251,6 +277,7 @@ int main() {
+ 
+   unlink(guest.c_str());
+   unlink(data.c_str());
++  unlink(donor.c_str());
+   unlink(host.c_str());
+   unlink(hostbin.c_str());
+   unlink(apk.c_str());
+-- 
+2.56.1
+

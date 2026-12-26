@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The hosted preset catalog. It is the same file this app ships in res/raw/keymaps.json:
+         fork the repo, edit that file on the default branch, and point this URL at your copy.
+         The URL must be reachable without credentials; users who host it privately use Import. -->
+    <string name="catalog_url" translatable="false">https://raw.githubusercontent.com/SGNight/AOPC-A17/main/aopc-keymapper/app/src/main/res/raw/keymaps.json</string>
+</resources>

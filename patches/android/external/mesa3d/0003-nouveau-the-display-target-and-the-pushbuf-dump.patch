@@ -1,0 +1,124 @@
+From 2d199d5146c9362fdb122a7beacfb3c1749d8c43 Mon Sep 17 00:00:00 2001
+From: Somalapuram Amaranath <somalapuram@gmail.com>
+Date: Fri, 11 Sep 2026 08:51:30 +0530
+Subject: [PATCH] nouveau: the display target and the pushbuf dump
+
+Two nouveau fixes for the port's own hardware: R8G8B8A8_UNORM is a display
+target, and the debug pushbuf dump is not run on the error path, where it
+floods the log with the frame that failed.
+
+--- nouveau: make R8G8B8A8_UNORM a display target
+
+U_IB carries neither PIPE_BIND_SCANOUT nor PIPE_BIND_DISPLAY_TARGET, so
+R8G8B8A8_UNORM could not be a display target and Mesa exposed no RGBA
+EGLConfig. droid_add_configs_for_visuals() then leaves only BGRA, and
+because AOSP libEGL writes RGBA_8888 onto the window from the chosen
+config's channel sizes, every window surface logs
+
+    Native format mismatch: 0x1 != 0x5
+
+even for a client that correctly matches EGL_NATIVE_VISUAL_ID. U_ID is
+U_IB plus exactly SCANOUT|DISPLAY_TARGET.
+
+nvc0_formats.c is '#define NOUVEAU_DRIVER 0xc0' plus an #include of this
+file and the entry sits outside every #if NOUVEAU_DRIVER block, so this
+reaches Ampere as well as Tesla.
+
+Caveat: on a machine where nouveau itself SCANS OUT this may swap red and
+blue. It is safe under PRIME render offload -- nouveau renders, the iGPU
+scans out -- which is how this port uses NVIDIA.
+
+Change-Id: Ie9ae5d2b2c06d9c131dcbf5eaaa092ee2eb1e230
+
+--- nouveau: do not run the debug pushbuf dump on the error path
+
+pushbuf_dump() is a debug dump, and the identical call ten lines above it
+is guarded by dbg_on(0). On the error path it was called unconditionally.
+
+That is fatal rather than noisy. Once the kernel kills a channel -- GSP
+raises an RC event and nouveau_gem.c then returns -ENODEV for every later
+pushbuf -- this path runs on EVERY frame, and the dump walks
+bo->map + kpsh->offset out to + kpsh->length for each queued push. On a
+rejected krec that is not a mapping it may read, so it SIGSEGVs inside
+the error handler.
+
+Measured on an Ampere laptop under PRIME offload: com.android.systemui
+died 74 times in one boot, every tombstone pc pushbuf_dump+470,
+SEGV_MAPERR reading 0x772800000000, one every ~850ms. Each death blanked
+the screen while SystemUI restarted, which presented as constant flicker.
+
+Guarding it turns a killed channel back into a logged error.
+
+Change-Id: Iafa4584a5e5f6ca2f289f9459ea0fbd13c455762
+Rebased onto Mesa 26.3.3: upstream added a push-buffer bounds check to
+nouveau.c (the illegal bo_index case, five lines above the hunk), so the hunk
+moved five lines down -- 1195 to 1200.  The change itself, and the code it
+sits next to, are untouched.
+
+---
+ .../drivers/nouveau/nv50/nv50_formats.c       | 21 ++++++++++++++++++-
+ src/gallium/winsys/nouveau/drm/nouveau.c      | 20 +++++++++++++++++-
+ 2 files changed, 39 insertions(+), 2 deletions(-)
+diff --git a/src/gallium/drivers/nouveau/nv50/nv50_formats.c b/src/gallium/drivers/nouveau/nv50/nv50_formats.c
+index 4c0934d..7fd468c 100644
+--- a/src/gallium/drivers/nouveau/nv50/nv50_formats.c
++++ b/src/gallium/drivers/nouveau/nv50/nv50_formats.c
+@@ -127,7 +127,26 @@ const struct nv50_format nv50_format_table[PIPE_FORMAT_COUNT] =
+    F3(A, B8G8R8X8_UNORM, BGRX8_UNORM, B, G, R, xx, UNORM, A8B8G8R8, TD),
+    C4(A, B8G8R8A8_SRGB, BGRA8_SRGB, B, G, R, A, UNORM, A8B8G8R8, TD),
+    F3(A, B8G8R8X8_SRGB, BGRX8_SRGB, B, G, R, xx, UNORM, A8B8G8R8, TD),
+-   C4(A, R8G8B8A8_UNORM, RGBA8_UNORM, R, G, B, A, UNORM, A8B8G8R8, IB),
++   /* ID, not IB: R8G8B8A8 must be a DISPLAY_TARGET or Mesa creates no RGBA
++    * EGLConfig at all, and every Android window is HAL_PIXEL_FORMAT_RGBA_8888.
++    *
++    * droid_add_configs_for_visuals() only exposes BGRA configs when no RGBA one
++    * exists (platform_android.c:823), so the absence here is what makes
++    * SurfaceFlinger pick a BGRA config for an RGBA window:
++    *
++    *     W EGL-MAIN: Native format mismatch: 0x1 != 0x5      x289 in one boot
++    *
++    * The hardware surface format is A8B8G8R8 for both this and B8G8R8A8 above --
++    * the rows differ only in the sampler swizzle -- so nothing new is being
++    * claimed of the display engine that BGRA did not already claim.
++    *
++    * Caveat for anyone reverting this: on a machine where nouveau ITSELF scans
++    * out, the display engine reads the surface format and not the swizzle, so
++    * this may show as swapped red and blue. It is safe under PRIME render
++    * offload, which is how this port uses NVIDIA -- nouveau renders, the iGPU
++    * scans out -- and that is the configuration it was fixed for.
++    */
++   C4(A, R8G8B8A8_UNORM, RGBA8_UNORM, R, G, B, A, UNORM, A8B8G8R8, ID),
+    F3(A, R8G8B8X8_UNORM, RGBX8_UNORM, R, G, B, xx, UNORM, A8B8G8R8, TB),
+    C4(A, R8G8B8A8_SRGB, RGBA8_SRGB, R, G, B, A, UNORM, A8B8G8R8, TB),
+    F3(A, R8G8B8X8_SRGB, RGBX8_SRGB, R, G, B, xx, UNORM, A8B8G8R8, TB),
+diff --git a/src/gallium/winsys/nouveau/drm/nouveau.c b/src/gallium/winsys/nouveau/drm/nouveau.c
+index 1253858..229a5d9 100644
+--- a/src/gallium/winsys/nouveau/drm/nouveau.c
++++ b/src/gallium/winsys/nouveau/drm/nouveau.c
+@@ -1200,7 +1200,25 @@ pushbuf_submit(struct nouveau_pushbuf *push, struct nouveau_object *chan)
+ 
+       if (ret) {
+          err("kernel rejected pushbuf: %s\n", strerror(-ret));
+-         pushbuf_dump(dev, krec, krec_id++, channel);
++         /* pushbuf_dump() is a DEBUG dump, and on this error path it was being
++          * called unconditionally -- unlike the identical call above, which is
++          * guarded by dbg_on(0). That is fatal rather than merely noisy: once
++          * the kernel kills a channel (GSP raises an RC event, and
++          * nouveau_gem.c:776 then returns -ENODEV for every later pushbuf),
++          * this path runs on EVERY frame, and the dump walks
++          * "bo->map + kpsh->offset" for each queued push and reads to
++          * "+ kpsh->length". With a rejected krec those are not a mapping it
++          * may read, so it SIGSEGVs inside the error handler.
++          *
++          * Measured on the HP laptop (Ampere/NV177 under PRIME offload):
++          * com.android.systemui died 74 times in one boot, every tombstone
++          * pc pushbuf_dump+470, SEGV_MAPERR reading 0x772800000000, and each
++          * death blanked the screen while SystemUI restarted. That crash loop
++          * WAS the flicker. Guarding it turns a killed channel back into what
++          * it should be: a logged error.
++          */
++         if (dbg_on(0))
++            pushbuf_dump(dev, krec, krec_id++, channel);
+          break;
+       }
+ 

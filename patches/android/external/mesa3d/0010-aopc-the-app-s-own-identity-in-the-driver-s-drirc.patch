@@ -1,0 +1,1383 @@
+From 320c473a50f850f3ae44f18f9b844c110d47e3e5 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 17:26:04 +0530
+Subject: [PATCH] aopc: the app's own identity in the driver's drirc
+
+The whole per-app XML config, in one piece: the runtime file is read after
+the image's own, an app can be given a forced GLES version, a forced GL
+version suffix and a forced list of GL extensions, and the EGL vendor
+string, the EGL version and the Vulkan identity are answered from the app's
+own entry and not from the driver's build.
+
+The options are the port's own: an app that is asked for a feature the
+driver does not have is a crash in the app, and the app is the thing that
+has to be told the truth.
+
+--- aopc: read the runtime drirc after the image's on Android
+
+The port keeps one drirc in the image, /system/etc/drirc, and lets a person
+edit a per-game copy of it. The copy has to live where a game can read it,
+and the emulated storage is not such a place: it is a FUSE mount that is
+closed to an app without READ_EXTERNAL_STORAGE, and a game is such an app.
+The port's control daemon projects the person's own copy from
+/storage/emulated/0/aopc into /data/aopc/dric, which the port's policy lets
+an app read, and this is the copy Mesa parses.
+
+The image's file is parsed first and the runtime directory second. The order
+is the whole point: a later parse overwrites an earlier one for the same
+option, so the runtime copy overrides the image's entry for the games it
+names and leaves every other game exactly as the image has it. A missing
+runtime directory changes nothing, because parseConfigDir() returns silently
+when it cannot read the directory.
+
+The DRIRC_CONFIGDIR property could not do this. On Android it resolves to
+debug.mesa.drirc.configdir, and it made Mesa parse ONLY that directory and
+skip the image's file entirely, so a stale runtime copy silently unspoofed
+every game. The port retired that path, and this removes it from the Android
+build on purpose: leaving it in place would keep the trap alive for one
+stale property.
+
+--- aopc: a per-app force_gles_version drirc option
+
+Mesa has no drirc option for the OpenGL ES version. MESA_GLES_VERSION_OVERRIDE
+is an environment variable, and on Android it resolves to a global property,
+so it cannot be per game: every application on the device gets the same
+answer, and a global answer is not an answer at all for a port whose whole
+point is that each game sees the GPU it was written for.
+
+This is that knob, per game. The option travels the way the other per-app
+options travel -- the drirc, the application element, the option -- and it is
+applied after the real version has been computed, so it replaces what the
+application is told rather than what the driver can do.
+
+Only the ES API is affected. Every ES 2 and ES 3 context is created with the
+API_OPENGLES2 API, and a desktop GL context is not what the option is for.
+
+The GLSL version is deliberately left alone. It is set from the driver's own
+capability, and pinning it is a measured failure on this port: a forced GLSL
+version of 310 drew a magenta screen over Shadow Fight 2's intro video
+(docs/log.md, 2026-10-28).
+
+Rebased onto Mesa 26.3.1: upstream added a DRI_CONF_DEFAULT_GLSL_VERSION
+option next to the GLSL one, so the new option and its query sit beside it
+instead of after it. The change itself is the same.
+
+--- aopc: advertise any number of drirc extension names
+
+mesa_extension_override keeps the names the driver does not recognize in a
+fixed array of 16 and drops the rest with one line on stderr. A drirc line
+that names more than 16 loses its tail, and nothing a person sees on the
+device says so -- the same silent failure the port's drirc work exists to
+avoid.
+
+The list grows instead, and keeps the order the drirc wrote. The names are
+only advertised: they are appended to GL_EXTENSIONS and to the indexed list
+(GL_EXTENSIONS with glGetStringi), and no capability bit is touched, because
+the drirc spoofs the identity rather than inventing a driver feature.
+
+The two log lines go with the cap. "Trying to enable unknown extension" in
+logcat names every faked extension, which is the one tell a spoof cannot
+afford, and with no cap left there is nothing to warn about.
+
+--- aopc: a per-app force_gl_version_suffix drirc option
+
+force_gl_vendor and force_gl_renderer let a drirc entry name the vendor and the
+renderer, but GL_VERSION keeps Mesa's own tail: "OpenGL ES 3.2 Mesa 26.2.7
+(git-5e2a3c1)". That word is the one a title can read to know it is not on a
+phone, and it is the half of the identity a wrapper has to hook a library to
+change.
+
+force_gl_version_suffix replaces the vendor-specific tail only. The version
+number still comes from ctx->Version, so it agrees with force_gles_version and
+with GL_SHADING_LANGUAGE_VERSION, and the string is allocated to fit the tail
+instead of being cut at a fixed 100 bytes.
+
+The value a phone reports is "V@0610.0 (GIT@5e2a3c1)"; empty keeps Mesa's.
+
+Rebased onto Mesa 26.3.1: upstream added DRI_CONF_LIMIT_MAX_TEXTURE_SIZE
+next to the vendor-override options, so the new option sits beside them
+instead of after them. The change itself is the same.
+
+--- aopc: answer EGL_VENDOR from the app-s drirc
+
+The EGL driver's vendor string was hardcoded to "Mesa Project", so a
+spoofed app told GL one vendor and EGL another: GL_VENDOR said
+"Qualcomm" and EGL_ANDROID_query_string said "Mesa Project", and a
+title that reads both sees a machine that is neither.
+
+libEGL has no drirc parser of its own -- xmlconfig lives in the gallium
+util and the option table it is read against belongs to the driver -- so
+it asks the library it already links against, and the parse is done once
+per process. The vendor is the force_gl_vendor of the app's entry; an
+application with no entry keeps "Mesa Project".
+
+libEGL has no driver name, no kernel driver name, no device name and no
+screen number to give, so it reads every <device> section. Bypassing
+only the driver= filter would leave the other three to split the two
+sides: a conf with a kernel_driver=, a device= or a screen= attribute
+was read by the GL side and skipped by the EGL side, and the two
+vendors then disagreed -- the one thing this patch exists to stop. The
+flag is therefore ignoreDeviceFilters, and it covers all four.
+
+What an application reads through eglQueryString(EGL_VENDOR) is not
+this. That entry point belongs to the platform's loader
+(/system/lib64/libEGL.so), which answers "Android" for every Android
+device, phone or port alike. The driver's own answer is the one
+EGL_ANDROID_query_string gives out, and that is the one this patch
+moves.
+
+Rebased onto Mesa 26.3.1. Two changes, not one.
+
+Upstream added a device_version_regexp attribute and a matching filter to
+parseDeviceAttr(), so the <device> element has one more way to be skipped.
+The flag this patch introduces is "libEGL reads every <device>", and a filter
+that is not guarded by it splits the two sides of the port-s identity apart
+again -- the exact thing the patch exists to stop. The new filter is guarded
+too.
+
+The context moved for the same reason: upstream-s parseDeviceAttr() now has
+the device_version_regexp block between the device check and the screen check.
+
+--- aopc: a per-app force_gl_extensions drirc option
+
+mesa_extension_override APPENDS the names the driver does not know, so the
+application is told about Mesa's own extension list first and the vendor
+names come after it.  A game that compares the list against a phone's sees
+Mesa's names; the list a phone reports is the whole answer.
+
+force_gl_extensions REPLACES the list: the application is told about exactly
+the names the drirc writes, in the order the drirc writes them.  The indexed
+list (glGetStringi) is replaced with the same names, so the two cannot
+disagree -- the string and the indexed list are built from one split of the
+dirc's string, and a game that compares them sees the same answer in both.
+
+The names are the ones a real Adreno reports, captured on a real mobile
+device and filtered by what the platform loader can answer
+(docs/games-debugging/data/adreno-extension-list.txt,
+tools/gl-extension-safety.py): the loader owns eglGetProcAddress, so a name
+it does not know resolves to a NULL, and
+advertising one gave Free Fire Max a NULL pointer and a jump to pc 0x4
+(measured 2026-11-21).
+
+STRING_CONF_MAXLEN goes from 1024 to 4096 with it.  The list is one option
+value, and the Adreno's 98 names are 2688 bytes: the old limit cut the list
+in half, and an application was told about the first 55 names and nothing
+about the rest.
+
+With no option, nothing changes: the drirc names no list, and the
+application is told about Mesa's own, exactly as before.
+
+--- aopc: answer EGL_VERSION from the app's drirc
+
+The GL identity of an application is per application: the vendor, the
+renderer, the version tail, the extension list.  EGL_VERSION was the one
+piece of that identity the application could not have: it was always the
+driver's own string, so an application whose drirc entry said "Qualcomm"
+and "Adreno (TM) 740" still answered 1.5 because that is what Mesa's EGL
+happens to say.
+
+libEGL has no drirc parser of its own -- xmlconfig lives in the gallium
+util and the option table it is read against belongs to the driver -- so
+it asks the library it already links against, the same way patch 0019
+gives it the vendor, and the parse is done once per process.  An
+application with no entry keeps the driver's own string.
+
+The value the port's drirc carries is the one a real Qualcomm driver
+reports, "1.5" (measured on a real mobile device,
+docs/games-debugging/data/phone-gl-capture.txt).  Mesa's own EGL says
+"1.5" as well, so on this port the answer does not change today: what
+changes is that the answer is now the drirc's, per application, and a port
+that changed its Mesa would keep reporting what a phone reports.
+
+--- aopc: a per-app Vulkan identity in the driver's drirc
+
+A Vulkan application reads the GPU's identity out of seven fields: the vendor
+id, the device id and the driver version (VkPhysicalDeviceProperties), the
+driver id (VkPhysicalDeviceDriverProperties) and the device name, the driver
+name and the driver info (the last two in the same structure).  Upstream Mesa
+lets a drirc change two of them -- force_vk_vendor and force_vk_devicename are
+common Vulkan options and are already declared -- and the other five were set
+unconditionally, so an application on this port was told it was talking to
+Intel.
+
+These five options are the rest of the identity, and they are per application
+like every other drirc option: the option is read for the application that
+opened the device, so an application the drirc does not name is told the real
+driver.  The values a drirc names are the ones a real Qualcomm driver reports:
+
+    deviceName = Adreno (TM) 740
+    vendorID   = 0x5143
+    deviceID   = 0x43050a01
+    driverVersion = 0x802A4035 ("512.576.53")
+    driverID   = VK_DRIVER_ID_QUALCOMM_PROPRIETARY (8)
+    driverName = Qualcomm Technologies Inc.\nAdreno Vulkan Driver
+    driverInfo = Driver Build: ...\nDate: ...\n...
+
+The driver version is a uint64 and not an int, because a Qualcomm driver's
+version has its top bit set and a signed int would make it negative.
+
+The apiVersion is deliberately NOT one of them.  It is not an identity but a
+promise about what the driver can do, and the instance's own version is a
+different call (vkEnumerateInstanceVersion), so a device that claims 1.1 while
+the instance says 1.4 is a mismatch an application can see.
+Rebased onto Mesa 26.3.3: three of the files this patch touches moved under
+it, and one of them changed in the middle of the change.
+
+  - src/util/xmlconfig.c: upstream added a line to the DESKTOP branch of
+    driParseConfigFiles -- parseConfigDir(&userData, SYSCONFDIR "/drirc.d"),
+    after parseOneConfigFile() -- and the hunk's context now carries it.  The
+    port's Android branch is untouched: it reads the image's file and then the
+    runtime directory, and the new line is in the branch this port does not
+    take.
+
+  - src/gallium/frontends/dri/dri_util.c: upstream removed the contextless GL
+    version override (and the main/version.h include with it), sixteen lines
+    above the hunk, so it moved from 1154 to 1138.
+
+  - src/intel/vulkan/anv_drirc_gen.py: upstream added four new debug options
+    (push pointer promotion, the BC copy offset scaling, the implicit DGC
+    access mask and the sparse residency strictness), seven lines above the
+    hunk, so it moved from 163 to 170.
+
+  - src/intel/vulkan/anv_physical_device.c: upstream simplified the
+    KHR_video_maintenance feature entries, six lines above the hunk, so it
+    moved from 1401 to 1395.
+
+---
+ src/egl/main/eglapi.c                         |  21 +-
+ .../auxiliary/pipe-loader/driinfo_gallium.h   |   4 +
+ src/gallium/auxiliary/util/u_driconf.c        |   4 +
+ src/gallium/frontends/dri/dri_aopc.h          |  23 ++
+ src/gallium/frontends/dri/dri_screen.c        |   3 +
+ src/gallium/frontends/dri/dri_util.c          |  75 ++++++
+ src/gallium/include/frontend/api.h            |   4 +
+ src/gallium/targets/dri/dri.sym.in            |   3 +
+ src/intel/vulkan/anv_drirc_gen.py             |  53 +++++
+ src/intel/vulkan/anv_physical_device.c        |  40 +++-
+ src/mesa/main/consts_exts.h                   |  29 +++
+ src/mesa/main/context.c                       |   1 +
+ src/mesa/main/extensions.c                    | 223 +++++++++++++++---
+ src/mesa/main/version.c                       |  50 +++-
+ src/mesa/main/version.h                       |   3 +
+ src/mesa/state_tracker/st_context.c           |   1 +
+ src/mesa/state_tracker/st_extensions.c        |   3 +
+ src/util/driconf.h                            |  37 +++
+ src/util/xmlconfig.c                          |  66 +++++-
+ src/util/xmlconfig.h                          |  16 +-
+ 20 files changed, 599 insertions(+), 60 deletions(-)
+ create mode 100644 src/gallium/frontends/dri/dri_aopc.h
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index a6c6f95..3f3cbee 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -87,6 +87,7 @@
+ #include <string.h>
+ #include "c11/threads.h"
+ #include "mesa/glapi/glapi/glapi.h"
++#include "gallium/frontends/dri/dri_aopc.h"
+ #include "util/detect_os.h"
+ #include "util/macros.h"
+ #include "util/perf/cpu_trace.h"
+@@ -799,10 +800,22 @@ eglQueryString(EGLDisplay dpy, EGLint name)
+    _EGL_CHECK_DISPLAY(disp, NULL);
+ 
+    switch (name) {
+-   case EGL_VENDOR:
+-      RETURN_EGL_SUCCESS(disp, _EGL_VENDOR_STRING);
+-   case EGL_VERSION:
+-      RETURN_EGL_SUCCESS(disp, disp->VersionString);
++   case EGL_VENDOR: {
++      /* AOPC: an application with a drirc entry reports the vendor it was told
++       * it has -- the same string GL_VENDOR gives it. EGL and GL disagreeing
++       * about the vendor is a tell of its own.
++       */
++      const char *vendor = dri_aopc_egl_vendor();
++      RETURN_EGL_SUCCESS(disp, vendor != NULL ? vendor : _EGL_VENDOR_STRING);
++   }
++   case EGL_VERSION: {
++      /* AOPC: an application with a drirc entry reports the EGL version it was
++       * told it has, the same way it reports the vendor (patch 0019). The
++       * driver's own string is the answer when the application names none.
++       */
++      const char *version = dri_aopc_egl_version();
++      RETURN_EGL_SUCCESS(disp, version != NULL ? version : disp->VersionString);
++   }
+    case EGL_EXTENSIONS:
+       RETURN_EGL_SUCCESS(disp, disp->ExtensionsString);
+    case EGL_CLIENT_APIS:
+diff --git a/src/gallium/auxiliary/pipe-loader/driinfo_gallium.h b/src/gallium/auxiliary/pipe-loader/driinfo_gallium.h
+index ee45503..70a5896 100644
+--- a/src/gallium/auxiliary/pipe-loader/driinfo_gallium.h
++++ b/src/gallium/auxiliary/pipe-loader/driinfo_gallium.h
+@@ -15,6 +15,7 @@ DRI_CONF_SECTION_DEBUG
+    DRI_CONF_ALIAS_SHADER_EXTENSION()
+    DRI_CONF_ALLOW_VERTEX_TEXTURE_BIAS(false)
+    DRI_CONF_FORCE_GLSL_VERSION(0)
++   DRI_CONF_FORCE_GLES_VERSION(0)
+    DRI_CONF_DEFAULT_GLSL_VERSION(0)
+    DRI_CONF_ALLOW_EXTRA_PP_TOKENS(false)
+    DRI_CONF_ALLOW_GLSL_EXTENSION_DIRECTIVE_MIDSHADER(false)
+@@ -42,6 +43,9 @@ DRI_CONF_SECTION_DEBUG
+    DRI_CONF_FORCE_EXPLICIT_UNIFORM_LOC_ZERO()
+    DRI_CONF_FORCE_GL_VENDOR()
+    DRI_CONF_FORCE_GL_RENDERER()
++   DRI_CONF_FORCE_GL_VERSION_SUFFIX()
++   DRI_CONF_FORCE_GL_EXTENSIONS()
++   DRI_CONF_FORCE_EGL_VERSION()
+    DRI_CONF_OVERRIDE_VRAM_SIZE()
+    DRI_CONF_LIMIT_MAX_TEXTURE_SIZE()
+    DRI_CONF_GLX_CLEAR_CONTEXT_RESET_ISOLATION_BIT(false)
+diff --git a/src/gallium/auxiliary/util/u_driconf.c b/src/gallium/auxiliary/util/u_driconf.c
+index a9c4e3e..c164326 100644
+--- a/src/gallium/auxiliary/util/u_driconf.c
++++ b/src/gallium/auxiliary/util/u_driconf.c
+@@ -47,6 +47,7 @@ u_driconf_fill_st_options(struct st_config_options *options,
+    query_bool_option(force_compat_shaders);
+    query_bool_option(force_glsl_extensions_warn);
+    query_int_option(force_glsl_version);
++   query_int_option(force_gles_version);
+    query_int_option(default_glsl_version);
+    query_int_option(limit_max_texture_size);
+    query_bool_option(allow_extra_pp_tokens);
+@@ -80,6 +81,9 @@ u_driconf_fill_st_options(struct st_config_options *options,
+    query_string_option(force_explicit_uniform_loc_zero);
+    query_string_option(force_gl_vendor);
+    query_string_option(force_gl_renderer);
++   query_string_option(force_gl_version_suffix);
++   query_string_option(force_gl_extensions);
++   query_string_option(force_egl_version);
+    query_string_option(mesa_extension_override);
+    query_bool_option(allow_multisampled_copyteximage);
+    query_bool_option(vertex_program_default_out);
+diff --git a/src/gallium/frontends/dri/dri_aopc.h b/src/gallium/frontends/dri/dri_aopc.h
+new file mode 100644
+index 0000000..6d30635
+--- /dev/null
++++ b/src/gallium/frontends/dri/dri_aopc.h
+@@ -0,0 +1,23 @@
++/*
++ * AOPC: what libEGL asks the driver about the application's identity.
++ *
++ * The per-application config is the `drirc`, and only the driver parses it:
++ * `xmlconfig.c` lives in the gallium util and the option table it is read
++ * against belongs to the driver. libEGL answers a question about the same
++ * application, and has no parser of its own, so it asks the library it
++ * already links against.
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef DRI_AOPC_H
++#define DRI_AOPC_H
++
++/* The vendor this application's drirc entry names, or NULL when it names none. */
++const char *dri_aopc_egl_vendor(void);
++
++/* The EGL_VERSION this application's drirc entry names, or NULL when it names
++ * none. */
++const char *dri_aopc_egl_version(void);
++
++#endif /* DRI_AOPC_H */
+diff --git a/src/gallium/frontends/dri/dri_screen.c b/src/gallium/frontends/dri/dri_screen.c
+index 5b4fa60..d10e735 100644
+--- a/src/gallium/frontends/dri/dri_screen.c
++++ b/src/gallium/frontends/dri/dri_screen.c
+@@ -597,6 +597,9 @@ dri_destroy_screen(struct dri_screen *screen)
+    free(screen->options.force_explicit_uniform_loc_zero);
+    free(screen->options.force_gl_vendor);
+    free(screen->options.force_gl_renderer);
++   free(screen->options.force_gl_version_suffix);
++   free(screen->options.force_gl_extensions);
++   free(screen->options.force_egl_version);
+    free(screen->options.mesa_extension_override);
+ 
+    driDestroyOptionCache(&screen->optionCache);
+diff --git a/src/gallium/frontends/dri/dri_util.c b/src/gallium/frontends/dri/dri_util.c
+index 91605c5..410c513 100644
+--- a/src/gallium/frontends/dri/dri_util.c
++++ b/src/gallium/frontends/dri/dri_util.c
+@@ -40,10 +40,13 @@
+ 
+ 
+ #include <stdbool.h>
++#include <string.h>
+ #include "dri_util.h"
++#include "dri_aopc.h"
+ #include "dri_context.h"
+ #include "dri_screen.h"
+ #include "dri_drawable.h"
++#include "util/u_call_once.h"
+ #include "util/u_endian.h"
+ #include "util/u_memory.h"
+ #include "util/driconf.h"
+@@ -1138,3 +1141,75 @@ dri_get_drm_device_info(const char *device_name, uint8_t *device_uuid, uint8_t *
+    return false;
+ #endif
+ }
++
++/* AOPC: the EGL half of the per-application identity.
++ *
++ * The `drirc` names the vendor, the renderer and the version tail per
++ * application, and `getstring.c` / `version.c` answer with them for a GL
++ * context. EGL answers one more thing about the same application -- the
++ * vendor -- and libEGL has no drirc parser of its own, so it asks here.
++ *
++ * The parse is done once per process and for the process's own name: xmlconfig
++ * matches `executable=` against the name patch 0009 reads out of
++ * /proc/self/cmdline, so an application with no entry gets nothing from this
++ * and keeps Mesa's own strings.
++ */
++static struct {
++   char *vendor;
++   char *version;
++} aopc_egl_drirc;
++
++static util_once_flag aopc_egl_drirc_once = UTIL_ONCE_FLAG_INIT;
++
++static void
++aopc_parse_egl_drirc(void)
++{
++   driOptionCache info;
++   driOptionCache cache;
++   /* The options this side can answer with. A short table is right: the
++    * parser skips an option a driver does not declare without a word, which is
++    * how Mesa reads a file that carries every driver's options.
++    */
++   driOptionDescription driconf[] = {
++      DRI_CONF_FORCE_GL_VENDOR()
++      DRI_CONF_FORCE_EGL_VERSION()
++   };
++   const char *value;
++
++   driParseOptionInfo(&info, driconf, ARRAY_SIZE(driconf));
++   driParseConfigFiles(&cache, &info, &(driConfigFileParseParams){
++      /* libEGL has no driver name, no kernel driver name, no device name and
++       * no screen number to give: the GL side knows it is "iris" or "radeonsi",
++       * this side does not. Every <device> is read, whatever it names, so a
++       * conf is answered here the same way the GL side answers it. Bypassing
++       * only the driver= filter would leave the other three to split the two
++       * sides, and the two vendors would disagree again.
++       */
++      .ignoreDeviceFilters = true,
++   });
++
++   value = driQueryOptionstr(&cache, "force_gl_vendor");
++   if (*value)
++      aopc_egl_drirc.vendor = strdup(value);
++
++   value = driQueryOptionstr(&cache, "force_egl_version");
++   if (*value)
++      aopc_egl_drirc.version = strdup(value);
++
++   driDestroyOptionCache(&cache);
++   driDestroyOptionInfo(&info);
++}
++
++PUBLIC const char *
++dri_aopc_egl_vendor(void)
++{
++   util_call_once(&aopc_egl_drirc_once, aopc_parse_egl_drirc);
++   return aopc_egl_drirc.vendor;
++}
++
++PUBLIC const char *
++dri_aopc_egl_version(void)
++{
++   util_call_once(&aopc_egl_drirc_once, aopc_parse_egl_drirc);
++   return aopc_egl_drirc.version;
++}
+diff --git a/src/gallium/include/frontend/api.h b/src/gallium/include/frontend/api.h
+index d589952..121dbfb 100644
+--- a/src/gallium/include/frontend/api.h
++++ b/src/gallium/include/frontend/api.h
+@@ -177,6 +177,7 @@ struct st_config_options
+    bool force_compat_shaders;
+    bool force_glsl_extensions_warn;
+    unsigned force_glsl_version;
++   unsigned force_gles_version;
+    unsigned default_glsl_version;
+    bool allow_extra_pp_tokens;
+    bool allow_glsl_extension_directive_midshader;
+@@ -209,6 +210,9 @@ struct st_config_options
+    char *force_explicit_uniform_loc_zero;
+    char *force_gl_vendor;
+    char *force_gl_renderer;
++   char *force_gl_version_suffix;
++   char *force_gl_extensions;
++   char *force_egl_version;
+    char *mesa_extension_override;
+    bool allow_multisampled_copyteximage;
+    bool vertex_program_default_out;
+diff --git a/src/gallium/targets/dri/dri.sym.in b/src/gallium/targets/dri/dri.sym.in
+index f2ea9f5..2424294 100644
+--- a/src/gallium/targets/dri/dri.sym.in
++++ b/src/gallium/targets/dri/dri.sym.in
+@@ -68,6 +68,9 @@
+ 		dri_set_blob_cache_funcs;
+ 		dri_get_pipe_screen;
+ 		dri_get_drm_device_info;
++		# AOPC: what libEGL asks about the application's drirc entry
++		dri_aopc_egl_vendor;
++		dri_aopc_egl_version;
+ 		dri3*;
+ 		loader_dri3*;
+ 		dri_create_drawable;
+diff --git a/src/intel/vulkan/anv_drirc_gen.py b/src/intel/vulkan/anv_drirc_gen.py
+index c7e34d9..6f2faa6 100644
+--- a/src/intel/vulkan/anv_drirc_gen.py
++++ b/src/intel/vulkan/anv_drirc_gen.py
+@@ -21,6 +21,7 @@ def declare_options(android_version):
+     U64 = drirc_gen.DrircUint64
+     E = drirc_gen.DrircEnum
+     EV = drirc_gen.DrircEnumValue
++    S = drirc_gen.DrircString
+ 
+     debug_options = [
+         # Workaround subgroups
+@@ -170,6 +171,58 @@ def declare_options(android_version):
+           "model ties it"),
+         B("anv_xe2_force_simd32_cs", False,
+           "Force this compute shader to dispatch at SIMD32 (Xe2+ only)"),
++
++        # AOPC: the identity the application is told about.
++        #
++        # A Vulkan application reads the GPU's identity out of six fields:
++        # the vendor id and the device id (VkPhysicalDeviceProperties), the
++        # driver id (VkPhysicalDeviceDriverProperties) and the device name,
++        # the driver name and the driver info (the last two in the same
++        # structure).  Upstream Mesa lets a drirc change two of them --
++        # force_vk_vendor and force_vk_devicename are common Vulkan options and
++        # are already declared -- and the other four are this driver's own and
++        # were set unconditionally.
++        #
++        # These four are the rest of the identity, and they are per
++        # application like every other drirc option: the option is read for
++        # the application that opened the device, so an application the drirc
++        # does not name is told the real driver.
++        #
++        # The values are the ones a real Qualcomm driver reports, so a drirc
++        # that names them gives an application the same answer a phone gives:
++        #
++        #     deviceName = Adreno (TM) 740
++        #     vendorID   = 0x5143
++        #     deviceID   = 0x43050a01
++        #     driverID   = VK_DRIVER_ID_QUALCOMM_PROPRIETARY (8)
++        #     driverName = Qualcomm Technologies Inc.\nAdreno Vulkan Driver
++        #     driverInfo = Driver Build: ..., ...\nDate: ...\n...
++        #
++        # The apiVersion is NOT one of them and is deliberately not an option:
++        # it is not an identity but a promise about what the driver can do,
++        # and the instance's own version is a different call
++        # (vkEnumerateInstanceVersion), so a device that claims 1.1 while the
++        # instance says 1.4 is a mismatch an application can see.
++        S("force_vk_driver_name", None,
++          "Replace the name of the Vulkan driver the application is told about.",
++          c_name="force_vk_driver_name"),
++        S("force_vk_driver_info", None,
++          "Replace the Vulkan driver's build information the application is told about.",
++          c_name="force_vk_driver_info"),
++        I("force_vk_device_id", 0, 0, 2147483647,
++          "Replace the device id the application is told about.",
++          c_name="force_vk_device_id"),
++        I("force_vk_driver_id", 0, 0, 2147483647,
++          "Replace the Vulkan driver id the application is told about.",
++          c_name="force_vk_driver_id"),
++        # The driver version is the seventh field, and it is the loudest one:
++        # Mesa's is the Mesa version (26.3.1), which an application can read
++        # as a version number and nothing else.  It is a uint64 in the option
++        # because a Qualcomm driver's version has its top bit set -- 512.576.53
++        # is 0x802A4035 -- and a signed int would make it negative.
++        U64("force_vk_driver_version", 0, 0, 4294967295,
++          "Replace the Vulkan driver version the application is told about.",
++          c_name="force_vk_driver_version"),
+     ]
+ 
+     perf_options = [
+diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
+index 6cdcb25..4659657 100644
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -1395,13 +1395,30 @@ static void
+ get_properties_1_2(const struct anv_physical_device *pdevice,
+                    struct vk_properties *p)
+ {
++   /* AOPC: the driver id and the two strings are the driver's identity, and
++    * a drirc may name the ones the application is told about.  The option is
++    * read for the application that opened the device, so an application the
++    * drirc does not name is told the real driver.
++    */
+    p->driverID = VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA;
++   if (pdevice->drirc.debug.force_vk_driver_id != 0)
++      p->driverID = (VkDriverId)pdevice->drirc.debug.force_vk_driver_id;
++
+    memset(p->driverName, 0, sizeof(p->driverName));
+-   snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
+-            "Intel open-source Mesa driver");
++   if (strlen(pdevice->drirc.debug.force_vk_driver_name) > 0)
++      snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE, "%s",
++               pdevice->drirc.debug.force_vk_driver_name);
++   else
++      snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
++               "Intel open-source Mesa driver");
++
+    memset(p->driverInfo, 0, sizeof(p->driverInfo));
+-   snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
++   if (strlen(pdevice->drirc.debug.force_vk_driver_info) > 0)
++      snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "%s",
++               pdevice->drirc.debug.force_vk_driver_info);
++   else
++      snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
++               "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
+ 
+    p->conformanceVersion = (VkConformanceVersion) {
+       .major = 1,
+@@ -1604,10 +1621,21 @@ get_properties(const struct anv_physical_device *pdevice,
+ 
+    *props = (struct vk_properties) {
+       .apiVersion = ANV_API_VERSION,
+-      .driverVersion = vk_get_driver_version(),
++      /* AOPC: the driver version is the loudest of the identity fields --
++       * Mesa's is the Mesa version -- so a drirc may name the one the
++       * application is told about.
++       */
++      .driverVersion = pdevice->drirc.debug.force_vk_driver_version != 0 ?
++                       (uint32_t)pdevice->drirc.debug.force_vk_driver_version :
++                       vk_get_driver_version(),
+       .vendorID = pdevice->drirc.debug.force_vk_vendor != 0 ?
+                   pdevice->drirc.debug.force_vk_vendor : 0x8086,
+-      .deviceID = pdevice->info.pci_device_id,
++      /* AOPC: the device id is the driver's own, and a drirc may name the one
++       * the application is told about.
++       */
++      .deviceID = pdevice->drirc.debug.force_vk_device_id != 0 ?
++                  pdevice->drirc.debug.force_vk_device_id :
++                  pdevice->info.pci_device_id,
+       .deviceType = pdevice->info.has_local_mem ?
+                     VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU :
+                     VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+diff --git a/src/mesa/main/consts_exts.h b/src/mesa/main/consts_exts.h
+index ab57934..aea3209 100644
+--- a/src/mesa/main/consts_exts.h
++++ b/src/mesa/main/consts_exts.h
+@@ -310,6 +310,16 @@ struct gl_extensions
+    GLboolean extension_sentinel;
+    /** The extension string */
+    const GLubyte *String;
++   /**
++    * AOPC: the drirc's extension list, split into names.  The names are
++    * NUL-separated in one block, so each one is a string of its own and
++    * glGetStringi can hand out a pointer to it that stays valid until the
++    * context is destroyed -- the lifetime the GL spec gives the string
++    * glGetString hands out.  NULL when the drirc names no list.
++    */
++   char *OverrideText;
++   /** AOPC: how many names OverrideText holds. */
++   unsigned OverrideCount;
+    /** Number of supported extensions */
+    GLuint Count;
+    /**
+@@ -540,6 +550,12 @@ struct gl_constants
+     */
+    GLuint DefaultGLSLVersion;
+ 
++   /**
++    * If non-zero, the OpenGL ES version reported to the application, replacing the
++    * one the driver would have reported.
++    */
++   GLuint ForceGLESVersion;
++
+    /**
+     * Allow GLSL #extension directives in the middle of shaders.
+     */
+@@ -950,6 +966,19 @@ struct gl_constants
+    char *VendorOverride;
+    char *RendererOverride;
+ 
++   /**
++    * AOPC: the vendor-specific tail of GL_VERSION, agreed per application from
++    * the drirc. NULL keeps Mesa's own " Mesa <version> (git-<sha>)".
++    */
++   char *VersionSuffixOverride;
++
++   /**
++    * AOPC: the extension list the drirc names for this application, as the
++    * drirc writes it: one space-separated string.  NULL keeps Mesa's own
++    * list.
++    */
++   const char *ExtensionListOverride;
++
+    /** Buffer size used to upload vertices from glBegin/glEnd. */
+    unsigned glBeginEndBufferSize;
+ 
+diff --git a/src/mesa/main/context.c b/src/mesa/main/context.c
+index e7596e2..6c44f30 100644
+--- a/src/mesa/main/context.c
++++ b/src/mesa/main/context.c
+@@ -1167,6 +1167,7 @@ _mesa_free_context_data(struct gl_context *ctx, bool destroy_debug_output)
+       _mesa_destroy_debug_output(ctx);
+ 
+    free((void *)ctx->Extensions.String);
++   free(ctx->Extensions.OverrideText);
+ 
+    free(ctx->VersionString);
+ 
+diff --git a/src/mesa/main/extensions.c b/src/mesa/main/extensions.c
+index 7770c5b..ae485c6 100644
+--- a/src/mesa/main/extensions.c
++++ b/src/mesa/main/extensions.c
+@@ -42,10 +42,16 @@
+ struct gl_extensions _mesa_extension_override_enables;
+ struct gl_extensions _mesa_extension_override_disables;
+ 
+-#define MAX_UNRECOGNIZED_EXTENSIONS 16
++/* AOPC: the list of unrecognized names an override may carry is unbounded, so
++ * it grows. It used to be a fixed 16, and a longer drirc line lost its tail
++ * with one line on stderr -- the same silent truncation the port's drirc work
++ * exists to avoid.
++ */
+ static struct {
+    char *env;
+-   const char *names[MAX_UNRECOGNIZED_EXTENSIONS];
++   const char **names;
++   unsigned count;
++   unsigned capacity;
+ } unrecognized_extensions;
+ 
+ /**
+@@ -132,6 +138,34 @@ set_extension(struct gl_extensions *ext, int i, GLboolean state)
+ }
+ 
+ 
++/**
++ * \brief Append one unrecognized name to the list that gets advertised.
++ *
++ * AOPC: the list grows. A drirc line may carry as many names as the person
++ * writes, the way the reference toolkit does, and a name is kept in the order
++ * it was given.
++ */
++static bool
++add_unrecognized_extension(const char *name)
++{
++   if (unrecognized_extensions.count == unrecognized_extensions.capacity) {
++      const unsigned capacity = unrecognized_extensions.capacity ?
++         unrecognized_extensions.capacity * 2 : 16;
++      const char **names =
++         realloc(unrecognized_extensions.names, capacity * sizeof(*names));
++
++      if (names == NULL)
++         return false;
++
++      unrecognized_extensions.names = names;
++      unrecognized_extensions.capacity = capacity;
++   }
++
++   unrecognized_extensions.names[unrecognized_extensions.count++] = name;
++   return true;
++}
++
++
+ /**
+  * \brief Free string pointed by unrecognized_extensions
+  *
+@@ -142,8 +176,10 @@ static void
+ free_unknown_extensions_strings(void)
+ {
+    free(unrecognized_extensions.env);
+-   for (int i = 0; i < MAX_UNRECOGNIZED_EXTENSIONS; ++i)
+-      unrecognized_extensions.names[i] = NULL;
++   free(unrecognized_extensions.names);
++   unrecognized_extensions.names = NULL;
++   unrecognized_extensions.count = 0;
++   unrecognized_extensions.capacity = 0;
+ }
+ 
+ 
+@@ -165,7 +201,6 @@ _mesa_one_time_init_extension_overrides(const char *override)
+    char *env;
+    char *ext;
+    size_t offset;
+-   unsigned unknown_ext = 0;
+ 
+    memset(&_mesa_extension_override_enables, 0, sizeof(struct gl_extensions));
+    memset(&_mesa_extension_override_disables, 0, sizeof(struct gl_extensions));
+@@ -214,24 +249,18 @@ _mesa_one_time_init_extension_overrides(const char *override)
+       }
+ 
+       if (!recognized && enable) {
+-         if (unknown_ext >= MAX_UNRECOGNIZED_EXTENSIONS) {
+-            static bool warned;
+-
+-            if (!warned) {
+-               warned = true;
+-               _mesa_problem(NULL, "Trying to enable too many unknown extension. "
+-                                   "Only the first %d will be honoured",
+-                                   MAX_UNRECOGNIZED_EXTENSIONS);
+-            }
+-         } else {
+-            unrecognized_extensions.names[unknown_ext] = ext;
+-            unknown_ext++;
+-            _mesa_problem(NULL, "Trying to enable unknown extension: %s", ext);
+-         }
++         /* AOPC: a name the driver does not know is advertised, not enabled:
++          * the drirc is a spoof of the identity, not an invention of a
++          * capability. Nothing is logged here -- the drirc line is the
++          * record, and a logcat line naming the faked extensions is the one
++          * tell a spoof cannot afford.
++          */
++         if (!add_unrecognized_extension(ext))
++            break;
+       }
+    }
+ 
+-   if (!unknown_ext) {
++   if (unrecognized_extensions.count == 0) {
+       free(env);
+    } else {
+       unrecognized_extensions.env = env;
+@@ -350,6 +379,86 @@ extension_compare(const void *p1, const void *p2)
+ }
+ 
+ 
++/**
++ * AOPC: split the drirc's extension list into names, once per context.
++ *
++ * The drirc writes the list as one space-separated string.  The copy the
++ * context holds has its separators turned into NULs, so every name is a
++ * string of its own and glGetStringi can hand one out as a pointer that
++ * stays valid until the context is destroyed -- the lifetime the GL spec
++ * gives the string glGetString hands out.
++ *
++ * The string and the indexed list come out of this one split, so they cannot
++ * disagree: a game that compares the two would otherwise see the spoof in
++ * one comparison and not in the other.
++ *
++ * Returns true when the context has a list to answer with.
++ */
++static bool
++extension_override_ready(struct gl_context *ctx)
++{
++   const char *list = ctx->Const.ExtensionListOverride;
++   char *text;
++   char *p;
++   unsigned count = 0;
++
++   if (ctx->Extensions.OverrideText)
++      return true;
++
++   /* The drirc names no list: the application is told about Mesa's own. */
++   if (!list || !*list)
++      return false;
++
++   text = strdup(list);
++   if (!text)
++      return false;
++
++   /* Count the names and turn the separators into NULs in one walk. */
++   p = text;
++   while (*p) {
++      while (*p == ' ' || *p == '\t')
++         ++p;
++      if (!*p)
++         break;
++      ++count;
++      while (*p && *p != ' ' && *p != '\t')
++         ++p;
++      if (*p)
++         *p++ = '\0';
++   }
++
++   if (count == 0) {
++      free(text);
++      return false;
++   }
++
++   ctx->Extensions.OverrideText = text;
++   ctx->Extensions.OverrideCount = count;
++   return true;
++}
++
++
++/**
++ * AOPC: the index-th name of the drirc's list.
++ *
++ * The names are NUL-separated in one block, so this walks them in order.
++ */
++static const char *
++extension_override_name(const char *text, unsigned index)
++{
++   unsigned n = 0;
++   const char *p = text;
++
++   while (*p) {
++      if (n == index)
++         return p;
++      ++n;
++      p += strlen(p) + 1;
++   }
++   return NULL;
++}
++
++
+ /**
+  * Construct the GL_EXTENSIONS string.  Called the first time that
+  * glGetString(GL_EXTENSIONS) is called.
+@@ -369,6 +478,33 @@ _mesa_make_extension_string(struct gl_context *ctx)
+    unsigned j;
+    unsigned maxYear = ~0;
+ 
++   /* AOPC: the drirc's list replaces Mesa's own.  The string is built from
++    * that list -- the same names, in the same order, joined the way a GL
++    * extension string is joined: one space after each name, the trailing
++    * space included, which is what a phone's own string carries.
++    */
++   if (extension_override_ready(ctx)) {
++      for (k = 0; k < ctx->Extensions.OverrideCount; k++) {
++         const char *name =
++            extension_override_name(ctx->Extensions.OverrideText, k);
++         length += strlen(name) + 1; /* +1 for the space */
++      }
++
++      exts = calloc(align_uintptr(length + 1, 4), sizeof(char));
++      if (exts == NULL) {
++         return NULL;
++      }
++
++      for (k = 0; k < ctx->Extensions.OverrideCount; k++) {
++         const char *name =
++            extension_override_name(ctx->Extensions.OverrideText, k);
++         strcat(exts, name);
++         strcat(exts, " ");
++      }
++
++      return (GLubyte *) exts;
++   }
++
+    /* Check if the MESA_EXTENSION_MAX_YEAR env var is set */
+    {
+       const char *env = os_get_option("MESA_EXTENSION_MAX_YEAR");
+@@ -390,9 +526,8 @@ _mesa_make_extension_string(struct gl_context *ctx)
+ 	 ++count;
+       }
+    }
+-   for (k = 0; k < MAX_UNRECOGNIZED_EXTENSIONS; k++)
+-      if (unrecognized_extensions.names[k])
+-         length += 1 + strlen(unrecognized_extensions.names[k]); /* +1 for space */
++   for (k = 0; k < unrecognized_extensions.count; k++)
++      length += 1 + strlen(unrecognized_extensions.names[k]); /* +1 for space */
+ 
+    exts = calloc(align_uintptr(length + 1, 4), sizeof(char));
+    if (exts == NULL) {
+@@ -424,11 +559,9 @@ _mesa_make_extension_string(struct gl_context *ctx)
+       strcat(exts, i->name);
+       strcat(exts, " ");
+    }
+-   for (j = 0; j < MAX_UNRECOGNIZED_EXTENSIONS; j++) {
+-      if (unrecognized_extensions.names[j]) {
+-         strcat(exts, unrecognized_extensions.names[j]);
+-         strcat(exts, " ");
+-      }
++   for (j = 0; j < unrecognized_extensions.count; j++) {
++      strcat(exts, unrecognized_extensions.names[j]);
++      strcat(exts, " ");
+    }
+ 
+    return (GLubyte *) exts;
+@@ -442,6 +575,12 @@ _mesa_get_extension_count(struct gl_context *ctx)
+ {
+    unsigned k;
+ 
++   /* AOPC: the drirc's list replaces Mesa's own, so the count is the number
++    * of names in it.
++    */
++   if (extension_override_ready(ctx))
++      return ctx->Extensions.OverrideCount;
++
+    /* only count once */
+    if (ctx->Extensions.Count != 0)
+       return ctx->Extensions.Count;
+@@ -451,9 +590,8 @@ _mesa_get_extension_count(struct gl_context *ctx)
+ 	 ctx->Extensions.Count++;
+    }
+ 
+-   for (k = 0; k < MAX_UNRECOGNIZED_EXTENSIONS; ++k) {
+-      if (unrecognized_extensions.names[k])
+-         ctx->Extensions.Count++;
++   for (k = 0; k < unrecognized_extensions.count; ++k) {
++      ctx->Extensions.Count++;
+    }
+    return ctx->Extensions.Count;
+ }
+@@ -467,6 +605,17 @@ _mesa_get_enabled_extension(struct gl_context *ctx, GLuint index)
+    size_t n = 0;
+    unsigned i;
+ 
++   /* AOPC: the drirc's list replaces Mesa's own, so the index walks that
++    * list and nothing else.
++    */
++   if (extension_override_ready(ctx)) {
++      const char *name =
++         extension_override_name(ctx->Extensions.OverrideText, index);
++      if (name)
++         return (const GLubyte *) name;
++      return NULL;
++   }
++
+    for (i = 0; i < MESA_EXTENSION_COUNT; ++i) {
+       if (_mesa_extension_supported(ctx, i)) {
+          if (n == index)
+@@ -476,13 +625,11 @@ _mesa_get_enabled_extension(struct gl_context *ctx, GLuint index)
+       }
+    }
+ 
+-   for (i = 0; i < MAX_UNRECOGNIZED_EXTENSIONS; ++i) {
+-      if (unrecognized_extensions.names[i]) {
+-         if (n == index)
+-            return (const GLubyte*) unrecognized_extensions.names[i];
+-         else
+-            ++n;
+-      }
++   for (i = 0; i < unrecognized_extensions.count; ++i) {
++      if (n == index)
++         return (const GLubyte*) unrecognized_extensions.names[i];
++      else
++         ++n;
+    }
+    return NULL;
+ }
+diff --git a/src/mesa/main/version.c b/src/mesa/main/version.c
+index 2747083..d49269f 100644
+--- a/src/mesa/main/version.c
++++ b/src/mesa/main/version.c
+@@ -128,17 +128,25 @@ exit:
+ static void
+ create_version_string(struct gl_context *ctx, const char *prefix)
+ {
+-   static const int max = 100;
++   /* AOPC: the drirc may name the vendor-specific tail for this application.
++    * The buffer grows with it: a tail that does not fit would be cut without a
++    * word, and a GL_VERSION that is a prefix of what was configured is a
++    * device that looks wrong in a way no one can see.
++    */
++   const char *suffix = ctx->Const.VersionSuffixOverride;
++   const int max = 100 + (suffix ? (int)strlen(suffix) : 0);
+ 
+    ctx->VersionString = malloc(max);
+    if (ctx->VersionString) {
+       snprintf(ctx->VersionString, max,
+-		     "%s%u.%u%s Mesa " PACKAGE_VERSION MESA_GIT_SHA1,
++		     "%s%u.%u%s %s",
+ 		     prefix,
+ 		     ctx->Version / 10, ctx->Version % 10,
+ 		     _mesa_is_desktop_gl_core(ctx) ? " (Core Profile)" :
+                      (_mesa_is_desktop_gl_compat(ctx) && ctx->Version >= 32) ?
+-                        " (Compatibility Profile)" : ""
++                        " (Compatibility Profile)" : "",
++		     suffix ? suffix :
++                        "Mesa " PACKAGE_VERSION MESA_GIT_SHA1
+ 		     );
+    }
+ }
+@@ -218,6 +226,42 @@ _mesa_override_gl_version(struct gl_context *ctx)
+    }
+ }
+ 
++/**
++ * AOPC: apply the per-application force_gles_version option from the drirc.
++ *
++ * Mesa has no drirc option for the GLES version. MESA_GLES_VERSION_OVERRIDE is an
++ * environment variable, and on Android it resolves to a global property, so it cannot be
++ * per game: every application on the device gets the same answer. This is the per-game
++ * version of it.
++ *
++ * It is applied after the real version has been computed, so it replaces what the
++ * application is told rather than what the driver can do. An application that believes
++ * it has a version the driver does not have may use a feature that is not there.
++ *
++ * Only the ES API is affected: every ES 2 and ES 3 context is created with the
++ * API_OPENGLES2 API (see _mesa_get_version()), and a desktop GL context is not what
++ * this option is for.
++ */
++void
++_mesa_override_gles_version(struct gl_context *ctx)
++{
++   if (ctx->Const.ForceGLESVersion == 0)
++      return;
++
++   if (ctx->API != API_OPENGLES2)
++      return;
++
++   ctx->Version = ctx->Const.ForceGLESVersion;
++   ctx->Extensions.Version = ctx->Version;
++
++   /* The version string is built from the version, so it is built again. The old one is
++    * freed first: it was allocated for the version that is being replaced, and the
++    * context frees whichever string it holds when it goes away.
++    */
++   free(ctx->VersionString);
++   create_version_string(ctx, "OpenGL ES ");
++}
++
+ /**
+  * Override the context's GLSL version if the environment variable
+  * MESA_GLSL_VERSION_OVERRIDE is set. Valid values for
+diff --git a/src/mesa/main/version.h b/src/mesa/main/version.h
+index cdfe7fc..a1fb74c 100644
+--- a/src/mesa/main/version.h
++++ b/src/mesa/main/version.h
+@@ -49,6 +49,9 @@ _mesa_override_gl_version_contextless(struct gl_constants *consts,
+ extern void
+ _mesa_override_gl_version(struct gl_context *ctx);
+ 
++extern void
++_mesa_override_gles_version(struct gl_context *ctx);
++
+ extern void
+ _mesa_override_glsl_version(struct gl_constants *consts);
+ 
+diff --git a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_context.c
+index bd0ea29..feb712c 100644
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -716,6 +716,7 @@ st_create_context_priv(struct gl_context *ctx, struct pipe_context *pipe,
+ 
+    _mesa_override_extensions(ctx);
+    _mesa_compute_version(ctx);
++   _mesa_override_gles_version(ctx);
+ 
+    if (ctx->Version == 0 ||
+        !_mesa_initialize_dispatch_tables(ctx)) {
+diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+index c82ee74..7df4bda 100644
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1375,6 +1375,9 @@ void st_init_extensions(struct pipe_screen *screen,
+    consts->ForceExplicitUniformLocZero = options->force_explicit_uniform_loc_zero;
+    consts->VendorOverride = options->force_gl_vendor;
+    consts->RendererOverride = options->force_gl_renderer;
++   consts->VersionSuffixOverride = options->force_gl_version_suffix;
++   consts->ExtensionListOverride = options->force_gl_extensions;
++   consts->ForceGLESVersion = options->force_gles_version;
+ 
+    consts->UniformBooleanTrue = consts->NativeIntegers ? ~0U : fui(1.0f);
+ 
+diff --git a/src/util/driconf.h b/src/util/driconf.h
+index dc3a0cd..ca1c12a 100644
+--- a/src/util/driconf.h
++++ b/src/util/driconf.h
+@@ -191,6 +191,10 @@
+    DRI_CONF_OPT_I(force_glsl_version, def, 0, 999, \
+                   "Force a GLSL version as if it was an explicit #version line")
+ 
++#define DRI_CONF_FORCE_GLES_VERSION(def) \
++   DRI_CONF_OPT_I(force_gles_version, def, 0, 99, \
++                  "Force the OpenGL ES version reported to the application")
++
+ #define DRI_CONF_DEFAULT_GLSL_VERSION(def) \
+    DRI_CONF_OPT_I(default_glsl_version, def, 0, 999, \
+                   "Force a default GLSL version for shaders that lack an explicit #version line")
+@@ -268,6 +272,39 @@
+ #define DRI_CONF_FORCE_GL_RENDERER() \
+    DRI_CONF_OPT_S_NODEF(force_gl_renderer, "Override GPU renderer string.")
+ 
++/* AOPC: the whole GL_VERSION string, not just the renderer. A phone's version
++ * string is "OpenGL ES 3.2 V@0610.0 (GIT@5e2a3c1)"; Mesa's is "... Mesa 26.2.7
++ * (git-...)", and the word Mesa is the one thing a title can look for and know
++ * it is not on a phone. What is replaced is the vendor-specific tail only --
++ * the number still comes from the context, so it agrees with force_gles_version
++ * and with GL_SHADING_LANGUAGE_VERSION.
++ */
++#define DRI_CONF_FORCE_GL_VERSION_SUFFIX() \
++   DRI_CONF_OPT_S_NODEF(force_gl_version_suffix, \
++                  "Override the vendor-specific tail of GL_VERSION. The version number itself is not affected.")
++
++/* AOPC: the extension LIST, not a tail of it.  mesa_extension_override APPENDS
++ * names the driver does not know, so the list the application is told about is
++ * Mesa's own list plus a few vendor names -- and a game that reads the list
++ * sees Mesa's names first.  force_gl_extensions REPLACES the list: the
++ * application is told about exactly the names the drirc names, in the order
++ * the drirc writes them, and the indexed list (glGetStringi) walks exactly
++ * the same names.
++ */
++#define DRI_CONF_FORCE_GL_EXTENSIONS() \
++   DRI_CONF_OPT_S_NODEF(force_gl_extensions, \
++                  "Replace the list of extensions the application is told about. The value is a space-separated list of extension names.")
++
++/* AOPC: the EGL version, which is the driver's own string ("1.5") unless the
++ * application is told otherwise.  The GL identity is per application, and
++ * EGL_VERSION is part of that identity: a machine whose GL_VERSION says one
++ * thing and whose EGL_VERSION says another is a machine that answers two
++ * questions differently.
++ */
++#define DRI_CONF_FORCE_EGL_VERSION() \
++   DRI_CONF_OPT_S_NODEF(force_egl_version, \
++                  "Replace the EGL_VERSION string the application is told about.")
++
+ #define DRI_CONF_FORCE_COMPAT_PROFILE(def) \
+    DRI_CONF_OPT_B(force_compat_profile, def, \
+                   "Force an OpenGL compatibility context")
+diff --git a/src/util/xmlconfig.c b/src/util/xmlconfig.c
+index 798d30d..05980ac 100644
+--- a/src/util/xmlconfig.c
++++ b/src/util/xmlconfig.c
+@@ -73,6 +73,20 @@ static inline void regfree(regex_t* r) {}
+ #define PATH_MAX 4096
+ #endif
+ 
++#if DETECT_OS_ANDROID
++/*
++ * AOPC: the port's runtime drirc directory.
++ *
++ * The user's own copy lives in /storage/emulated/0/aopc, where a person can edit it with
++ * any file manager. A game process cannot read that: the emulated storage is a FUSE mount
++ * that is closed to an app without READ_EXTERNAL_STORAGE, and READ_EXTERNAL_STORAGE is not
++ * granted to games. The port's control daemon (device/aopc/aopc/aopc_control.c) therefore
++ * projects the user's copy into this directory, which the port's policy lets an app read,
++ * and this is the copy Mesa parses.
++ */
++#define AOPC_RUNTIME_DRIC_DIR "/data/aopc/dric"
++#endif
++
+ static bool
+ be_verbose(void)
+ {
+@@ -655,6 +669,7 @@ struct OptConfData {
+ #endif
+    driOptionCache *cache;
+    int screenNum;
++   bool ignoreDeviceFilters;
+    const char *driverName, *execName;
+    const char *kernelDriverName;
+    const char *deviceName;
+@@ -737,15 +752,22 @@ parseDeviceAttr(struct OptConfData *data, const char **attr)
+       else if (!strcmp(attr[i], "device_version_regexp")) device_version_regexp = attr[i+1];
+       else XML_WARNING("unknown device attribute: %s.", attr[i]);
+    }
+-   if (driver && strcmp(driver, data->driverName))
++   /* AOPC: libEGL has no driver name, no kernel driver name, no device name
++    * and no screen number to give, so it reads every <device>. Bypassing one
++    * filter and not the others split the two sides of the port's identity: a
++    * conf with a kernel_driver=, a device= or a screen= attribute was read by
++    * the GL side and skipped by the EGL side, and EGL_VENDOR and GL_VENDOR
++    * then disagreed -- the one thing this patch exists to stop.
++    */
++   if (driver && !data->ignoreDeviceFilters && strcmp(driver, data->driverName))
+       data->ignoringDevice = data->inDevice;
+-   else if (kernel && (!data->kernelDriverName ||
+-                       strcmp(kernel, data->kernelDriverName)))
++   else if (kernel && !data->ignoreDeviceFilters &&
++            (!data->kernelDriverName || strcmp(kernel, data->kernelDriverName)))
+       data->ignoringDevice = data->inDevice;
+-   else if (device && (!data->deviceName ||
+-                       strcmp(device, data->deviceName)))
++   else if (device && !data->ignoreDeviceFilters &&
++            (!data->deviceName || strcmp(device, data->deviceName)))
+       data->ignoringDevice = data->inDevice;
+-   else if (device_version_regexp) {
++   else if (device_version_regexp && !data->ignoreDeviceFilters) {
+       /* device_version_regexp: Extended regex pattern matching on device version.
+        * Uses POSIX extended regular expressions (ERE).
+        *
+@@ -772,7 +794,7 @@ parseDeviceAttr(struct OptConfData *data, const char **attr)
+       driOptionValue screenNum;
+       if (!parseValue(&screenNum, DRI_INT, screen))
+          XML_WARNING("illegal screen number: %s.", screen);
+-      else if (screenNum._int != data->screenNum)
++      else if (!data->ignoreDeviceFilters && screenNum._int != data->screenNum)
+          data->ignoringDevice = data->inDevice;
+    }
+ }
+@@ -1499,6 +1521,7 @@ driParseConfigFiles(driOptionCache *cache, const driOptionCache *info,
+ 
+    userData.cache = cache;
+    userData.screenNum = params->screenNum;
++   userData.ignoreDeviceFilters = params->ignoreDeviceFilters;
+    userData.driverName = params->driverName;
+    userData.kernelDriverName = params->kernelDriverName;
+    userData.deviceName = params->deviceName;
+@@ -1512,9 +1535,35 @@ driParseConfigFiles(driOptionCache *cache, const driOptionCache *info,
+    userData.shaderOptionCallbackData = params->shaderOptionCallbackData;
+ 
+ #if WITH_XMLCONFIG
+-   const char *configdir;
+    const char *home;
+ 
++#if DETECT_OS_ANDROID
++   /* AOPC: the image's copy first, the runtime copy second.
++    *
++    * The order is the whole point. A later parse overwrites an earlier one for the same
++    * option -- parseOptConfAttr() calls parseValue() on the option's cached value -- so
++    * the runtime copy overrides the image's entry for the games it names and leaves every
++    * other game on the image's entry.
++    *
++    * The DRIRC_CONFIGDIR property could not do this. os_get_option() reads
++    * debug.mesa.drirc.configdir on Android (os_get_android_option turns the option name
++    * into mesa.drirc.configdir and searches the debug., vendor. and bare prefixes), and
++    * the property made Mesa parse ONLY that directory and skip the image's file
++    * entirely. A stale runtime copy then silently unspoofed every game. That is why the
++    * port retired the runtime override; this ordering is the same mechanism without that
++    * failure mode.
++    *
++    * The property is ignored here on purpose, not merely unset: leaving that path in
++    * place on Android would keep the trap alive for one stale property.
++    *
++    * The runtime directory holds only *.conf files, because parseConfigDir() parses every
++    * regular file whose name ends in ".conf" and skips the rest.
++    */
++   parseOneConfigFile(&userData, SYSCONFDIR "/drirc");
++   parseConfigDir(&userData, AOPC_RUNTIME_DRIC_DIR);
++#else
++   const char *configdir;
++
+    /* parse from either $DRIRC_CONFIGDIR or $datadir/drirc.d */
+    if ((configdir = os_get_option("DRIRC_CONFIGDIR"))) {
+       for (size_t len; len = strcspn(configdir, ":"), *configdir; configdir += MAX2(1, len)) {
+@@ -1530,6 +1579,7 @@ driParseConfigFiles(driOptionCache *cache, const driOptionCache *info,
+       parseOneConfigFile(&userData, SYSCONFDIR "/drirc");
+       parseConfigDir(&userData, SYSCONFDIR "/drirc.d");
+    }
++#endif
+ 
+    if ((home = os_get_option("HOME"))) {
+       char filename[PATH_MAX];
+diff --git a/src/util/xmlconfig.h b/src/util/xmlconfig.h
+index 8de82ed..2f222b6 100644
+--- a/src/util/xmlconfig.h
++++ b/src/util/xmlconfig.h
+@@ -32,6 +32,7 @@
+ 
+ #include "util/mesa-blake3.h"
+ #include "util/ralloc.h"
++#include <stdbool.h>
+ #include <stdint.h>
+ #include <string.h>
+ #include <inttypes.h>
+@@ -40,7 +41,16 @@
+ extern "C" {
+ #endif
+ 
+-#define STRING_CONF_MAXLEN 1024
++/* AOPC: the longest string option value a drirc may carry.
++ *
++ * parseValue() copies a string option with strndup(value, STRING_CONF_MAXLEN),
++ * so the limit is where an option's value is cut.  The extension list a drirc
++ * names is one option and one value: the list an Adreno reports is 98 names,
++ * about 2.6 KB, and a 1 KB limit cut it in half -- the application was told
++ * about the first 55 names and the rest of the list was gone.  4096 carries
++ * that list whole, with room for the vendor families a drirc might name.
++ */
++#define STRING_CONF_MAXLEN 4096
+ 
+ /** \brief Option data types */
+ typedef enum driOptionType {
+@@ -137,6 +147,10 @@ typedef void (*driShaderOptionCallback)(const void *hash_data,
+ 
+ typedef struct {
+    int screenNum;
++   /* AOPC: read every <device> section, whatever its driver=, kernel_driver=,
++    * device= or screen= attribute says, for callers that have none of those to
++    * give (libEGL's identity lookup). */
++   bool ignoreDeviceFilters;
+    const char *driverName;
+    const char *kernelDriverName;
+    const char *deviceName;

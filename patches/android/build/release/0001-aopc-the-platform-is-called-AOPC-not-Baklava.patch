@@ -1,0 +1,104 @@
+From 84ac87890888caf31153b7d7d85ef54793a8cad9 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 18:46:40 +0530
+Subject: [PATCH] aopc: the platform is called AOPC, not Baklava
+
+The tree's trunk_staging release config names the platform "DEV" -- the
+development codename this branch carries -- and the build writes that name
+into the platform's own codename properties and into the targetSdkVersion
+that every APEX declares.  This port is not the tree's development
+codename: it is the AOPC platform, and it should say so.
+
+(The pre-image was "Baklava" when this was written against the June base;
+r2 renamed the tree's own codename to "DEV" and reformatted the proto.  The
+port's answer does not change, and it goes in the same slot: the tree's
+codename is the last entry of the active list, and the finalized names
+behind it -- Baklava, CinnamonBun -- stay where upstream put them.)
+
+The name comes from the release config, so all of it moves together:
+
+    ro.build.version.codename          AOPC   (the image's own)
+    ro.build.version.all_codenames      AOPC
+    ro.build.version.known_codenames    ...VanillaIceCream,AOPC
+    the APEXes' targetSdkVersion       "AOPC"
+
+and the platform's active codename and the packages' target code stay in
+step, which is what keeps the port bootable.  Measured 2026-12-01: setting
+ro.build.version.all_codenames=REL at runtime empties the list
+(frameworks/base/core/java/android/os/Build.java:554), and PackageParser
+then refuses every APEX, because their baked targetSdkVersion is a
+codename and the platform now claims to be a release one:
+
+    PackageParserException: Requires development platform <the tree's own
+    name> but this is a release platform.
+
+That wedge changed one half at runtime while the other half stayed baked
+into the image.  This commit changes the source both halves are generated
+from, so they cannot disagree.
+
+The tree's own checks hold with the new name: build/make/core/version_util.mk
+requires a codename that is not REL to come with a non-zero
+PLATFORM_PREVIEW_SDK_VERSION, and RELEASE_PLATFORM_PREVIEW_SDK_INT has no
+trunk_staging value file, so the declaration's default (1) applies -- it
+did before this change too.
+
+build/soong/android/api_levels.go is not touched: a preview codename is
+resolved through config.PreviewApiLevels() (build/soong/android/config.go:1384),
+which is built from the active codenames list, so "AOPC" needs no entry in
+the released versions map -- and that map is not touched, because it is the
+released versions, not the preview one.
+
+The port's device tree is not touched either: the fingerprints in
+device/aopc/aopc/aopc.mk carry the release number (17) in the release
+slot, not a codename.
+
+Not measured: the image is not rebuilt yet.
+
+Change-Id: Ifd87c0792d467d2a1cdd26e174fd08867e338862
+---
+ .../RELEASE_PLATFORM_VERSION_ALL_CODENAMES.textproto            | 2 +-
+ .../RELEASE_PLATFORM_VERSION_ALL_PREVIEW_CODENAMES.textproto    | 2 +-
+ .../trunk_staging/RELEASE_PLATFORM_VERSION_CODENAME.textproto   | 2 +-
+ .../RELEASE_PLATFORM_VERSION_KNOWN_CODENAMES.textproto          | 2 +-
+ 4 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_CODENAMES.textproto b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_CODENAMES.textproto
+index fa5d9b5506..f40fd571f1 100644
+--- a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_CODENAMES.textproto
++++ b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_CODENAMES.textproto
+@@ -1,4 +1,4 @@
+ name:  "RELEASE_PLATFORM_VERSION_ALL_CODENAMES"
+ value:  {
+-  string_value:  "DEV"
++  string_value:  "AOPC"
+ }
+diff --git a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_PREVIEW_CODENAMES.textproto b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_PREVIEW_CODENAMES.textproto
+index 2edbd5e5fc..09a354b651 100644
+--- a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_PREVIEW_CODENAMES.textproto
++++ b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_ALL_PREVIEW_CODENAMES.textproto
+@@ -1,4 +1,4 @@
+ name:  "RELEASE_PLATFORM_VERSION_ALL_PREVIEW_CODENAMES"
+ value:  {
+-  string_value:  "DEV"
++  string_value:  "AOPC"
+ }
+diff --git a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_CODENAME.textproto b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_CODENAME.textproto
+index bafec4b033..34acb19bbb 100644
+--- a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_CODENAME.textproto
++++ b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_CODENAME.textproto
+@@ -1,4 +1,4 @@
+ name:  "RELEASE_PLATFORM_VERSION_CODENAME"
+ value:  {
+-  string_value:  "DEV"
++  string_value:  "AOPC"
+ }
+diff --git a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_KNOWN_CODENAMES.textproto b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_KNOWN_CODENAMES.textproto
+index 60431501d7..89bb2ee6db 100644
+--- a/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_KNOWN_CODENAMES.textproto
++++ b/flag_values/trunk_staging/RELEASE_PLATFORM_VERSION_KNOWN_CODENAMES.textproto
+@@ -1,4 +1,4 @@
+ name:  "RELEASE_PLATFORM_VERSION_KNOWN_CODENAMES"
+ value:  {
+-  string_value:  "Base,Base11,Cupcake,Donut,Eclair,Eclair01,EclairMr1,Froyo,Gingerbread,GingerbreadMr1,Honeycomb,HoneycombMr1,HoneycombMr2,IceCreamSandwich,IceCreamSandwichMr1,JellyBean,JellyBeanMr1,JellyBeanMr2,Kitkat,KitkatWatch,Lollipop,LollipopMr1,M,N,NMr1,O,OMr1,P,Q,R,S,Sv2,Tiramisu,UpsideDownCake,VanillaIceCream,Baklava,CinnamonBun,DEV"
++  string_value:  "Base,Base11,Cupcake,Donut,Eclair,Eclair01,EclairMr1,Froyo,Gingerbread,GingerbreadMr1,Honeycomb,HoneycombMr1,HoneycombMr2,IceCreamSandwich,IceCreamSandwichMr1,JellyBean,JellyBeanMr1,JellyBeanMr2,Kitkat,KitkatWatch,Lollipop,LollipopMr1,M,N,NMr1,O,OMr1,P,Q,R,S,Sv2,Tiramisu,UpsideDownCake,VanillaIceCream,Baklava,CinnamonBun,AOPC"
+ }

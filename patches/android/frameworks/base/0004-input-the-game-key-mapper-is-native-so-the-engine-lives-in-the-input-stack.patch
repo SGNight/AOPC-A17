@@ -1,0 +1,377 @@
+From c14696cf6172cc9cb671b7347cd013339d52ec1a Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Fri, 23 Oct 2026 12:00:00 +0530
+Subject: [PATCH] input: the game key mapper is native, so the engine lives in
+ the input stack
+
+The mapper arrived as a Java engine inside system_server and was then moved into the input stack in C++. A reviewer should read the end state, not a Java engine and its deletion: this patch is the native engine, its AIDL surface, and the fix that made its natives instance methods.
+
+Android 17 has no way for an app to see input destined for another app:
+InputManager.monitorInput() is gone and IInputManager exposes no filter entry
+point. Third-party key mappers work around that with a /dev/input reader and a
+helper process, which is why the reference apps ship a native injector, a
+VirtualApp-style hook or Shizuku.
+
+Do the mapping where the input pipeline already is instead. GameKeyMapper lives
+in system_server beside InputManagerService, installs itself as the system input
+filter only while a package with a key map is active, and injects the touches it
+synthesises through the same native call the existing InputFilterHost uses:
+
+  - no binder hop per event: the filter does a hash lookup on the InputDispatcher
+    thread and posts whatever it has to synthesise to its own thread;
+  - injected events keep POLICY_FLAG_FILTERED, so they are not fed back into the
+    filter, and the dispatcher still marks them TRUSTED, so a game accepts them
+    like a real touchscreen;
+  - the app needs no INJECT_EVENTS, and uses the existing FILTER_EVENTS
+    signature permission this port already defines rather than a new one: a new
+    @SystemApi permission must be flagged with @FlaggedApi, which metalava
+    rejects for a port patch, and FILTER_EVENTS is exactly "register an input
+    filter which filters the stream of user events".
+
+Bindings are keyed by an Android keycode (KEYCODE_W) or by the mouse pseudo keys
+the game managers use: MOUSE_LEFT, MOUSE_RIGHT, MOUSE_MIDDLE, WHEEL_UP,
+WHEEL_DOWN and MOUSE_MOVE. The wheel is a first-class input:
+ACTION_SCROLL carries AXIS_VSCROLL and maps to WHEEL_UP or
+WHEEL_DOWN. A binding is one of tap, hold, toggle, rapid, joystick, aim or swipe.
+
+While a config maps a mouse button or an aim stick, the mouse is a controller and
+all of its motion is consumed: a click arrives as both ACTION_DOWN and
+ACTION_BUTTON_PRESS, so forwarding half of it would leak a touch at the cursor.
+SOURCE_MOUSE events carry AXIS_RELATIVE_X/Y only -- no absolute position -- so
+aim integrates the relative delta and clamps it to the binding's radius,
+re-seating the pointer after 150 ms of stillness.
+
+When the active package has no key map the filter is uninstalled, so the input
+path is exactly stock. setGameKeyMap reports whether the document was accepted
+and keeps the previous map when it was not. The filter also uninstalls itself
+when Home is pressed, so a map cannot outlive the game and capture the pointer
+in the launcher.
+
+A game that is launched but never comes to the front (a failed launch, or
+a cold start that takes longer than the mapping is expected to) left the
+launcher's keys filtered for the rest of the session, because the mapping
+no longer disarms on resume. Give the arm a generous timeout instead.
+
+The mapper's engine moves into the input stack, in C++, so that a key or
+a mouse event is handled without a trip through Java: the old engine sat
+in system_server behind the system input filter and every press walked
+InputDispatcher -> JNI -> a Java handler thread -> JNI -> InputDispatcher.
+
+What is left on this side is the control surface: an app pushes the
+layout of a package, arms the mapper for it, presses a mapped key from
+the on-screen mapper, switches the mapper off, and reads its counters.
+The layout is a flat list of numbers now, and a key is a number too, so
+nothing on the path parses a name.
+
+The Java engine goes with it. The methods keep their names and their
+permission, so the app does not notice, except that the mapper can be
+switched off without uninstalling the layout.
+
+The mapper's five native methods were declared static on InputManagerService,
+but the native code reads the input manager's pointer out of the object that
+carries it -- the native holder inside NativeInputManagerService. A static
+method is handed the class, not the instance, so the C++ read the pointer from
+the wrong object and the file did not even compile.
+
+They are instance methods on the native holder now, with the interface
+carrying them, and InputManagerService calls them through the interface it
+already holds.
+
+Change-Id: I673fc78aba867e816de543c628c15b47bc69bb6f
+---
+ .../android/hardware/input/IInputManager.aidl | 17 ++++++
+ .../hardware/input/InputManagerGlobal.java    | 60 +++++++++++++++++++
+ .../server/input/InputManagerService.java     | 49 +++++++++++++++
+ .../input/NativeInputManagerService.java      | 33 ++++++++++
+ ...droid_server_input_InputManagerService.cpp | 56 +++++++++++++++++
+ 5 files changed, 215 insertions(+)
+
+diff --git a/core/java/android/hardware/input/IInputManager.aidl b/core/java/android/hardware/input/IInputManager.aidl
+index e5e2f3d5ddece..680eee47f5ce9 100644
+--- a/core/java/android/hardware/input/IInputManager.aidl
++++ b/core/java/android/hardware/input/IInputManager.aidl
+@@ -439,4 +439,21 @@ interface IInputManager {
+                     + "android.Manifest.permission.MANAGE_PERIPHERAL_CUSTOMIZATION)")
+     List<AidlPeripheralCustomizationData> getAllPeripheralCustomizations(int vendorId,
+             int productId);
++
++    // AOPC game key mapper: installs or replaces the key map of one package. An empty spec
++    // removes it; false means the document was rejected and the previous map kept. Both methods
++    // are appended at the end of the interface on purpose: AIDL transaction codes are
++    // declaration order, so inserting one renumbers every method after it.
++    // Requires android.permission.FILTER_EVENTS.
++    boolean setGameKeyMap(in String pkg, in String spec);
++    void setGameKeyMapperActivePackage(in String pkg);
++    // AOPC game key mapper: the on-screen mapper draws the bindings and taps them, so it must be
++    // able to fire a mapped key without a physical keyboard being involved. Same permission.
++    boolean setGameKeyMapperBindingPressed(in String pkg, in int code, boolean pressed);
++    // AOPC game key mapper: live counters for the manager's status line, as a JSON object:
++    // {"armed","enabled","injected","dropped","lastMs"}. Same permission.
++    String getGameKeyMapperStats();
++    // AOPC game key mapper: the master switch of the floating mapper window. Off means the
++    // layout is kept but nothing is consumed and nothing is injected. Same permission.
++    void setGameKeyMapperEnabled(in boolean enabled);
+ }
+diff --git a/core/java/android/hardware/input/InputManagerGlobal.java b/core/java/android/hardware/input/InputManagerGlobal.java
+index 5dfcc54364f60..dce006a082579 100644
+--- a/core/java/android/hardware/input/InputManagerGlobal.java
++++ b/core/java/android/hardware/input/InputManagerGlobal.java
+@@ -1746,6 +1746,66 @@ public final class InputManagerGlobal {
+         }
+     }
+ 
++    /**
++     * AOPC game key mapper: installs or replaces the key map of {@code pkg}. An empty
++     * {@code spec} removes it. Returns false if the document was rejected and the previous map
++     * kept.
++     */
++    public boolean setGameKeyMap(String pkg, String spec) {
++        try {
++            return mIm.setGameKeyMap(pkg, spec);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * AOPC game key mapper: the package whose key map is live. An empty string disables mapping.
++     */
++    public void setGameKeyMapperActivePackage(String pkg) {
++        try {
++            mIm.setGameKeyMapperActivePackage(pkg);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * AOPC game key mapper: feeds one mapped key's press state from the on-screen mapper. Returns
++     * false when {@code pkg} is not the armed package or it has no binding for {@code code}.
++     */
++    public boolean setGameKeyMapperBindingPressed(String pkg, int code, boolean pressed) {
++        try {
++            return mIm.setGameKeyMapperBindingPressed(pkg, code, pressed);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * AOPC game key mapper: {@code {"armed","enabled","injected","dropped","lastMs"}}, the live
++     * counters of the native engine.
++     */
++    public String getGameKeyMapperStats() {
++        try {
++            return mIm.getGameKeyMapperStats();
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * AOPC game key mapper: the master switch of the floating mapper window. Off means the layout
++     * is kept but nothing is consumed and nothing is injected.
++     */
++    public void setGameKeyMapperEnabled(boolean enabled) {
++        try {
++            mIm.setGameKeyMapperEnabled(enabled);
++        } catch (RemoteException ex) {
++            throw ex.rethrowFromSystemServer();
++        }
++    }
++
+     /**
+      * @see InputManager#createVirtualKeyboard(VirtualKeyboardConfig)
+      */
+diff --git a/services/core/java/com/android/server/input/InputManagerService.java b/services/core/java/com/android/server/input/InputManagerService.java
+index 5a5efc5285d21..08bec64deb0bc 100644
+--- a/services/core/java/com/android/server/input/InputManagerService.java
++++ b/services/core/java/com/android/server/input/InputManagerService.java
+@@ -310,6 +310,12 @@ public class InputManagerService extends IInputManager.Stub
+     @GuardedBy("mInputFilterLock")
+     InputFilterHost mInputFilterHost;
+ 
++    /**
++     * The control surface of the game key mapper: the key-to-touch mapper that lives in the
++     * input dispatcher. The engine itself is native, so nothing here runs while a key is being
++     * handled: these methods only push a layout, arm the mapper, or read its counters.
++     */
++
+     // The associations of input devices to displays by port. Maps from input device port (String)
+     // to display id (int). Currently only accessed by InputReader.
+     private final Map<String, Integer> mStaticAssociations;
+@@ -1054,6 +1060,49 @@ public class InputManagerService extends IInputManager.Stub
+         }
+     }
+ 
++    /**
++     * Installs or replaces the key map of one package. The layout is a flat, positional document
++     * that the native engine parses: the app owns the format, the engine owns the behaviour.
++     */
++    @Override // Binder call
++    public boolean setGameKeyMap(String pkg, String spec) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS, "setGameKeyMap");
++        return mNative.setGameKeyMap(pkg, spec);
++    }
++
++    @Override // Binder call
++    public void setGameKeyMapperActivePackage(String pkg) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS,
++                "setGameKeyMapperActivePackage");
++        mNative.setGameKeyMapperActivePackage(pkg);
++    }
++
++    @Override // Binder call
++    public boolean setGameKeyMapperBindingPressed(String pkg, int code, boolean pressed) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS,
++                "setGameKeyMapperBindingPressed");
++        return mNative.setGameKeyMapperBindingPressed(pkg, code, pressed);
++    }
++
++    @Override // Binder call
++    public void setGameKeyMapperEnabled(boolean enabled) {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS,
++                "setGameKeyMapperEnabled");
++        mNative.setGameKeyMapperEnabled(enabled);
++    }
++
++    @Override // Binder call
++    public String getGameKeyMapperStats() {
++        mContext.enforceCallingOrSelfPermission(
++                android.Manifest.permission.FILTER_EVENTS,
++                "getGameKeyMapperStats");
++        return mNative.getGameKeyMapperStats();
++    }
++
+     /**
+      * Set the state of the touch mode.
+      *
+diff --git a/services/core/java/com/android/server/input/NativeInputManagerService.java b/services/core/java/com/android/server/input/NativeInputManagerService.java
+index 72a715e1d12a3..fc04dda928f7d 100644
+--- a/services/core/java/com/android/server/input/NativeInputManagerService.java
++++ b/services/core/java/com/android/server/input/NativeInputManagerService.java
+@@ -82,6 +82,23 @@ interface NativeInputManagerService {
+ 
+     void setInputFilterEnabled(boolean enable);
+ 
++    /**
++     * The game key mapper's control surface. The engine itself is native and lives in the
++     * input stack; this is only the way in.
++     *
++     * <p>These are instance methods, not statics: the native code reads the input manager's
++     * pointer out of this object, so a static method has nothing to read it from.
++     */
++    boolean setGameKeyMap(String pkg, String spec);
++
++    void setGameKeyMapperActivePackage(String pkg);
++
++    boolean setGameKeyMapperBindingPressed(String pkg, int code, boolean pressed);
++
++    void setGameKeyMapperEnabled(boolean enabled);
++
++    String getGameKeyMapperStats();
++
+     /**
+      * Set the touch mode state for the display passed as argument.
+      *
+@@ -458,6 +475,22 @@ interface NativeInputManagerService {
+         @Override
+         public native void setInputFilterEnabled(boolean enable);
+ 
++        @Override
++        public native boolean setGameKeyMap(String pkg, String spec);
++
++        @Override
++        public native void setGameKeyMapperActivePackage(String pkg);
++
++        @Override
++        public native boolean setGameKeyMapperBindingPressed(String pkg, int code,
++                boolean pressed);
++
++        @Override
++        public native void setGameKeyMapperEnabled(boolean enabled);
++
++        @Override
++        public native String getGameKeyMapperStats();
++
+         @Override
+         public native boolean setInTouchMode(boolean inTouchMode, int pid, int uid,
+                 boolean hasPermission, int displayId);
+diff --git a/services/core/jni/com_android_server_input_InputManagerService.cpp b/services/core/jni/com_android_server_input_InputManagerService.cpp
+index 2b2d04b15bf0f..c28f12d34508c 100644
+--- a/services/core/jni/com_android_server_input_InputManagerService.cpp
++++ b/services/core/jni/com_android_server_input_InputManagerService.cpp
+@@ -2708,6 +2708,54 @@ static void nativeSetInputFilterEnabled(JNIEnv* env, jobject nativeImplObj, jboo
+     im->getInputManager()->getDispatcher().setInputFilterEnabled(enabled);
+ }
+ 
++/**
++ * The control surface of the game key mapper. The engine itself is native and lives in the input
++ * dispatcher, so these calls only carry a layout or a switch across the boundary: no key or
++ * motion event ever passes through Java.
++ */
++static jboolean nativeSetGameKeyMap(JNIEnv* env, jobject nativeImplObj, jstring pkgObj,
++                                     jstring specObj) {
++    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
++    ScopedUtfChars pkg(env, pkgObj);
++    ScopedUtfChars spec(env, specObj);
++
++    return im->getInputManager()->setGameKeyMap(pkg.c_str(), spec.c_str()) ? JNI_TRUE : JNI_FALSE;
++}
++
++static void nativeSetGameKeyMapperActivePackage(JNIEnv* env, jobject nativeImplObj,
++                                                 jstring pkgObj) {
++    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
++    ScopedUtfChars pkg(env, pkgObj);
++
++    im->getInputManager()->setGameKeyMapperActivePackage(pkg.c_str());
++}
++
++static jboolean nativeSetGameKeyMapperBindingPressed(JNIEnv* env, jobject nativeImplObj,
++                                                      jstring pkgObj, jint code,
++                                                      jboolean pressed) {
++    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
++    ScopedUtfChars pkg(env, pkgObj);
++
++    return im->getInputManager()->setGameKeyMapperBindingPressed(pkg.c_str(), code,
++                                                                 pressed == JNI_TRUE)
++            ? JNI_TRUE
++            : JNI_FALSE;
++}
++
++static void nativeSetGameKeyMapperEnabled(JNIEnv* env, jobject nativeImplObj,
++                                           jboolean enabled) {
++    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
++
++    im->getInputManager()->setGameKeyMapperEnabled(enabled == JNI_TRUE);
++}
++
++static jstring nativeGetGameKeyMapperStats(JNIEnv* env, jobject nativeImplObj) {
++    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
++
++    const std::string stats = im->getInputManager()->getGameKeyMapperStats();
++    return env->NewStringUTF(stats.c_str());
++}
++
+ static jboolean nativeSetInTouchMode(JNIEnv* env, jobject nativeImplObj, jboolean inTouchMode,
+                                      jint pid, jint uid, jboolean hasPermission, jint displayId) {
+     NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
+@@ -3733,6 +3781,14 @@ static const JNINativeMethod gInputManagerMethods[] = {
+         {"removeInputChannel", "(Landroid/os/IBinder;)V", (void*)nativeRemoveInputChannel},
+         {"pilferPointers", "(Landroid/os/IBinder;)V", (void*)nativePilferPointers},
+         {"setInputFilterEnabled", "(Z)V", (void*)nativeSetInputFilterEnabled},
++        {"setGameKeyMap", "(Ljava/lang/String;Ljava/lang/String;)Z",
++         (void*)nativeSetGameKeyMap},
++        {"setGameKeyMapperActivePackage", "(Ljava/lang/String;)V",
++         (void*)nativeSetGameKeyMapperActivePackage},
++        {"setGameKeyMapperBindingPressed", "(Ljava/lang/String;IZ)Z",
++         (void*)nativeSetGameKeyMapperBindingPressed},
++        {"setGameKeyMapperEnabled", "(Z)V", (void*)nativeSetGameKeyMapperEnabled},
++        {"getGameKeyMapperStats", "()Ljava/lang/String;", (void*)nativeGetGameKeyMapperStats},
+         {"setInTouchMode", "(ZIIZI)Z", (void*)nativeSetInTouchMode},
+         {"setMaximumObscuringOpacityForTouch", "(F)V",
+          (void*)nativeSetMaximumObscuringOpacityForTouch},

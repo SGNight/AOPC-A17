@@ -1,0 +1,46 @@
+From fa702b2ed46d7b42cdac63d906da83db335b8589 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:30:48 +0530
+Subject: [PATCH] aopc_x86: a boot message that failed to come up does not stop
+ the next one
+
+The boot message is a nicety and must never take system_server down with
+it, so the dialog is inflated inside a try and a failure is logged. But
+the dialog was assigned to the field before it was shown, and the catch
+left the field alone: the field said there was a dialog, and there was
+none.
+
+Every later call then took the "it is already there" path and only set the
+message on a dialog nobody could see. So one failure was the last boot
+message the port ever showed.
+
+The failure is not a rare one: the typeface of the boot animation is not
+ready that early, and the dialog is inflated on the policy thread, which
+is what the port's own font-map patches are about.
+
+The dialog is dropped when it fails, so the next call tries again.
+
+Change-Id: I2e8b4d7a1f93605c7b2e8d4a09f63b5c1d7402
+---
+ .../com/android/server/policy/PhoneWindowManager.java     | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index 01eab477e6649..93497adc610c3 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -6281,6 +6281,14 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                 try {
+                     showBootMessageDialog(msg);
+                 } catch (Exception e) {
++                    // aopc_x86: the dialog is left assigned even though it was never
++                    // shown, and every later call then takes the "it is already there"
++                    // path and only sets the message on a dialog nobody can see. So
++                    // the boot message never came up again after one failure -- and
++                    // the failure is not rare: the typeface of the boot animation is
++                    // not ready that early, and the dialog is inflated on the policy
++                    // thread. Drop the dialog, so the next call tries again.
++                    mBootMsgDialog = null;
+                     Slog.e(TAG, "Error showing boot message", e);
+                 }
+             }

@@ -1,0 +1,806 @@
+From 69c90aee2e760338fdc1e41cb9ddb5f861643d1c Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 08:56:21 +0530
+Subject: [PATCH] settings: the primary display selection and its tests
+
+The primary display can be chosen and the choice is applied at the next
+reboot, with the fragment and its tests around it: the fragment does not
+import what it does not use, a rebase does not leave two new functions
+inside the ones they follow, and the mock's stubbing needs the keyword in
+backticks.
+
+--- settings: add reboot-applied primary display selection (2a)
+
+The framework has no runtime API to change the default display: logical
+display 0 goes to whichever display the layout marks as the default one,
+and the layout map is built once, when DisplayManagerService starts. So
+the only supported route is the display layout configuration file plus a
+reboot.
+
+The writer puts the layout in the state the port boots into (state 0) and
+names only the display that is to become primary. A display the layout
+does not mention keeps what it has, so a boot without that display still
+comes up on the built-in panel instead of on an empty default display.
+
+Change-Id: I4139a84576d1b62b7a07d9eb54fc11ccbc0750a5
+
+--- settings: the fragment does not import what it does not use
+
+The port's own patch on this file swapped one import for another: at the
+old base upstream's file imported android.window.DesktopExperienceFlags
+and used it, and the port replaced the usage with its own.  At r2
+upstream's file no longer imports it -- the flag it used to read is
+now com.android.window.flags.Flags, fully qualified at the call site --
+so the swap that the rebase carried over left an import behind that
+nothing in the file refers to.
+
+The file's own flag reads are the fully qualified ones:
+
+    if (com.android.window.flags.Flags.hide3buttonNavOnExternalDisplay()) {
+
+so the import is dead.  Kotlin compiles it as a warning; the port's
+patches do not carry warnings they do not need.
+
+Change-Id: I8e4a17c0d95b236f8a41c7e03b95d18f4a26e7c
+
+--- aopc: the rebase put the two new functions inside the ones they follow
+
+The port's Settings patch adds two functions to the display preference
+fragment: makePrimaryDisplayPreference() and
+updateMakePrimaryDisplayPreference().  The rebase put both of them in the
+wrong place -- inside the function whose last statement they follow -- and
+the closing braces that ended that function went with them.  The file did
+not parse, and the Settings app's own kotlinc stopped on it:
+
+    packages/apps/Settings/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragment.kt:941:14: error: unexpected tokens (use ';' to separate expressions on the same line)
+
+So the two functions are members of the fragment again, after the
+functions they were meant to follow, and those functions have their
+closing braces back.
+Id399cb72357fdc715edd159399323a397204ce46
+
+Change-Id: I94b80251ac5020d0a1a674b74700c5dc271e2fc0
+
+--- aopc: the mock's stubbing needs the keyword in backticks
+
+The port's new test stubs the display injector with mockito-kotlin:
+
+    doReturn(MONITOR_PHYSICAL_ID)
+        .when(mMockedInjector)
+        .getDisplayPhysicalId(EXTERNAL_DISPLAY_ID)
+
+"when" is a keyword, so it cannot be a selector: the parser stops on it
+with "the expression cannot be a selector (cannot occur after a dot)" and
+"Expecting '{'", and the file does not parse.  The file's own existing
+stubbing already spells it the way Kotlin needs:
+
+    doReturn(lifecycleRegistry).`when`(mockViewLifecycleOwner).lifecycle
+
+So the two new stubs are written that way now.
+I82a14c425315eaaa55943afc15fe48e6ffef1d27
+
+Change-Id: Ib5baae64a7020d8f54f930ac4f6df17629ca76a4
+---
+ res/values/strings.xml                             |  14 ++
+ .../display/ConnectedDisplayInjector.kt            |  24 +++
+ .../display/PrimaryDisplayWriter.kt                | 144 ++++++++++++++++
+ .../display/SelectedDisplayPreferenceFragment.kt   | 116 ++++++++++++-
+ .../display/PrimaryDisplayWriterTest.kt            | 189 +++++++++++++++++++++
+ .../SelectedDisplayPreferenceFragmentTest.kt       |  81 +++++++++
+ 6 files changed, 566 insertions(+), 2 deletions(-)
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 3eb8dbdb95f..fbc8f09e310 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -2298,6 +2298,20 @@
+     <string name="external_display_not_found">External display is disconnected</string>
+     <!-- External Display settings. Rotation of the external display -->
+     <string name="external_display_rotation">Rotation</string>
++    <!-- External Display settings. Makes the selected display the primary one, i.e. logical display 0. -->
++    <string name="aopc_make_primary_display_title">Make primary display</string>
++    <!-- External Display settings. Summary of the "make primary display" preference. The framework reads the new layout when it starts, so a restart is needed. -->
++    <string name="aopc_make_primary_display_summary">Use this display as the main display. The change applies after the device restarts.</string>
++    <!-- External Display settings. Title of the dialog asking for a restart after the primary display was changed. -->
++    <string name="aopc_make_primary_display_reboot_title">Restart to apply</string>
++    <!-- External Display settings. Message of the dialog asking for a restart after the primary display was changed. -->
++    <string name="aopc_make_primary_display_reboot_message">This display becomes the main display after the device restarts.</string>
++    <!-- External Display settings. Button that restarts the device right away. -->
++    <string name="aopc_make_primary_display_reboot_confirm">Restart now</string>
++    <!-- External Display settings. Button that postpones the restart. -->
++    <string name="aopc_make_primary_display_reboot_later">Later</string>
++    <!-- External Display settings. Shown when the primary display could not be changed. -->
++    <string name="aopc_make_primary_display_failed">Couldn\'t make this display the primary display</string>
+     <!-- External Display settings. Standard rotation of the external display -->
+     <string name="external_display_standard_rotation">Standard</string>
+     <!-- External Display settings. 90 rotation of the external display -->
+diff --git a/src/com/android/settings/connecteddevice/display/ConnectedDisplayInjector.kt b/src/com/android/settings/connecteddevice/display/ConnectedDisplayInjector.kt
+index 5b39d87bdce..f5e44167e7e 100644
+--- a/src/com/android/settings/connecteddevice/display/ConnectedDisplayInjector.kt
++++ b/src/com/android/settings/connecteddevice/display/ConnectedDisplayInjector.kt
+@@ -262,6 +262,26 @@ open class ConnectedDisplayInjector(open val context: Context) {
+         }
+     }
+ 
++    /**
++     * The physical display id of the display with [displayId].
++     *
++     * This is the id a display layout configuration has to name to refer to this display: it is
++     * the number behind the "local:" prefix of the display's unique id. It is not the port.
++     *
++     * @param displayId the logical display id.
++     * @return the physical display id, or null if it cannot be determined.
++     */
++    open fun getDisplayPhysicalId(displayId: Int): Long? {
++        val display = displayManager?.getDisplay(displayId) ?: return null
++        val address = display.address ?: return null
++        val physicalDisplayId = address.physicalDisplayId
++        return if (physicalDisplayId == INVALID_PHYSICAL_DISPLAY_ID) {
++            null
++        } else {
++            physicalDisplayId
++        }
++    }
++
+     /** Register display listener. */
+     @JvmOverloads
+     open fun registerDisplayListener(
+@@ -405,6 +425,10 @@ open class ConnectedDisplayInjector(open val context: Context) {
+     companion object {
+         const val SYSPROP_ENABLE_HDR_MODE_SPLITTING =
+             "persist.sys.display.enable_hdr_mode_splitting"
++
++        /** `DisplayAddress.INVALID_DISPLAY_ID`, spelled out to keep this class free of hidden APIs. */
++        const val INVALID_PHYSICAL_DISPLAY_ID = -1L
++
+         private const val TAG = "ConnectedDisplayInjector"
+ 
+         fun isRefreshRateFlagsEnabled() =
+diff --git a/src/com/android/settings/connecteddevice/display/PrimaryDisplayWriter.kt b/src/com/android/settings/connecteddevice/display/PrimaryDisplayWriter.kt
+new file mode 100644
+index 00000000000..bebe85cd027
+--- /dev/null
++++ b/src/com/android/settings/connecteddevice/display/PrimaryDisplayWriter.kt
+@@ -0,0 +1,144 @@
++/*
++ * Copyright 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.connecteddevice.display
++
++import android.util.Log
++import java.io.File
++import java.io.IOException
++
++/** The outcome of a [PrimaryDisplayWriter.writePrimary] call. */
++sealed interface PrimaryDisplayResult {
++    /** The layout file was written; the change applies on the next boot. */
++    data class Success(val layoutFile: File) : PrimaryDisplayResult
++
++    /** The layout file could not be written. */
++    data class Failure(val reason: String, val cause: Throwable? = null) : PrimaryDisplayResult
++}
++
++/**
++ * Writes the display layout configuration that makes one physical display the *default* display
++ * (logical display 0) of the device.
++ *
++ * There is no runtime API for this. `LogicalDisplayMapper` hands logical display 0 to whichever
++ * display the layout marks as the default one, and the layout map is built exactly once, when
++ * DisplayManagerService is constructed. The only supported way to change the default display is
++ * therefore to write the layout file and reboot.
++ *
++ * The file the framework reads is `<data>/system/displayconfig/display_layout_configuration.xml`
++ * (`DeviceStateToLayoutMap.DATA_CONFIG_FILE_PATH`); a file under `/vendor/etc/displayconfig` is
++ * only consulted when the data partition has none.
++ *
++ * Three properties of the layout matter here:
++ *
++ *  * **The layout is looked up by device state.** This port boots into state 0, the "DEFAULT"
++ *    state of DeviceStateManager, and the framework applies the layout of the current state once
++ *    the boot has completed. A layout for state 0 therefore swaps the default display *after* the
++ *    boot animation, not in the middle of the boot.
++ *  * **A display that the layout does not mention keeps what it has.** That is what makes this
++ *    safe: if the display that was made primary is not connected at the next boot, its layout
++ *    entry is skipped and the built-in panel stays the default display. Naming the panel in the
++ *    layout as well would move it off logical display 0 and leave the default display empty,
++ *    which is the headless-boot failure this writer avoids.
++ *  * **Only one display may be the default one,** and it has to own the default display group
++ *    (the empty group name).
++ *
++ * The address of a display in the layout is its *physical display id* — the number behind the
++ * `local:` prefix of the display's unique id — and not its port. Under stable EDIDs the framework
++ * matches a layout entry against a display by that id alone (`DisplayAddress.StablePhysical`
++ * compares the physical display id and nothing else), so a `<port>`-only entry would name a
++ * different display than the one it is meant to.
++ */
++class PrimaryDisplayWriter(private val layoutFile: File = File(DISPLAY_LAYOUT_FILE)) {
++
++    /**
++     * Makes the display with [physicalDisplayId] the default display of device state [stateId].
++     *
++     * This does not reboot; the caller decides when to do that.
++     *
++     * @param physicalDisplayId the physical display id of the display to promote.
++     * @param stateId the device state the layout applies to.
++     * @return [PrimaryDisplayResult.Success] when the file was written, and
++     *   [PrimaryDisplayResult.Failure] with the reason otherwise.
++     */
++    fun writePrimary(
++        physicalDisplayId: Long,
++        stateId: Int = DEVICE_STATE_ID,
++    ): PrimaryDisplayResult {
++        if (physicalDisplayId == INVALID_PHYSICAL_DISPLAY_ID) {
++            return PrimaryDisplayResult.Failure("The display has no physical display id")
++        }
++        val directory = layoutFile.parentFile
++        val tempFile = File(directory, layoutFile.name + TEMP_FILE_SUFFIX)
++        try {
++            if (directory != null && !directory.exists() && !directory.mkdirs()) {
++                return PrimaryDisplayResult.Failure("Could not create $directory")
++            }
++            // Write to a temporary file and rename it over the layout, so that a crash halfway
++            // through cannot leave a half-written layout behind: the framework would then boot
++            // with a broken layout.
++            tempFile.writeText(buildLayoutXml(physicalDisplayId, stateId))
++            if (!tempFile.renameTo(layoutFile)) {
++                tempFile.delete()
++                return PrimaryDisplayResult.Failure("Could not replace $layoutFile")
++            }
++        } catch (e: IOException) {
++            tempFile.delete()
++            return PrimaryDisplayResult.Failure(e.message ?: "Could not write $layoutFile", e)
++        } catch (e: SecurityException) {
++            tempFile.delete()
++            return PrimaryDisplayResult.Failure(e.message ?: "Not allowed to write $layoutFile", e)
++        }
++        Log.i(TAG, "Wrote $layoutFile: display $physicalDisplayId is the default display")
++        return PrimaryDisplayResult.Success(layoutFile)
++    }
++
++    /**
++     * The layout that makes [physicalDisplayId] the default display of device state [stateId].
++     *
++     * The format is the one of `frameworks/base/services/core/xsd/display-layout-config`, the same
++     * format the device recipes of AOSP use.
++     */
++    internal fun buildLayoutXml(physicalDisplayId: Long, stateId: Int): String = buildString {
++        append("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n")
++        append("<!-- Written by PrimaryDisplayWriter on the AOSP PC port. -->\n")
++        append("<layouts>\n")
++        append("  <layout>\n")
++        append("    <state>$stateId</state>\n")
++        append("    <name>$LAYOUT_NAME</name>\n")
++        append("    <display enabled=\"true\" defaultDisplay=\"true\" displayGroup=\"\">\n")
++        append("      <address>$physicalDisplayId</address>\n")
++        append("    </display>\n")
++        append("  </layout>\n")
++        append("</layouts>\n")
++    }
++
++    companion object {
++        private const val TAG = "PrimaryDisplayWriter"
++
++        /** Where the framework looks for the layout (`DeviceStateToLayoutMap.DATA_CONFIG_FILE_PATH`). */
++        const val DISPLAY_LAYOUT_FILE = "/data/system/displayconfig/display_layout_configuration.xml"
++
++        /** The device state this port boots into, the "DEFAULT" state of DeviceStateManager. */
++        const val DEVICE_STATE_ID = 0
++
++        /** `DisplayAddress.INVALID_DISPLAY_ID`, spelled out to keep this class free of hidden APIs. */
++        const val INVALID_PHYSICAL_DISPLAY_ID = -1L
++
++        private const val LAYOUT_NAME = "aopc_primary_display"
++        private const val TEMP_FILE_SUFFIX = ".tmp"
++    }
++}
+diff --git a/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragment.kt b/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragment.kt
+index b9e99c3d4fe..03f90dd6ceb 100644
+--- a/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragment.kt
++++ b/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragment.kt
+@@ -22,10 +22,14 @@ import android.app.settings.SettingsEnums
+ import android.hardware.display.DisplayManager
+ import android.icu.text.NumberFormat
+ import android.os.Bundle
++import android.os.PowerManager
+ import android.provider.Settings
+ import android.provider.Settings.Secure.INCLUDE_DEFAULT_DISPLAY_IN_TOPOLOGY
+ import android.util.Log
++import android.view.Display.DEFAULT_DISPLAY
++import android.widget.Toast
+ import androidx.annotation.VisibleForTesting
++import androidx.appcompat.app.AlertDialog
+ import androidx.lifecycle.ViewModelProvider
+ import androidx.preference.ListPreference
+ import androidx.preference.Preference
+@@ -72,6 +76,13 @@ open class SelectedDisplayPreferenceFragment(
+             maximumFractionDigits = 2
+         }
+ 
++    /**
++     * Writes the layout that makes a display the primary one. Swapped out in the tests, which must
++     * not write to the real layout file.
++     */
++    @VisibleForTesting
++    internal var primaryDisplayWriter: PrimaryDisplayWriter = PrimaryDisplayWriter()
++
+     override fun getMetricsCategory(): Int {
+         return SettingsEnums.SETTINGS_EXTERNAL_DISPLAY_CATEGORY
+     }
+@@ -176,6 +187,10 @@ open class SelectedDisplayPreferenceFragment(
+                 PrefComponent(connectionPreference(), PrefInfo.DISPLAY_CONNECTION_PREFERENCE)
+             )
+         }
++        // Applies to every display, so it comes last.
++        prefComponents.add(
++            PrefComponent(makePrimaryDisplayPreference(), PrefInfo.MAKE_PRIMARY_DISPLAY)
++        )
+ 
+         var externalDisplayNavbarSubCategory: PreferenceCategory? = null
+         if (com.android.window.flags.Flags.hide3buttonNavOnExternalDisplay()) {
+@@ -249,7 +264,13 @@ open class SelectedDisplayPreferenceFragment(
+         val displayType =
+             if (display.isConnectedDisplay) DisplayType.EXTERNAL_DISPLAY
+             else DisplayType.BUILTIN_DISPLAY
+-        prefComponents.forEach { it.preference.setVisible(it.prefInfo.displayType == displayType) }
++        prefComponents.forEach {
++            it.preference.setVisible(
++                it.prefInfo.displayType == displayType ||
++                    it.prefInfo.displayType == DisplayType.ANY_DISPLAY
++            )
++        }
++        updateMakePrimaryDisplayPreference(display, isMirroring)
+ 
+         if (displayType == DisplayType.BUILTIN_DISPLAY) {
+             selectedDisplayPreference
+@@ -611,6 +632,26 @@ open class SelectedDisplayPreferenceFragment(
+         }
+     }
+ 
++    /**
++     * The preference that makes the selected display the primary one, i.e. logical display 0.
++     *
++     * The framework can only be told about this through its display layout configuration, which
++     * it reads when it starts, so the change needs a restart to take effect.
++     */
++    private fun makePrimaryDisplayPreference(): Preference {
++        return Preference(requireContext()).apply {
++            setTitle(PrefInfo.MAKE_PRIMARY_DISPLAY.titleResource)
++            setSummary(R.string.aopc_make_primary_display_summary)
++            key = PrefInfo.MAKE_PRIMARY_DISPLAY.key
++            onPreferenceClickListener =
++                Preference.OnPreferenceClickListener { preference ->
++                    writePreferenceClickMetric(preference)
++                    makeSelectedDisplayPrimary()
++                    true
++                }
++        }
++    }
++
+     private fun externalDisplayNavbarNeverPreference(): SelectorWithWidgetPreference {
+         val context = requireContext()
+         return SelectorWithWidgetPreference(context).apply {
+@@ -723,6 +764,68 @@ open class SelectedDisplayPreferenceFragment(
+         neverPref?.isVisible = isVisible
+     }
+ 
++    private fun updateMakePrimaryDisplayPreference(
++        display: DisplayDeviceAdditionalInfo,
++        isMirroring: Boolean,
++    ) {
++        val preference =
++            selectedDisplayPreference.findPreference<Preference>(PrefInfo.MAKE_PRIMARY_DISPLAY.key)
++                ?: return
++        // The default display is logical display 0 and is primary by definition, and a mirrored
++        // setup has no primary display at all.
++        preference.isVisible = display.id != DEFAULT_DISPLAY && !isMirroring
++    }
++
++    private fun makeSelectedDisplayPrimary() {
++        val displayId = viewModel.uiState.value?.selectedDisplayId ?: return
++        val physicalDisplayId = viewModel.injector.getDisplayPhysicalId(displayId)
++        if (physicalDisplayId == null) {
++            Log.w(TAG, "Display $displayId has no physical display id")
++            showMakePrimaryDisplayFailed()
++            return
++        }
++        when (val result = primaryDisplayWriter.writePrimary(physicalDisplayId)) {
++            is PrimaryDisplayResult.Success -> showRebootDialog()
++            is PrimaryDisplayResult.Failure -> {
++                Log.w(TAG, "Could not make display $displayId primary: ${result.reason}")
++                showMakePrimaryDisplayFailed()
++            }
++        }
++    }
++
++    private fun showRebootDialog() {
++        AlertDialog.Builder(requireContext())
++            .setTitle(R.string.aopc_make_primary_display_reboot_title)
++            .setMessage(R.string.aopc_make_primary_display_reboot_message)
++            .setPositiveButton(R.string.aopc_make_primary_display_reboot_confirm) { _, _ ->
++                rebootNow()
++            }
++            .setNegativeButton(R.string.aopc_make_primary_display_reboot_later, null)
++            .show()
++    }
++
++    private fun showMakePrimaryDisplayFailed() {
++        Toast.makeText(requireContext(), R.string.aopc_make_primary_display_failed, Toast.LENGTH_LONG)
++            .show()
++    }
++
++    /** Restarts the device, which is when the new display layout takes effect. */
++    @VisibleForTesting
++    internal open fun rebootNow() {
++        val powerManager = requireContext().getSystemService(PowerManager::class.java)
++        if (powerManager == null) {
++            Log.w(TAG, "No power manager, cannot restart")
++            showMakePrimaryDisplayFailed()
++            return
++        }
++        try {
++            powerManager.reboot(null)
++        } catch (e: RuntimeException) {
++            Log.w(TAG, "Could not restart the device", e)
++            showMakePrimaryDisplayFailed()
++        }
++    }
++
+     internal enum class ParentPrefCategory {
+         ROOT,
+         BUILTIN_DISPLAY_SUB_CATEGORY,
+@@ -733,6 +836,9 @@ open class SelectedDisplayPreferenceFragment(
+     internal enum class DisplayType {
+         BUILTIN_DISPLAY,
+         EXTERNAL_DISPLAY,
++
++        /** Shown for every display, whatever kind it is. */
++        ANY_DISPLAY,
+     }
+ 
+     internal enum class PrefInfo(
+@@ -829,11 +935,17 @@ open class SelectedDisplayPreferenceFragment(
+             DisplayType.EXTERNAL_DISPLAY,
+             ParentPrefCategory.EXTERNAL_DISPLAY_NAVBAR_SUB_CATEGORY,
+         ),
++        MAKE_PRIMARY_DISPLAY(
++            R.string.aopc_make_primary_display_title,
++            "pref_key_make_primary_display",
++            DisplayType.ANY_DISPLAY,
++            ParentPrefCategory.ROOT,
++        ),
+     }
+ 
+     private data class PrefComponent(val preference: Preference, val prefInfo: PrefInfo)
+ 
+     companion object {
+-        private const val TAG = "SelectedDisplayPref"
++        private const val TAG = "SelectedDisplayPrefFragment"
+     }
+ }
+diff --git a/tests/robotests/src/com/android/settings/connecteddevice/display/PrimaryDisplayWriterTest.kt b/tests/robotests/src/com/android/settings/connecteddevice/display/PrimaryDisplayWriterTest.kt
+new file mode 100644
+index 00000000000..bf33eedb3f0
+--- /dev/null
++++ b/tests/robotests/src/com/android/settings/connecteddevice/display/PrimaryDisplayWriterTest.kt
+@@ -0,0 +1,189 @@
++/*
++ * Copyright 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.connecteddevice.display
++
++import android.util.Xml
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import com.google.common.truth.Truth.assertThat
++import java.io.File
++import org.junit.After
++import org.junit.Before
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.xmlpull.v1.XmlPullParser
++
++/** Tests for [PrimaryDisplayWriter]. */
++@RunWith(AndroidJUnit4::class)
++class PrimaryDisplayWriterTest {
++
++    private lateinit var tempDir: File
++    private lateinit var layoutFile: File
++
++    @Before
++    fun setUp() {
++        tempDir = File(System.getProperty("java.io.tmpdir"), "aopc-primary-display-test")
++        tempDir.deleteRecursively()
++        layoutFile = File(tempDir, "displayconfig/display_layout_configuration.xml")
++    }
++
++    @After
++    fun tearDown() {
++        tempDir.deleteRecursively()
++    }
++
++    @Test
++    fun writePrimary_externalDisplay_isTheDefaultDisplay() {
++        val result = PrimaryDisplayWriter(layoutFile).writePrimary(MONITOR_PHYSICAL_ID)
++
++        assertThat(result).isInstanceOf(PrimaryDisplayResult.Success::class.java)
++        assertThat((result as PrimaryDisplayResult.Success).layoutFile).isEqualTo(layoutFile)
++
++        val layouts = parseLayouts(layoutFile)
++        val displays = layouts[PrimaryDisplayWriter.DEVICE_STATE_ID]
++        assertThat(displays).hasSize(1)
++        assertThat(displays!![0].address).isEqualTo(MONITOR_PHYSICAL_ID)
++        assertThat(displays[0].isDefault).isTrue()
++        assertThat(displays[0].isEnabled).isTrue()
++    }
++
++    @Test
++    fun writePrimary_builtinDisplay_isTheDefaultDisplay() {
++        val result = PrimaryDisplayWriter(layoutFile).writePrimary(PANEL_PHYSICAL_ID)
++
++        assertThat(result).isInstanceOf(PrimaryDisplayResult.Success::class.java)
++
++        val displays = parseLayouts(layoutFile)[PrimaryDisplayWriter.DEVICE_STATE_ID]
++        assertThat(displays).hasSize(1)
++        assertThat(displays!![0].address).isEqualTo(PANEL_PHYSICAL_ID)
++        assertThat(displays[0].isDefault).isTrue()
++    }
++
++    @Test
++    fun writePrimary_writtenTwice_onlyTheLastChoiceIsTheDefaultDisplay() {
++        val writer = PrimaryDisplayWriter(layoutFile)
++        writer.writePrimary(MONITOR_PHYSICAL_ID)
++        writer.writePrimary(PANEL_PHYSICAL_ID)
++
++        val displays = parseLayouts(layoutFile)[PrimaryDisplayWriter.DEVICE_STATE_ID]
++        assertThat(displays).hasSize(1)
++        assertThat(displays!![0].address).isEqualTo(PANEL_PHYSICAL_ID)
++        assertThat(displays[0].isDefault).isTrue()
++    }
++
++    @Test
++    fun writePrimary_doesNotWriteTheDefaultState() {
++        // The layout of the default state (-1) is the one the framework applies while the device
++        // boots. It must keep naming the built-in panel, so that a boot without the display that
++        // was made primary still comes up on the panel.
++        PrimaryDisplayWriter(layoutFile).writePrimary(MONITOR_PHYSICAL_ID)
++
++        assertThat(parseLayouts(layoutFile)).doesNotContainKey(STATE_DEFAULT)
++    }
++
++    @Test
++    fun writePrimary_createsTheDirectory() {
++        assertThat(layoutFile.parentFile).doesNotExist()
++
++        PrimaryDisplayWriter(layoutFile).writePrimary(MONITOR_PHYSICAL_ID)
++
++        assertThat(layoutFile).exists()
++    }
++
++    @Test
++    fun writePrimary_invalidPhysicalDisplayId_isAFailure() {
++        val result =
++            PrimaryDisplayWriter(layoutFile)
++                .writePrimary(PrimaryDisplayWriter.INVALID_PHYSICAL_DISPLAY_ID)
++
++        assertThat(result).isInstanceOf(PrimaryDisplayResult.Failure::class.java)
++        assertThat(layoutFile).doesNotExist()
++    }
++
++    @Test
++    fun writePrimary_directoryCannotBeCreated_isAFailure() {
++        val blocked = File(tempDir, "blocked")
++        blocked.writeText("not a directory")
++        val result = PrimaryDisplayWriter(File(blocked, "display_layout_configuration.xml"))
++            .writePrimary(MONITOR_PHYSICAL_ID)
++
++        assertThat(result).isInstanceOf(PrimaryDisplayResult.Failure::class.java)
++    }
++
++    /** A display of the layout, as the framework reads it. */
++    private data class LayoutDisplay(
++        val address: Long,
++        val isEnabled: Boolean,
++        val isDefault: Boolean,
++    )
++
++    /**
++     * Parses the layout file the way `DeviceStateToLayoutMap` does, and returns the displays of
++     * every state it defines.
++     */
++    private fun parseLayouts(file: File): Map<Int, List<LayoutDisplay>> {
++        val layouts = mutableMapOf<Int, List<LayoutDisplay>>()
++        val parser = Xml.newPullParser()
++        parser.setInput(file.inputStream(), null)
++        var state = NO_STATE
++        var displays = mutableListOf<LayoutDisplay>()
++        var address = NO_ADDRESS
++        var isEnabled = true
++        var isDefault = false
++        var event = parser.eventType
++        while (event != XmlPullParser.END_DOCUMENT) {
++            when (event) {
++                XmlPullParser.START_TAG ->
++                    when (parser.name) {
++                        "layout" -> displays = mutableListOf()
++                        "state" -> state = parser.nextText().trim().toInt()
++                        "display" -> {
++                            address = NO_ADDRESS
++                            isEnabled =
++                                parser.getAttributeValue(null, "enabled")?.toBoolean() ?: true
++                            isDefault =
++                                parser.getAttributeValue(null, "defaultDisplay")?.toBoolean() ?: false
++                        }
++                        "address" -> address = parser.nextText().trim().toLong()
++                    }
++                XmlPullParser.END_TAG ->
++                    when (parser.name) {
++                        "display" ->
++                            if (address != NO_ADDRESS) {
++                                displays.add(LayoutDisplay(address, isEnabled, isDefault))
++                            }
++                        "layout" -> layouts[state] = displays
++                    }
++            }
++            event = parser.next()
++        }
++        return layouts
++    }
++
++    companion object {
++        /** The physical display id of the built-in panel of the port. */
++        private const val PANEL_PHYSICAL_ID = 4614471910673994496L
++
++        /** The physical display id of the external monitor of the port. */
++        private const val MONITOR_PHYSICAL_ID = 6763213745105293535L
++
++        /** `DeviceStateToLayoutMap.STATE_DEFAULT`. */
++        private const val STATE_DEFAULT = -1
++
++        private const val NO_STATE = -2
++        private const val NO_ADDRESS = -1L
++    }
++}
+diff --git a/tests/robotests/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragmentTest.kt b/tests/robotests/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragmentTest.kt
+index c33c4d95b4c..3e4d1d89389 100644
+--- a/tests/robotests/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragmentTest.kt
++++ b/tests/robotests/src/com/android/settings/connecteddevice/display/SelectedDisplayPreferenceFragmentTest.kt
+@@ -48,6 +48,7 @@ import com.android.settings.testutils.InstantTaskExecutorRule
+ import com.android.settingslib.RestrictedSwitchPreference
+ import com.android.window.flags.Flags.FLAG_HIDE_3BUTTON_NAV_ON_EXTERNAL_DISPLAY
+ import com.google.common.truth.Truth.assertThat
++import java.io.File
+ import kotlin.test.assertNull
+ import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertTrue
+@@ -575,6 +576,70 @@ class SelectedDisplayPreferenceFragmentTest : ExternalDisplayTestBase() {
+         assertThat(modeValue).isEqualTo(0) // Auto
+     }
+ 
++    @Test
++    fun testExternalDisplaySelected_showsMakePrimaryDisplayPreference() {
++        fragment = initFragment()
++        val display = mDisplays.first { it.id == EXTERNAL_DISPLAY_ID }
++        viewModel.updateSelectedDisplay(display.id)
++
++        val category = mPreferenceScreen.getPreference(0) as PreferenceCategory
++        assertVisible(category, PrefInfo.MAKE_PRIMARY_DISPLAY.key, true)
++    }
++
++    @Test
++    fun testDefaultDisplaySelected_hidesMakePrimaryDisplayPreference() {
++        fragment = initFragment()
++        includeBuiltinDisplay()
++        viewModel.updateEnabledDisplays()
++        viewModel.updateSelectedDisplay(DEFAULT_DISPLAY)
++
++        val category = mPreferenceScreen.getPreference(0) as PreferenceCategory
++        assertVisible(category, PrefInfo.MAKE_PRIMARY_DISPLAY.key, false)
++    }
++
++    @Test
++    fun testExternalDisplaySelected_isMirroring_hidesMakePrimaryDisplayPreference() {
++        fragment = initFragment()
++        val display = mDisplays.first { it.id == EXTERNAL_DISPLAY_ID }
++        setMirroringMode(true)
++        viewModel.updateSelectedDisplay(display.id)
++
++        val category = mPreferenceScreen.getPreference(0) as PreferenceCategory
++        assertVisible(category, PrefInfo.MAKE_PRIMARY_DISPLAY.key, false)
++    }
++
++    @Test
++    fun testMakePrimaryDisplayPreferenceOnClick_writesTheLayout() {
++        fragment = initFragment()
++        val display = mDisplays.first { it.id == EXTERNAL_DISPLAY_ID }
++        doReturn(MONITOR_PHYSICAL_ID)
++            .`when`(mMockedInjector)
++            .getDisplayPhysicalId(EXTERNAL_DISPLAY_ID)
++        viewModel.updateSelectedDisplay(display.id)
++
++        val category = mPreferenceScreen.getPreference(0) as PreferenceCategory
++        val preference = category.findPreference<Preference>(PrefInfo.MAKE_PRIMARY_DISPLAY.key)!!
++        preference.onPreferenceClickListener!!.onPreferenceClick(preference)
++
++        assertThat(fragment.writtenMetricsPreference).isEqualTo(preference)
++        assertThat(fragment.layoutFile).exists()
++        assertThat(fragment.layoutFile.readText()).contains(MONITOR_PHYSICAL_ID.toString())
++    }
++
++    @Test
++    fun testMakePrimaryDisplayPreferenceOnClick_withoutPhysicalDisplayId_writesNothing() {
++        fragment = initFragment()
++        val display = mDisplays.first { it.id == EXTERNAL_DISPLAY_ID }
++        doReturn(null).`when`(mMockedInjector).getDisplayPhysicalId(EXTERNAL_DISPLAY_ID)
++        viewModel.updateSelectedDisplay(display.id)
++
++        val category = mPreferenceScreen.getPreference(0) as PreferenceCategory
++        val preference = category.findPreference<Preference>(PrefInfo.MAKE_PRIMARY_DISPLAY.key)!!
++        preference.onPreferenceClickListener!!.onPreferenceClick(preference)
++
++        assertThat(fragment.layoutFile).doesNotExist()
++    }
++
+     private fun setMirroringMode(enable: Boolean) {
+         Settings.Secure.putInt(
+             application.contentResolver,
+@@ -605,14 +670,21 @@ class SelectedDisplayPreferenceFragmentTest : ExternalDisplayTestBase() {
+         var resolutionSelectorLaunchDisplayId = -123
+         var isBuiltinDisplaySettingsLaunched = false
+         var writtenMetricsPreference: Preference? = null
++        var isRebootRequested = false
+         private val mockViewLifecycleOwner = mock(LifecycleOwner::class.java)
+ 
++        /** The layout file the fragment writes; a temporary one, never the real one. */
++        val layoutFile: File =
++            File(File(System.getProperty("java.io.tmpdir"), "aopc-primary-display-fragment"), "display_layout_configuration.xml")
++
+         val lifecycleRegistry = LifecycleRegistry(this)
+ 
+         init {
+             doReturn(lifecycleRegistry).`when`(mockViewLifecycleOwner).lifecycle
+             // Required to allow observer to start observing data
+             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
++            layoutFile.delete()
++            primaryDisplayWriter = PrimaryDisplayWriter(layoutFile)
+         }
+ 
+         override fun getContext(): Context {
+@@ -642,5 +714,14 @@ class SelectedDisplayPreferenceFragmentTest : ExternalDisplayTestBase() {
+         override fun launchBuiltinDisplaySettings() {
+             isBuiltinDisplaySettingsLaunched = true
+         }
++
++        internal override fun rebootNow() {
++            isRebootRequested = true
++        }
++    }
++
++    companion object {
++        /** The physical display id of the external monitor of the port. */
++        private const val MONITOR_PHYSICAL_ID = 6763213745105293535L
+     }
+ }

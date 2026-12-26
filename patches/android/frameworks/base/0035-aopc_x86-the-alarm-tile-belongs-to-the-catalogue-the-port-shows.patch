@@ -1,0 +1,51 @@
+From c90638dd3524a8615eabadc96dd07e0f20162228 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:53:35 +0530
+Subject: [PATCH] aopc_x86: the alarm tile belongs to the catalogue the port
+ shows
+
+The notification centre offered ten shortcuts and the quick-settings pane
+is 680dp tall, so the grid left a large empty area above the icons.
+
+The alarm is a stock tile the port already builds: the desk clock is
+installed, so the alarm provider answers and the tile has a state to
+show. It was the one tile of that kind the bridge did not publish.
+
+Publishing it is the whole change. The tile, the provider and the
+framework's alarm plumbing are the framework's.
+
+Change-Id: Ied24cdc30ff2a8e1cadee6c4ac347793c9246add
+---
+ .../SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt  | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+index a9e33dce78a89..c8693060343dc 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+@@ -27,6 +27,7 @@ import com.android.systemui.dagger.SysUISingleton
+ import com.android.systemui.dagger.qualifiers.Application
+ import com.android.systemui.plugins.qs.QSTile
+ import com.android.systemui.qs.tiles.AirplaneModeTile
++import com.android.systemui.qs.tiles.AlarmTile
+ import com.android.systemui.qs.tiles.BatterySaverTile
+ import com.android.systemui.qs.tiles.BluetoothTile
+ import com.android.systemui.qs.tiles.CastTile
+@@ -328,10 +329,17 @@ class AopcQsBridge @Inject constructor(
+          *
+          * UiModeNightTile is the dark theme, which the shell's own theme cannot do:
+          * it changes the system configuration, not just the shell's colours.
++         *
++         * AlarmTile is the alarm, and it is a stock tile the port builds: the desk clock
++         * is installed, so the alarm provider answers and the tile has a state to show.
++         * The shell's catalogue offers it, and the notification centre's grid grew out
++         * of the same gap the rest of this list leaves -- two rows of tiles in a pane
++         * that is 680dp tall.
+          */
+         val SPECS =
+             listOf(
+                 AirplaneModeTile.TILE_SPEC,
++                AlarmTile.TILE_SPEC,
+                 BluetoothTile.TILE_SPEC,
+                 BatterySaverTile.TILE_SPEC,
+                 RotationLockTile.TILE_SPEC,

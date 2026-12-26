@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The shell every widget shares: a surface, a title, and a body.
+
+  The body is an empty FrameLayout that the widget fills in with addView(). A RemoteViews
+  cannot include another layout: the include tag is not one of the tags it can inflate, so
+  the body is added in code instead.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/aopc_widget_surface"
+    android:orientation="vertical"
+    android:padding="@dimen/aopc_widget_padding">
+
+    <!--
+      The title row: the widget's glyph, then its name, small and muted.
+
+      The glyph is a Material Symbols vector, tinted with the M3 onSurfaceVariant role
+      by the ImageView itself, so it follows the scheme. Each widget sets its own.
+    -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/aopc_widget_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_aopc_widgets"
+            android:tint="@color/aopc_widget_on_surface_variant" />
+
+        <TextView
+            android:id="@+id/aopc_widget_title"
+            style="@style/AopcWidgetLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:ellipsize="end"
+            android:maxLines="1" />
+    </LinearLayout>
+
+    <FrameLayout
+        android:id="@+id/aopc_widget_body"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="@dimen/aopc_widget_gap"
+        android:layout_weight="1" />
+</LinearLayout>

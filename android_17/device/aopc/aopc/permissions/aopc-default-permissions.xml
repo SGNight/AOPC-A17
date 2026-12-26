@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AOPC: default runtime-permission grants for preinstalled file/installer apps.
+     Only PROTECTION_DANGEROUS permissions can be granted here. The two big
+     toggles (MANAGE_EXTERNAL_STORAGE "all files access", REQUEST_INSTALL_PACKAGES
+     "install unknown apps") are AppOps, not permissions, and AOSP's
+     DefaultPermissionGrantPolicy only ever calls grantRuntimePermissions, so an
+     exception entry naming either is parsed and silently ignored. They are set
+     with `cmd appops set` from aopc_preload.sh instead. fixed is left false (the
+     default): granted, but the user can still revoke.
+
+     Nothing here can reach a package that is not on the system image:
+     parseExceptions skips any exception whose package lacks the SYSTEM flag
+     unless the exception carries a matching cert=. MaterialFiles is
+     pm-installed by aopc_preload.sh, so it is granted there and not here.
+     Measured, not assumed: with an exception naming it in this file,
+     POST_NOTIFICATIONS still came up granted=false.
+
+     The five third-party apps that used to be here (Aurora Store, F-Droid,
+     LibreTube, DuckDuckGo, mpv) are USER APPS since 2026-11-14: they are
+     preload data in /vendor/etc/preload, pm-installed by aopc_preload.sh, and
+     a user app has no SYSTEM flag, so their exceptions here were silently
+     dropped. Their grants moved to aopc_preload.sh with them. Termux left
+     here for the same reason; its grants are in aopc_preload.sh too. -->
+<exceptions>
+    <!-- Safety net for the NEARBY_DEVICES_PERMISSIONS group. AOSP's
+         DefaultPermissionGrantPolicy hands BLUETOOTH_CONNECT / SCAN / ADVERTISE
+         to the setup wizard, the location and voice packages, the companion
+         device manager and the Bluetooth MIDI service, but never to
+         com.android.bluetooth itself or to SystemUI, and no XML in AOSP or in
+         the product tree names either of them. Observed failure when that grant
+         goes missing on this port: SystemUI crash-loops, KeyguardService
+         .onCreate > startSystemUserServicesIfNeeded > providesWindowRootView,
+         "SecurityException: Need android.permission.BLUETOOTH_CONNECT
+         permission for AttributionSource { uid = 1002, packageName =
+         com.android.bluetooth, ... }, next = { ... com.android.systemui }" from
+         BluetoothAdapterServiceBinder.getSupportedProfiles().
+         fixed="true" reproduces the SYSTEM_FIXED + GRANTED_BY_DEFAULT state the
+         platform leaves on these two, and neither grant is usefully revocable:
+         without them SystemUI cannot even reach the keyguard. -->
+    <exception package="com.android.bluetooth">
+        <permission name="android.permission.BLUETOOTH_CONNECT" fixed="true" />
+        <permission name="android.permission.BLUETOOTH_SCAN" fixed="true" />
+        <permission name="android.permission.BLUETOOTH_ADVERTISE" fixed="true" />
+    </exception>
+
+    <exception package="com.android.systemui">
+        <permission name="android.permission.BLUETOOTH_CONNECT" fixed="true" />
+        <permission name="android.permission.BLUETOOTH_SCAN" fixed="true" />
+        <permission name="android.permission.BLUETOOTH_ADVERTISE" fixed="true" />
+    </exception>
+
+    <!-- The calendar widget reads the device's calendars, to put a dot under a day that
+         has something in it. Without this grant it still renders: the widget catches the
+         refusal and shows the month without the dots. -->
+    <exception package="com.aopc.widgets">
+        <permission name="android.permission.READ_CALENDAR" />
+
+        <!-- The weather widget asks where the machine is, so it can ask the weather service
+             about that place and not about a fixed one. The location provider is off on this
+             port, so the public address is what actually answers; the grant is here for a
+             machine that has a location. -->
+        <permission name="android.permission.ACCESS_COARSE_LOCATION" />
+    </exception>
+</exceptions>

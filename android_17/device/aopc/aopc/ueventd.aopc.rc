@@ -1,0 +1,109 @@
+# ueventd rules for the bare-metal x86_64 PC target.
+#
+# GPT partition labels become /dev/block/by-name/* symlinks; that is handled
+# by the kernel's EFI partition support plus ueventd's default block rules,
+# not here.
+
+# DRM/KMS node: privileged. Only SurfaceFlinger and drm_hwcomposer touch it,
+# so keep it restricted to the graphics group.
+/dev/dri/card0            0660   graphics   graphics
+
+# DRM RENDER node: must be world-accessible (0666).
+#
+# Render nodes exist precisely so unprivileged processes can open them -- that
+# is the whole distinction from card* nodes. Every app process runs minigbm's
+# gralloc mapper in-process, and the mapper opens the render node to
+# initialise. At 0660 root:graphics, DAC blocks apps (they are not in the
+# graphics group), and the mapper fails with no SELinux denial to hint at it:
+#     E <app>: Failed to importBuffer. Driver is uninitialized.
+#     E GraphicBufferAllocator: Failed to allocate (1280 x 800) layerCount 1
+#       format 1 usage b00: 5
+#     E Surface: dequeueBuffer: IGraphicBufferProducer::requestBuffer failed: -22
+#     F HWUI: drawRenderNode called on a context with no surface!
+# which crash-loops launcher3, SystemUI and Settings while system services
+# stay healthy. Matches device/google/cuttlefish/shared/config/ueventd.rc.
+/dev/dri/renderD*         0666   system     graphics
+
+# Input: evdev from USB HID, i2c-hid (laptop touchpads) and PS/2.
+/dev/input/*              0660   root       input
+
+# Audio: snd_hda_intel covers essentially all Intel and AMD PC audio.
+/dev/snd/*                0660   system     audio
+
+# V4L2 video nodes -- USB webcams, which is what a PC's camera actually is.
+# The external camera HAL runs as cameraserver in group 'camera' and enumerates
+# these by opening them, so it needs read/write. Hotplug is the normal case
+# here (a webcam is plugged in whenever), which is exactly what ueventd rules
+# handle and a one-shot chmod in init.rc would not.
+# Matches device/google/cuttlefish/shared/config/ueventd.rc.
+/dev/video*               0660   system     camera
+
+# Kernel log. Default is 0600 root:root, which makes aopc-kmsg-file (running as
+# shell) ask for CAP_DAC_OVERRIDE -- and shell is an appdomain, which
+# app_neverallows.te forbids any capability at all. Widening to the log group
+# it already belongs to removes the need:
+#     avc: denied { dac_override } comm="aopc_kmsg_file.sh" scontext=u:r:shell:s0
+/dev/kmsg                 0640   root       log
+
+# Misc
+/dev/rtc0                 0640   system     system
+/dev/tty0                 0660   root       system
+# No /dev/ttyS0: the 8250 driver is not built (config/aopc.fragment). A rule
+# for a device that cannot exist is just a stale line that sends the next
+# reader looking for a serial port the port does not have.
+
+# Virtual consoles for the Alt+Fn shells (console-tty2/3 services run as the
+# shell user and must open their tty RDWR themselves -- unlike the `console`
+# service, where init opens /dev/console as root. 620 root:tty would EACCES
+# and the service exits instantly, restart-looping (exit status 1).
+/dev/tty2                 0660   root       shell
+/dev/tty3                 0660   root       shell
+
+# hvc0 is a virtio-console port carrying the logcat stream during bring-up
+# (see init.aopc.rc and tools/run-qemu.sh). Writable by shell so the
+# logcat-serial service can use it. virtio-console rather than a second UART
+# because 16550 byte-at-a-time I/O is slow enough to trip Android's watchdog.
+/dev/hvc1                 0660   root       shell
+
+# hvc2 carries a PNG screenshot out of the guest during bring-up. Written by
+# the aopc-screencap service; the QEMU harness captures it to a file. This is
+# the only way to see what Android actually drew while the virtio-gpu scanout
+# limitation keeps the host framebuffer blank.
+/dev/hvc2                 0660   root       shell
+
+# Panel backlight, so display brightness can be set.
+#
+# Labelling the node for SELinux (sepolicy/genfs_contexts) got the composer as
+# far as reading it, but not writing it:
+#     drmhwc: Backlight /sys/class/backlight/intel_backlight/
+#             (powered=no max=192000 hal applies encoding)
+#     drmhwc: Failed to turn backlight on at .../bl_power (13)
+# 13 is EACCES, and this one is DAC rather than SELinux: the kernel creates
+# these attributes 0644 root:root, so a read of max_brightness succeeds and
+# every write fails. Two separate permission systems, two separate fixes; the
+# SELinux label alone was never going to be enough.
+#
+# system:graphics matches what the service actually runs as -- hwc3-drm.rc
+# declares "user system" and "group graphics drmrpc" -- rather than being
+# guessed.
+#
+# ueventd resolves this /sys/class form: SysfsPermissions::MatchWithSubsystem
+# builds "/sys/class/<subsystem>/<basename>" and matches the rule against it
+# (system/core/init/devices.cpp), so the rule does not have to name the
+# PCI/DRM path the way the SELinux genfscon does. That also makes it immune to
+# the connector renaming that the genfscon entry is exposed to.
+# ...and the rule has to be a WILDCARD, because the node is named after the
+# driver, not after "the panel". i915 calls it intel_backlight; amdgpu calls it
+# amdgpu_bl0; nouveau nv_backlight; the ACPI fallback acpi_video0. Naming only
+# the Intel one meant an AMD laptop's file stayed 0644 root:root and every
+# write failed exactly as the note above describes -- 378 EACCES in one boot,
+# with the brightness slider moving and the panel not:
+#     drmhwc: Failed to set brightness to 36277 at
+#             /sys/class/backlight/amdgpu_bl0/brightness (13)
+# and NO avc denial anywhere, which is the tell that it is DAC and not SELinux.
+#
+# ueventd matches a trailing '*' as a prefix (Permissions::Match in
+# system/core/init/devices.cpp compares with strncmp up to the '*'), so one
+# line covers every vendor's node and any future one.
+/sys/class/backlight/*                  brightness      0660   system   graphics
+/sys/class/backlight/*                  bl_power        0660   system   graphics

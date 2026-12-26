@@ -1,0 +1,45 @@
+From 0cac25751f2d2a618a5e4cc61c41ccedb07ad3d3 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 20:21:18 +0530
+Subject: [PATCH] aopc: the platform codename has its theme assets too
+
+The cts theme host test picks its asset directory by the platform's own
+codename, and the port's platform is called AOPC:
+
+    product_variables: {
+        platform_sdk_version_or_codename: {
+            java_resource_dirs: ["assets/%s"],
+        },
+    }
+
+Soong resolves that variable to the codename unless the platform is
+finalized, and asks for the directory assets/AOPC.  Upstream ships one
+link per codename next to the real asset directories -- Baklava -> 36,
+CinnamonBun -> 37, CANARY -> DEV -- and DEV itself as the tree's own
+development platform.  The port renames the platform, so it has to add
+its own link the same way, or the soong graph stops with
+
+    java_resource_dirs: directory "cts/hostsidetests/theme/assets/AOPC"
+    not found
+
+which is where the r2 build died: the module is parsed even when no cts
+target is ever built.
+
+The link points at DEV, which is the tree's own development platform and
+holds the same files as 37 today; upstream's CANARY link points there
+as well.
+
+Change-Id: I6065069fd2d060eaea08d05525870f321c86eafb
+---
+ hostsidetests/theme/assets/AOPC | 1 +
+ 1 file changed, 1 insertion(+)
+ create mode 120000 hostsidetests/theme/assets/AOPC
+
+diff --git a/hostsidetests/theme/assets/AOPC b/hostsidetests/theme/assets/AOPC
+new file mode 120000
+index 00000000000..4a90a52a175
+--- /dev/null
++++ b/hostsidetests/theme/assets/AOPC
+@@ -0,0 +1 @@
++DEV
+\ No newline at end of file

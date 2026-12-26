@@ -1,0 +1,2845 @@
+From 5b4e8a956a3b6542a9830f6943d5d98e701895e4 Mon Sep 17 00:00:00 2001
+From: Somalapuram Amaranath <somalapuram@gmail.com>
+Date: Tue, 27 Oct 2026 16:11:04 +0530
+Subject: [PATCH] aosp: add the Android build glue for libdrm 2.4.134
+
+Carries Google's external/libdrm Android integration onto upstream libdrm
+2.4.134, so the Mesa cross-build has a libdrm new enough to satisfy the
+version gate Mesa 26.3.1 sets.
+
+Mesa 26.3.1 requires libdrm >= 2.4.133 (meson.build's _drm_amdgpu_ver,
+driven by radeonsi). AOSP's external/libdrm is 2.4.124, and there is no
+newer AOSP snapshot to repin to -- main and android16-release are both
+still 2.4.124 -- so the tree has to move to upstream libdrm directly.
+
+The port is the Android build system, not the library:
+
+  - the Soong build files (Android.bp, Android.sources.bp, CleanSpec.mk,
+    METADATA, OWNERS) are carried over unchanged; every source they
+    reference resolves against upstream 2.4.134
+  - libkms/, Google's libkms fork, is added; it is not upstream
+  - libdrm_macros.h switches the 32-bit bionic test from defined(ANDROID)
+    to defined(__BIONIC__)
+  - etnaviv/etnaviv_priv.h includes <drm/etnaviv_drm.h>
+  - meson.build and meson_options.txt gain the libkms option
+  - the tests/ tweaks come along so the tree stays faithful
+
+include/drm/virtgpu_drm.h is deliberately NOT carried over: upstream
+2.4.134's is newer than AOSP's (it has the execbuffer syncobj fields,
+the debug-name parameter and the capset ids), so taking AOSP's would be
+a downgrade.
+
+Nothing about the library's behaviour changes here, so the guest's
+libgallium_dri.so keeps resolving against the same libdrm.so.2 it did
+before -- only the version behind it moves from 2.4.124 to 2.4.134.
+---
+ Android.bp                            |  81 ++++++++-
+ CleanSpec.mk                          |   4 +
+ LICENSE                               |  40 +++++
+ METADATA                              |  20 +++
+ OWNERS                                |   6 +
+ amdgpu/Android.bp                     |   9 +
+ etnaviv/Android.bp                    |   9 +
+ etnaviv/etnaviv_priv.h                |   2 +-
+ freedreno/Android.bp                  |  20 +++
+ freedreno/Android.sources.bp          |  16 ++
+ gen_prebuilt_intermediates.sh         |   2 +
+ generated_static_table_fourcc.h       |  49 ++++++
+ intel/Android.bp                      |  10 ++
+ libdrm_macros.h                       |   2 +-
+ libkms/Android.bp                     |  24 +++
+ libkms/Android.sources.bp             |  38 ++++
+ libkms/Makefile.sources               |  23 +++
+ libkms/api.c                          | 139 +++++++++++++++
+ libkms/dumb.c                         | 216 +++++++++++++++++++++++
+ libkms/exynos.c                       | 220 ++++++++++++++++++++++++
+ libkms/intel.c                        | 236 +++++++++++++++++++++++++
+ libkms/internal.h                     |  80 +++++++++
+ libkms/kms-symbols.txt                |   8 +
+ libkms/libkms.h                       |  82 +++++++++
+ libkms/libkms.pc.in                   |  11 ++
+ libkms/linux.c                        | 147 ++++++++++++++++
+ libkms/meson.build                    |  81 +++++++++
+ libkms/nouveau.c                      | 218 +++++++++++++++++++++++
+ libkms/radeon.c                       | 239 ++++++++++++++++++++++++++
+ libkms/vmwgfx.c                       | 207 ++++++++++++++++++++++
+ meson.build                           |  12 ++
+ meson_options.txt                     |   7 +
+ nouveau/Android.bp                    |   9 +
+ omap/Android.bp                       |   9 +
+ radeon/Android.bp                     |   9 +
+ rust/drm_wrapper.h                    |  22 +++
+ tegra/Android.bp                      |   9 +
+ tests/Android.bp                      |   9 +
+ tests/etnaviv/etnaviv_2d_test.c       |   2 +-
+ tests/etnaviv/etnaviv_bo_cache_test.c |   2 +-
+ tests/exynos/exynos_fimg2d_test.c     |   1 +
+ tests/exynos/meson.build              |  21 ++-
+ tests/meson.build                     |   4 +
+ 43 files changed, 2337 insertions(+), 18 deletions(-)
+ create mode 100644 LICENSE
+ create mode 100644 METADATA
+ create mode 100644 OWNERS
+ create mode 100644 freedreno/Android.bp
+ create mode 100644 freedreno/Android.sources.bp
+ create mode 100755 gen_prebuilt_intermediates.sh
+ create mode 100644 generated_static_table_fourcc.h
+ create mode 100644 libkms/Android.bp
+ create mode 100644 libkms/Android.sources.bp
+ create mode 100644 libkms/Makefile.sources
+ create mode 100644 libkms/api.c
+ create mode 100644 libkms/dumb.c
+ create mode 100644 libkms/exynos.c
+ create mode 100644 libkms/intel.c
+ create mode 100644 libkms/internal.h
+ create mode 100644 libkms/kms-symbols.txt
+ create mode 100644 libkms/libkms.h
+ create mode 100644 libkms/libkms.pc.in
+ create mode 100644 libkms/linux.c
+ create mode 100644 libkms/meson.build
+ create mode 100644 libkms/nouveau.c
+ create mode 100644 libkms/radeon.c
+ create mode 100644 libkms/vmwgfx.c
+ create mode 100644 rust/drm_wrapper.h
+
+diff --git a/Android.bp b/Android.bp
+index 4a2bd98..d5a36f6 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -21,12 +21,29 @@
+ // IN THE SOFTWARE.
+ //
+ 
++package {
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
++license {
++    name: "external_libdrm_license",
++    visibility: [":__subpackages__"],
++    license_kinds: [
++        "SPDX-license-identifier-BSD",
++        "SPDX-license-identifier-MIT",
++        "legacy_unencumbered",
++    ],
++    license_text: ["LICENSE"],
++}
++
+ subdirs = ["*"]
+ build = ["Android.sources.bp"]
+ 
+ cc_defaults {
+     name: "libdrm_defaults",
+     cflags: [
++        "-D_GNU_SOURCE",
++
+         // XXX: Consider moving these to config.h analogous to autoconf.
+         "-DMAJOR_IN_SYSMACROS=1",
+         "-DHAVE_VISIBILITY=1",
+@@ -37,7 +54,6 @@ cc_defaults {
+         "-Wno-deprecated-declarations",
+         "-Wno-format",
+         "-Wno-gnu-variable-sized-type-not-at-end",
+-        "-Wno-implicit-function-declaration",
+         "-Wno-int-conversion",
+         "-Wno-missing-field-initializers",
+         "-Wno-pointer-arith",
+@@ -52,7 +68,10 @@ cc_library_headers {
+     vendor_available: true,
+     host_supported: true,
+     defaults: ["libdrm_defaults"],
+-    export_include_dirs: ["include/drm", "android"],
++    export_include_dirs: [
++        "include/drm",
++        "android",
++    ],
+     apex_available: [
+         "//apex_available:platform",
+         "com.android.virt",
+@@ -71,8 +90,14 @@ genrule {
+ cc_library {
+     name: "libdrm",
+     recovery_available: true,
+-    vendor_available: true,
+     host_supported: true,
++    vendor_available: true,
++    product_available: true,
++    min_sdk_version: "apex_inherit",
++    apex_available: [
++        "//apex_available:platform",
++        "//apex_available:anyapex",
++    ],
+     defaults: [
+         "libdrm_defaults",
+         "libdrm_sources",
+@@ -82,7 +107,10 @@ cc_library {
+         "generated_static_table_fourcc_h",
+     ],
+ 
+-    export_include_dirs: ["include/drm", "android"],
++    export_include_dirs: [
++        "include/drm",
++        "android",
++    ],
+ 
+     cflags: [
+         "-Wno-enum-conversion",
+@@ -90,8 +118,51 @@ cc_library {
+         "-Wno-sign-compare",
+         "-Wno-tautological-compare",
+     ],
++}
++
++// Rust bindings for libdrm, generated in a way compatible with drm-ffi crate.
++rust_bindgen {
++    name: "libdrm_sys",
++    crate_name: "drm_sys",
++    wrapper_src: "rust/drm_wrapper.h",
++    source_stem: "bindings",
++    bindgen_flags: [
++        "--ctypes-prefix=core::ffi",
++        "--no-prepend-enum-name",
++        "--with-derive-default",
++        "--with-derive-hash",
++        "--with-derive-eq",
++        "--blocklist-type=drm_handle_t",
++        "--blocklist-type=__BINDGEN_TMP_.*",
++        "--blocklist-type=drm_control_DRM_ADD_COMMAND",
++        "--allowlist-type=_?DRM_.*|drm_.*|hdr_.*",
++        "--allowlist-var=_?DRM_.*|drm_.*",
++        "--constified-enum-module=drm_control_.*",
++        "--constified-enum-module=drm_buf_desc_.*",
++        "--constified-enum-module=drm_map_type",
++        "--constified-enum-module=drm_map_flags",
++        "--constified-enum-module=drm_stat_type",
++        "--constified-enum-module=drm_lock_flags",
++        "--constified-enum-module=drm_dma_flags",
++        "--constified-enum-module=drm_ctx_flags",
++        "--constified-enum-module=drm_drawable_info_type_t",
++        "--constified-enum-module=drm_vblank_seq_type",
++        "--constified-enum-module=drm_mode_subconnector",
++    ],
++    shared_libs: [
++        "libdrm",
++        "libcutils",
++        "liblog",
++    ],
++    host_supported: true,
++    vendor_available: true,
++    product_available: true,
++    min_sdk_version: "34",
+     apex_available: [
++        "//apex_available:anyapex",
+         "//apex_available:platform",
+-        "com.android.virt",
++    ],
++    visibility: [
++        "//external/rust/android-crates-io/crates/drm-ffi",
+     ],
+ }
+diff --git a/CleanSpec.mk b/CleanSpec.mk
+index 28a11db..aa1d752 100644
+--- a/CleanSpec.mk
++++ b/CleanSpec.mk
+@@ -2,3 +2,7 @@ $(call add-clean-step, rm -rf $(PRODUCT_OUT)/obj/include/libdrm)
+ $(call add-clean-step, rm -rf $(PRODUCT_OUT)/obj/include/freedreno)
+ $(call add-clean-step, rm -rf $(PRODUCT_OUT)/obj/SHARED_LIBRARIES/libdrm_*intermediates)
+ $(call add-clean-step, rm -rf $(PRODUCT_OUT)/obj/STATIC_LIBRARIES/libdrm_*intermediates)
++
++# libdrm is moved from /system to /vendor
++$(call add-clean-step, rm -rf $(PRODUCT_OUT)/system/lib/libdrm.so)
++$(call add-clean-step, rm -rf $(PRODUCT_OUT)/system/lib64/libdrm.so)
+diff --git a/LICENSE b/LICENSE
+new file mode 100644
+index 0000000..917b95c
+--- /dev/null
++++ b/LICENSE
+@@ -0,0 +1,40 @@
++libdrm is under MIT license.
++
++Permission is hereby granted, free of charge, to any person obtaining a
++copy of this software and associated documentation files (the "Software"),
++to deal in the Software without restriction, including without limitation
++the rights to use, copy, modify, merge, publish, distribute, sublicense,
++and/or sell copies of the Software, and to permit persons to whom the
++Software is furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included
++in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
++OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
++OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
++ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
++OTHER DEALINGS IN THE SOFTWARE.
++
++---------------------------------------------------------------------------
++intel/uthash.h
++
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are met:
++
++    * Redistributions of source code must retain the above copyright
++      notice, this list of conditions and the following disclaimer.
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
++IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
++TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
++PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
++OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
++LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
++NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+diff --git a/METADATA b/METADATA
+new file mode 100644
+index 0000000..994214f
+--- /dev/null
++++ b/METADATA
+@@ -0,0 +1,20 @@
++# This project was upgraded with external_updater.
++# Usage: tools/external_updater/updater.sh update external/libdrm
++# For more info, check https://cs.android.com/android/platform/superproject/main/+/main:tools/external_updater/README.md
++
++name: "libdrm"
++description: "libdrm Direct Rendering Manager library and headers"
++third_party {
++  license_type: NOTICE
++  last_upgrade_date {
++    year: 2024
++    month: 12
++    day: 4
++  }
++  identifier {
++    type: "Git"
++    value: "https://gitlab.freedesktop.org/mesa/drm.git"
++    version: "38ec7dbd4df3141441afafe5ac62dfc9df36a77e"
++    closest_version: "libdrm-2.4.124"
++  }
++}
+diff --git a/OWNERS b/OWNERS
+new file mode 100644
+index 0000000..3dd52ab
+--- /dev/null
++++ b/OWNERS
+@@ -0,0 +1,6 @@
++# Default code reviewers picked from top 3 or more developers.
++# Please update this list if you find better candidates.
++adelva@google.com
++john.stultz@linaro.org
++seanpaul@google.com
++include platform/system/core:/janitors/OWNERS #{LAST_RESORT_SUGGESTION}
+diff --git a/amdgpu/Android.bp b/amdgpu/Android.bp
+index 976f03e..94f5668 100644
+--- a/amdgpu/Android.bp
++++ b/amdgpu/Android.bp
+@@ -1,3 +1,12 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ build = ["Android.sources.bp"]
+ 
+ cc_library_shared {
+diff --git a/etnaviv/Android.bp b/etnaviv/Android.bp
+index 21deda9..d8d04af 100644
+--- a/etnaviv/Android.bp
++++ b/etnaviv/Android.bp
+@@ -1,3 +1,12 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ build = ["Android.sources.bp"]
+ 
+ cc_library_shared {
+diff --git a/etnaviv/etnaviv_priv.h b/etnaviv/etnaviv_priv.h
+index eef7f49..fd49b95 100644
+--- a/etnaviv/etnaviv_priv.h
++++ b/etnaviv/etnaviv_priv.h
+@@ -45,7 +45,7 @@
+ #include "util_double_list.h"
+ 
+ #include "etnaviv_drmif.h"
+-#include "etnaviv_drm.h"
++#include <drm/etnaviv_drm.h>
+ 
+ struct etna_bo_bucket {
+ 	uint32_t size;
+diff --git a/freedreno/Android.bp b/freedreno/Android.bp
+new file mode 100644
+index 0000000..ca7f3e2
+--- /dev/null
++++ b/freedreno/Android.bp
+@@ -0,0 +1,20 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
++build = ["Android.sources.bp"]
++
++cc_library_shared {
++    name: "libdrm_freedreno",
++    defaults: [
++        "libdrm_defaults",
++        "libdrm_freedreno_sources",
++    ],
++    vendor: true,
++    shared_libs: ["libdrm"],
++}
+diff --git a/freedreno/Android.sources.bp b/freedreno/Android.sources.bp
+new file mode 100644
+index 0000000..3c1ca31
+--- /dev/null
++++ b/freedreno/Android.sources.bp
+@@ -0,0 +1,16 @@
++// Autogenerated with Android.sources.bp.mk
++
++cc_defaults {
++    name: "libdrm_freedreno_sources",
++    srcs: [
++        "freedreno_device.c",
++        "freedreno_pipe.c",
++        "freedreno_ringbuffer.c",
++        "freedreno_bo.c",
++        "freedreno_bo_cache.c",
++        "msm/msm_bo.c",
++        "msm/msm_device.c",
++        "msm/msm_pipe.c",
++        "msm/msm_ringbuffer.c",
++    ],
++}
+diff --git a/gen_prebuilt_intermediates.sh b/gen_prebuilt_intermediates.sh
+new file mode 100755
+index 0000000..aad97ac
+--- /dev/null
++++ b/gen_prebuilt_intermediates.sh
+@@ -0,0 +1,2 @@
++#!/bin/bash
++python3 gen_table_fourcc.py include/drm/drm_fourcc.h generated_static_table_fourcc.h
+diff --git a/generated_static_table_fourcc.h b/generated_static_table_fourcc.h
+new file mode 100644
+index 0000000..a8d014d
+--- /dev/null
++++ b/generated_static_table_fourcc.h
+@@ -0,0 +1,49 @@
++/* AUTOMATICALLY GENERATED by gen_table_fourcc.py. You should modify
++   that script instead of adding here entries manually! */
++static const struct drmFormatModifierInfo drm_format_modifier_table[] = {
++    { DRM_MODIFIER_INVALID(NONE, INVALID_MODIFIER) },
++    { DRM_MODIFIER_LINEAR(NONE, LINEAR) },
++    { DRM_MODIFIER_INTEL(X_TILED, X_TILED) },
++    { DRM_MODIFIER_INTEL(Y_TILED, Y_TILED) },
++    { DRM_MODIFIER_INTEL(Yf_TILED, Yf_TILED) },
++    { DRM_MODIFIER_INTEL(Y_TILED_CCS, Y_TILED_CCS) },
++    { DRM_MODIFIER_INTEL(Yf_TILED_CCS, Yf_TILED_CCS) },
++    { DRM_MODIFIER_INTEL(Y_TILED_GEN12_RC_CCS, Y_TILED_GEN12_RC_CCS) },
++    { DRM_MODIFIER_INTEL(Y_TILED_GEN12_MC_CCS, Y_TILED_GEN12_MC_CCS) },
++    { DRM_MODIFIER_INTEL(Y_TILED_GEN12_RC_CCS_CC, Y_TILED_GEN12_RC_CCS_CC) },
++    { DRM_MODIFIER(SAMSUNG, 64_32_TILE, 64_32_TILE) },
++    { DRM_MODIFIER(SAMSUNG, 16_16_TILE, 16_16_TILE) },
++    { DRM_MODIFIER(QCOM, COMPRESSED, COMPRESSED) },
++    { DRM_MODIFIER(VIVANTE, TILED, TILED) },
++    { DRM_MODIFIER(VIVANTE, SUPER_TILED, SUPER_TILED) },
++    { DRM_MODIFIER(VIVANTE, SPLIT_TILED, SPLIT_TILED) },
++    { DRM_MODIFIER(VIVANTE, SPLIT_SUPER_TILED, SPLIT_SUPER_TILED) },
++    { DRM_MODIFIER(NVIDIA, TEGRA_TILED, TEGRA_TILED) },
++    { DRM_MODIFIER(NVIDIA, 16BX2_BLOCK_ONE_GOB, 16BX2_BLOCK_ONE_GOB) },
++    { DRM_MODIFIER(NVIDIA, 16BX2_BLOCK_TWO_GOB, 16BX2_BLOCK_TWO_GOB) },
++    { DRM_MODIFIER(NVIDIA, 16BX2_BLOCK_FOUR_GOB, 16BX2_BLOCK_FOUR_GOB) },
++    { DRM_MODIFIER(NVIDIA, 16BX2_BLOCK_EIGHT_GOB, 16BX2_BLOCK_EIGHT_GOB) },
++    { DRM_MODIFIER(NVIDIA, 16BX2_BLOCK_SIXTEEN_GOB, 16BX2_BLOCK_SIXTEEN_GOB) },
++    { DRM_MODIFIER(NVIDIA, 16BX2_BLOCK_THIRTYTWO_GOB, 16BX2_BLOCK_THIRTYTWO_GOB) },
++    { DRM_MODIFIER(BROADCOM, VC4_T_TILED, VC4_T_TILED) },
++    { DRM_MODIFIER(BROADCOM, SAND32, SAND32) },
++    { DRM_MODIFIER(BROADCOM, SAND64, SAND64) },
++    { DRM_MODIFIER(BROADCOM, SAND128, SAND128) },
++    { DRM_MODIFIER(BROADCOM, SAND256, SAND256) },
++    { DRM_MODIFIER(BROADCOM, UIF, UIF) },
++    { DRM_MODIFIER(ARM, 16X16_BLOCK_U_INTERLEAVED, 16X16_BLOCK_U_INTERLEAVED) },
++    { DRM_MODIFIER(ALLWINNER, TILED, TILED) },
++};
++static const struct drmFormatModifierVendorInfo drm_format_modifier_vendor_table[] = {
++    { DRM_FORMAT_MOD_VENDOR_NONE, "NONE" },
++    { DRM_FORMAT_MOD_VENDOR_INTEL, "INTEL" },
++    { DRM_FORMAT_MOD_VENDOR_AMD, "AMD" },
++    { DRM_FORMAT_MOD_VENDOR_NVIDIA, "NVIDIA" },
++    { DRM_FORMAT_MOD_VENDOR_SAMSUNG, "SAMSUNG" },
++    { DRM_FORMAT_MOD_VENDOR_QCOM, "QCOM" },
++    { DRM_FORMAT_MOD_VENDOR_VIVANTE, "VIVANTE" },
++    { DRM_FORMAT_MOD_VENDOR_BROADCOM, "BROADCOM" },
++    { DRM_FORMAT_MOD_VENDOR_ARM, "ARM" },
++    { DRM_FORMAT_MOD_VENDOR_ALLWINNER, "ALLWINNER" },
++    { DRM_FORMAT_MOD_VENDOR_AMLOGIC, "AMLOGIC" },
++};
+diff --git a/intel/Android.bp b/intel/Android.bp
+index 22713ac..7c82f1e 100644
+--- a/intel/Android.bp
++++ b/intel/Android.bp
+@@ -21,6 +21,16 @@
+ // IN THE SOFTWARE.
+ //
+ 
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-BSD
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ build = ["Android.sources.bp"]
+ 
+ cc_library_shared {
+diff --git a/libdrm_macros.h b/libdrm_macros.h
+index 0dca827..5caaa80 100644
+--- a/libdrm_macros.h
++++ b/libdrm_macros.h
+@@ -45,7 +45,7 @@
+ 
+ #include <sys/mman.h>
+ 
+-#if defined(ANDROID) && !defined(__LP64__)
++#if defined(__BIONIC__) && !defined(__LP64__)
+ #include <errno.h> /* for EINVAL */
+ 
+ static inline void *drm_mmap(void *addr, size_t length, int prot, int flags,
+diff --git a/libkms/Android.bp b/libkms/Android.bp
+new file mode 100644
+index 0000000..d46bab4
+--- /dev/null
++++ b/libkms/Android.bp
+@@ -0,0 +1,24 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
++build = ["Android.sources.bp"]
++
++cc_library_shared {
++    name: "libkms",
++    defaults: [
++        "libdrm_defaults",
++        "libkms_sources",
++        "libkms_vmwgfx_sources",
++        "libkms_intel_sources",
++        "libkms_nouveau_sources",
++        "libkms_radeon_sources",
++    ],
++    vendor: true,
++    shared_libs: ["libdrm"],
++}
+diff --git a/libkms/Android.sources.bp b/libkms/Android.sources.bp
+new file mode 100644
+index 0000000..5582f23
+--- /dev/null
++++ b/libkms/Android.sources.bp
+@@ -0,0 +1,38 @@
++// Autogenerated with Android.sources.bp.mk
++
++cc_defaults {
++    name: "libkms_sources",
++    srcs: [
++        "linux.c",
++        "dumb.c",
++        "api.c",
++    ],
++}
++
++cc_defaults {
++    name: "libkms_vmwgfx_sources",
++    srcs: [
++        "vmwgfx.c",
++    ],
++}
++
++cc_defaults {
++    name: "libkms_intel_sources",
++    srcs: [
++        "intel.c",
++    ],
++}
++
++cc_defaults {
++    name: "libkms_nouveau_sources",
++    srcs: [
++        "nouveau.c",
++    ],
++}
++
++cc_defaults {
++    name: "libkms_radeon_sources",
++    srcs: [
++        "radeon.c",
++    ],
++}
+diff --git a/libkms/Makefile.sources b/libkms/Makefile.sources
+new file mode 100644
+index 0000000..3191f51
+--- /dev/null
++++ b/libkms/Makefile.sources
+@@ -0,0 +1,23 @@
++LIBKMS_FILES := \
++	internal.h \
++	linux.c \
++	dumb.c \
++	api.c
++
++LIBKMS_VMWGFX_FILES := \
++	vmwgfx.c
++
++LIBKMS_INTEL_FILES := \
++	intel.c
++
++LIBKMS_NOUVEAU_FILES := \
++	nouveau.c
++
++LIBKMS_RADEON_FILES := \
++	radeon.c
++
++LIBKMS_EXYNOS_FILES := \
++	exynos.c
++
++LIBKMS_H_FILES := \
++	libkms.h
+diff --git a/libkms/api.c b/libkms/api.c
+new file mode 100644
+index 0000000..caca1a8
+--- /dev/null
++++ b/libkms/api.c
+@@ -0,0 +1,139 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++
++#include <errno.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "libdrm_macros.h"
++#include "internal.h"
++
++drm_public int kms_create(int fd, struct kms_driver **out)
++{
++	return linux_create(fd, out);
++}
++
++drm_public int kms_get_prop(struct kms_driver *kms, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_BO_TYPE:
++		break;
++	default:
++		return -EINVAL;
++	}
++	return kms->get_prop(kms, key, out);
++}
++
++drm_public int kms_destroy(struct kms_driver **kms)
++{
++	if (!(*kms))
++		return 0;
++
++	free(*kms);
++	*kms = NULL;
++	return 0;
++}
++
++drm_public int kms_bo_create(struct kms_driver *kms, const unsigned *attr, struct kms_bo **out)
++{
++	unsigned width = 0;
++	unsigned height = 0;
++	enum kms_bo_type type = KMS_BO_TYPE_SCANOUT_X8R8G8B8;
++	int i;
++
++	for (i = 0; attr[i];) {
++		unsigned key = attr[i++];
++		unsigned value = attr[i++];
++
++		switch (key) {
++		case KMS_WIDTH:
++			width = value;
++			break;
++		case KMS_HEIGHT:
++			height = value;
++			break;
++		case KMS_BO_TYPE:
++			type = value;
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	if (width == 0 || height == 0)
++		return -EINVAL;
++
++	/* XXX sanity check type */
++
++	if (type == KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8 &&
++	    (width != 64 || height != 64))
++		return -EINVAL;
++
++	return kms->bo_create(kms, width, height, type, attr, out);
++}
++
++drm_public int kms_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_PITCH:
++		*out = bo->pitch;
++		break;
++	case KMS_HANDLE:
++		*out = bo->handle;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++drm_public int kms_bo_map(struct kms_bo *bo, void **out)
++{
++	return bo->kms->bo_map(bo, out);
++}
++
++drm_public int kms_bo_unmap(struct kms_bo *bo)
++{
++	return bo->kms->bo_unmap(bo);
++}
++
++drm_public int kms_bo_destroy(struct kms_bo **bo)
++{
++	int ret;
++
++	if (!(*bo))
++		return 0;
++
++	ret = (*bo)->kms->bo_destroy(*bo);
++	if (ret)
++		return ret;
++
++	*bo = NULL;
++	return 0;
++}
+diff --git a/libkms/dumb.c b/libkms/dumb.c
+new file mode 100644
+index 0000000..17efc10
+--- /dev/null
++++ b/libkms/dumb.c
+@@ -0,0 +1,216 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "internal.h"
++
++#include <sys/ioctl.h>
++#include "xf86drm.h"
++#include "libdrm_macros.h"
++
++struct dumb_bo
++{
++	struct kms_bo base;
++	unsigned map_count;
++};
++
++static int
++dumb_get_prop(struct kms_driver *kms, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_BO_TYPE:
++		*out = KMS_BO_TYPE_SCANOUT_X8R8G8B8 | KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8;
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int
++dumb_destroy(struct kms_driver *kms)
++{
++	free(kms);
++	return 0;
++}
++
++static int
++dumb_bo_create(struct kms_driver *kms,
++		 const unsigned width, const unsigned height,
++		 const enum kms_bo_type type, const unsigned *attr,
++		 struct kms_bo **out)
++{
++	struct drm_mode_create_dumb arg;
++	struct dumb_bo *bo;
++	int i, ret;
++
++	for (i = 0; attr[i]; i += 2) {
++		switch (attr[i]) {
++		case KMS_WIDTH:
++		case KMS_HEIGHT:
++			break;
++		case KMS_BO_TYPE:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	bo = calloc(1, sizeof(*bo));
++	if (!bo)
++		return -ENOMEM;
++
++	memset(&arg, 0, sizeof(arg));
++
++	/* All BO_TYPE currently are 32bpp formats */
++	arg.bpp = 32;
++	arg.width = width;
++	arg.height = height;
++
++	ret = drmIoctl(kms->fd, DRM_IOCTL_MODE_CREATE_DUMB, &arg);
++	if (ret)
++		goto err_free;
++
++	bo->base.kms = kms;
++	bo->base.handle = arg.handle;
++	bo->base.size = arg.size;
++	bo->base.pitch = arg.pitch;
++
++	*out = &bo->base;
++
++	return 0;
++
++err_free:
++	free(bo);
++	return ret;
++}
++
++static int
++dumb_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out)
++{
++	switch (key) {
++	default:
++		return -EINVAL;
++	}
++}
++
++static int
++dumb_bo_map(struct kms_bo *_bo, void **out)
++{
++	struct dumb_bo *bo = (struct dumb_bo *)_bo;
++	struct drm_mode_map_dumb arg;
++	void *map = NULL;
++	int ret;
++
++	if (bo->base.ptr) {
++		bo->map_count++;
++		*out = bo->base.ptr;
++		return 0;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmIoctl(bo->base.kms->fd, DRM_IOCTL_MODE_MAP_DUMB, &arg);
++	if (ret)
++		return ret;
++
++	map = drm_mmap(0, bo->base.size, PROT_READ | PROT_WRITE, MAP_SHARED, bo->base.kms->fd, arg.offset);
++	if (map == MAP_FAILED)
++		return -errno;
++
++	bo->base.ptr = map;
++	bo->map_count++;
++	*out = bo->base.ptr;
++
++	return 0;
++}
++
++static int
++dumb_bo_unmap(struct kms_bo *_bo)
++{
++	struct dumb_bo *bo = (struct dumb_bo *)_bo;
++	bo->map_count--;
++	return 0;
++}
++
++static int
++dumb_bo_destroy(struct kms_bo *_bo)
++{
++	struct dumb_bo *bo = (struct dumb_bo *)_bo;
++	struct drm_mode_destroy_dumb arg;
++	int ret;
++
++	if (bo->base.ptr) {
++		/* XXX Sanity check map_count */
++		drm_munmap(bo->base.ptr, bo->base.size);
++		bo->base.ptr = NULL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmIoctl(bo->base.kms->fd, DRM_IOCTL_MODE_DESTROY_DUMB, &arg);
++	if (ret)
++		return -errno;
++
++	free(bo);
++	return 0;
++}
++
++drm_private int
++dumb_create(int fd, struct kms_driver **out)
++{
++	struct kms_driver *kms;
++	int ret;
++	uint64_t cap = 0;
++
++	ret = drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &cap);
++	if (ret || cap == 0)
++		return -EINVAL;
++
++	kms = calloc(1, sizeof(*kms));
++	if (!kms)
++		return -ENOMEM;
++
++	kms->fd = fd;
++
++	kms->bo_create = dumb_bo_create;
++	kms->bo_map = dumb_bo_map;
++	kms->bo_unmap = dumb_bo_unmap;
++	kms->bo_get_prop = dumb_bo_get_prop;
++	kms->bo_destroy = dumb_bo_destroy;
++	kms->get_prop = dumb_get_prop;
++	kms->destroy = dumb_destroy;
++	*out = kms;
++
++	return 0;
++}
+diff --git a/libkms/exynos.c b/libkms/exynos.c
+new file mode 100644
+index 0000000..ef64a66
+--- /dev/null
++++ b/libkms/exynos.c
+@@ -0,0 +1,220 @@
++/* exynos.c
++ *
++ * Copyright 2009 Samsung Electronics Co., Ltd.
++ * Authors:
++ *	SooChan Lim <sc1.lim@samsung.com>
++ *      Sangjin LEE <lsj119@samsung.com>
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
++ * and/or sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the next
++ * paragraph) shall be included in all copies or substantial portions of the
++ * Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++ * SOFTWARE.
++ */
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "internal.h"
++
++#include <sys/mman.h>
++#include <sys/ioctl.h>
++#include "xf86drm.h"
++
++#include "libdrm_macros.h"
++#include "exynos_drm.h"
++
++struct exynos_bo
++{
++	struct kms_bo base;
++	unsigned map_count;
++};
++
++static int
++exynos_get_prop(struct kms_driver *kms, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_BO_TYPE:
++		*out = KMS_BO_TYPE_SCANOUT_X8R8G8B8 | KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8;
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int
++exynos_destroy(struct kms_driver *kms)
++{
++	free(kms);
++	return 0;
++}
++
++static int
++exynos_bo_create(struct kms_driver *kms,
++		 const unsigned width, const unsigned height,
++		 const enum kms_bo_type type, const unsigned *attr,
++		 struct kms_bo **out)
++{
++	struct drm_exynos_gem_create arg;
++	unsigned size, pitch;
++	struct exynos_bo *bo;
++	int i, ret;
++
++	for (i = 0; attr[i]; i += 2) {
++		switch (attr[i]) {
++		case KMS_WIDTH:
++		case KMS_HEIGHT:
++		case KMS_BO_TYPE:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	bo = calloc(1, sizeof(*bo));
++	if (!bo)
++		return -ENOMEM;
++
++	if (type == KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8) {
++		pitch = 64 * 4;
++		size = 64 * 64 * 4;
++	} else if (type == KMS_BO_TYPE_SCANOUT_X8R8G8B8) {
++		pitch = width * 4;
++		pitch = (pitch + 512 - 1) & ~(512 - 1);
++		size = pitch * ((height + 4 - 1) & ~(4 - 1));
++	} else {
++		ret = -EINVAL;
++		goto err_free;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.size = size;
++
++	ret = drmCommandWriteRead(kms->fd, DRM_EXYNOS_GEM_CREATE, &arg, sizeof(arg));
++	if (ret)
++		goto err_free;
++
++	bo->base.kms = kms;
++	bo->base.handle = arg.handle;
++	bo->base.size = size;
++	bo->base.pitch = pitch;
++
++	*out = &bo->base;
++
++	return 0;
++
++err_free:
++	free(bo);
++	return ret;
++}
++
++static int
++exynos_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out)
++{
++	switch (key) {
++	default:
++		return -EINVAL;
++	}
++}
++
++static int
++exynos_bo_map(struct kms_bo *_bo, void **out)
++{
++	struct exynos_bo *bo = (struct exynos_bo *)_bo;
++	struct drm_mode_map_dumb arg;
++	void *map = NULL;
++	int ret;
++
++	if (bo->base.ptr) {
++		bo->map_count++;
++		*out = bo->base.ptr;
++		return 0;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmIoctl(bo->base.kms->fd, DRM_IOCTL_MODE_MAP_DUMB, &arg);
++	if (ret)
++		return ret;
++
++	map = drm_mmap(0, bo->base.size, PROT_READ | PROT_WRITE, MAP_SHARED, bo->base.kms->fd, arg.offset);
++	if (map == MAP_FAILED)
++		return -errno;
++
++	bo->base.ptr = map;
++	bo->map_count++;
++	*out = bo->base.ptr;
++
++	return 0;
++}
++
++static int
++exynos_bo_unmap(struct kms_bo *_bo)
++{
++	struct exynos_bo *bo = (struct exynos_bo *)_bo;
++	bo->map_count--;
++	return 0;
++}
++
++static int
++exynos_bo_destroy(struct kms_bo *_bo)
++{
++	struct exynos_bo *bo = (struct exynos_bo *)_bo;
++	struct drm_gem_close arg;
++	int ret;
++
++	if (bo->base.ptr) {
++		/* XXX Sanity check map_count */
++		munmap(bo->base.ptr, bo->base.size);
++		bo->base.ptr = NULL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmIoctl(bo->base.kms->fd, DRM_IOCTL_GEM_CLOSE, &arg);
++	if (ret)
++		return -errno;
++
++	free(bo);
++	return 0;
++}
++
++drm_private int
++exynos_create(int fd, struct kms_driver **out)
++{
++	struct kms_driver *kms;
++
++	kms = calloc(1, sizeof(*kms));
++	if (!kms)
++		return -ENOMEM;
++
++	kms->fd = fd;
++
++	kms->bo_create = exynos_bo_create;
++	kms->bo_map = exynos_bo_map;
++	kms->bo_unmap = exynos_bo_unmap;
++	kms->bo_get_prop = exynos_bo_get_prop;
++	kms->bo_destroy = exynos_bo_destroy;
++	kms->get_prop = exynos_get_prop;
++	kms->destroy = exynos_destroy;
++	*out = kms;
++
++	return 0;
++}
+diff --git a/libkms/intel.c b/libkms/intel.c
+new file mode 100644
+index 0000000..859e7a0
+--- /dev/null
++++ b/libkms/intel.c
+@@ -0,0 +1,236 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "internal.h"
++
++#include <sys/ioctl.h>
++#include "xf86drm.h"
++#include "libdrm_macros.h"
++
++#include "i915_drm.h"
++
++struct intel_bo
++{
++	struct kms_bo base;
++	unsigned map_count;
++};
++
++static int
++intel_get_prop(struct kms_driver *kms, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_BO_TYPE:
++		*out = KMS_BO_TYPE_SCANOUT_X8R8G8B8 | KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8;
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int
++intel_destroy(struct kms_driver *kms)
++{
++	free(kms);
++	return 0;
++}
++
++static int
++intel_bo_create(struct kms_driver *kms,
++		 const unsigned width, const unsigned height,
++		 const enum kms_bo_type type, const unsigned *attr,
++		 struct kms_bo **out)
++{
++	struct drm_i915_gem_create arg;
++	unsigned size, pitch;
++	struct intel_bo *bo;
++	int i, ret;
++
++	for (i = 0; attr[i]; i += 2) {
++		switch (attr[i]) {
++		case KMS_WIDTH:
++		case KMS_HEIGHT:
++		case KMS_BO_TYPE:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	bo = calloc(1, sizeof(*bo));
++	if (!bo)
++		return -ENOMEM;
++
++	if (type == KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8) {
++		pitch = 64 * 4;
++		size = 64 * 64 * 4;
++	} else if (type == KMS_BO_TYPE_SCANOUT_X8R8G8B8) {
++		pitch = width * 4;
++		pitch = (pitch + 512 - 1) & ~(512 - 1);
++		size = pitch * ((height + 4 - 1) & ~(4 - 1));
++	} else {
++		free(bo);
++		return -EINVAL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.size = size;
++
++	ret = drmCommandWriteRead(kms->fd, DRM_I915_GEM_CREATE, &arg, sizeof(arg));
++	if (ret)
++		goto err_free;
++
++	bo->base.kms = kms;
++	bo->base.handle = arg.handle;
++	bo->base.size = size;
++	bo->base.pitch = pitch;
++
++	*out = &bo->base;
++	if (type == KMS_BO_TYPE_SCANOUT_X8R8G8B8 && pitch > 512) {
++		struct drm_i915_gem_set_tiling tile;
++
++		memset(&tile, 0, sizeof(tile));
++		tile.handle = bo->base.handle;
++		tile.tiling_mode = I915_TILING_X;
++		tile.stride = bo->base.pitch;
++
++		ret = drmCommandWriteRead(kms->fd, DRM_I915_GEM_SET_TILING, &tile, sizeof(tile));
++#if 0
++		if (ret) {
++			kms_bo_destroy(out);
++			return ret;
++		}
++#endif
++	}
++
++	return 0;
++
++err_free:
++	free(bo);
++	return ret;
++}
++
++static int
++intel_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out)
++{
++	switch (key) {
++	default:
++		return -EINVAL;
++	}
++}
++
++static int
++intel_bo_map(struct kms_bo *_bo, void **out)
++{
++	struct intel_bo *bo = (struct intel_bo *)_bo;
++	struct drm_i915_gem_mmap_gtt arg;
++	void *map = NULL;
++	int ret;
++
++	if (bo->base.ptr) {
++		bo->map_count++;
++		*out = bo->base.ptr;
++		return 0;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmCommandWriteRead(bo->base.kms->fd, DRM_I915_GEM_MMAP_GTT, &arg, sizeof(arg));
++	if (ret)
++		return ret;
++
++	map = drm_mmap(0, bo->base.size, PROT_READ | PROT_WRITE, MAP_SHARED, bo->base.kms->fd, arg.offset);
++	if (map == MAP_FAILED)
++		return -errno;
++
++	bo->base.ptr = map;
++	bo->map_count++;
++	*out = bo->base.ptr;
++
++	return 0;
++}
++
++static int
++intel_bo_unmap(struct kms_bo *_bo)
++{
++	struct intel_bo *bo = (struct intel_bo *)_bo;
++	bo->map_count--;
++	return 0;
++}
++
++static int
++intel_bo_destroy(struct kms_bo *_bo)
++{
++	struct intel_bo *bo = (struct intel_bo *)_bo;
++	struct drm_gem_close arg;
++	int ret;
++
++	if (bo->base.ptr) {
++		/* XXX Sanity check map_count */
++		drm_munmap(bo->base.ptr, bo->base.size);
++		bo->base.ptr = NULL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmIoctl(bo->base.kms->fd, DRM_IOCTL_GEM_CLOSE, &arg);
++	if (ret)
++		return -errno;
++
++	free(bo);
++	return 0;
++}
++
++drm_private int
++intel_create(int fd, struct kms_driver **out)
++{
++	struct kms_driver *kms;
++
++	kms = calloc(1, sizeof(*kms));
++	if (!kms)
++		return -ENOMEM;
++
++	kms->fd = fd;
++
++	kms->bo_create = intel_bo_create;
++	kms->bo_map = intel_bo_map;
++	kms->bo_unmap = intel_bo_unmap;
++	kms->bo_get_prop = intel_bo_get_prop;
++	kms->bo_destroy = intel_bo_destroy;
++	kms->get_prop = intel_get_prop;
++	kms->destroy = intel_destroy;
++	*out = kms;
++
++	return 0;
++}
+diff --git a/libkms/internal.h b/libkms/internal.h
+new file mode 100644
+index 0000000..8b386db
+--- /dev/null
++++ b/libkms/internal.h
+@@ -0,0 +1,80 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++
++#ifndef INTERNAL_H_
++#define INTERNAL_H_
++
++#include "libdrm_macros.h"
++#include "libkms.h"
++
++struct kms_driver
++{
++	int (*get_prop)(struct kms_driver *kms, const unsigned key,
++			unsigned *out);
++	int (*destroy)(struct kms_driver *kms);
++
++	int (*bo_create)(struct kms_driver *kms,
++			 unsigned width,
++			 unsigned height,
++			 enum kms_bo_type type,
++			 const unsigned *attr,
++			 struct kms_bo **out);
++	int (*bo_get_prop)(struct kms_bo *bo, const unsigned key,
++			   unsigned *out);
++	int (*bo_map)(struct kms_bo *bo, void **out);
++	int (*bo_unmap)(struct kms_bo *bo);
++	int (*bo_destroy)(struct kms_bo *bo);
++
++	int fd;
++};
++
++struct kms_bo
++{
++	struct kms_driver *kms;
++	void *ptr;
++	size_t size;
++	size_t offset;
++	size_t pitch;
++	unsigned handle;
++};
++
++drm_private int linux_create(int fd, struct kms_driver **out);
++
++drm_private int vmwgfx_create(int fd, struct kms_driver **out);
++
++drm_private int intel_create(int fd, struct kms_driver **out);
++
++drm_private int dumb_create(int fd, struct kms_driver **out);
++
++drm_private int nouveau_create(int fd, struct kms_driver **out);
++
++drm_private int radeon_create(int fd, struct kms_driver **out);
++
++drm_private int exynos_create(int fd, struct kms_driver **out);
++
++#endif
+diff --git a/libkms/kms-symbols.txt b/libkms/kms-symbols.txt
+new file mode 100644
+index 0000000..e0ba8c9
+--- /dev/null
++++ b/libkms/kms-symbols.txt
+@@ -0,0 +1,8 @@
++kms_bo_create
++kms_bo_destroy
++kms_bo_get_prop
++kms_bo_map
++kms_bo_unmap
++kms_create
++kms_destroy
++kms_get_prop
+diff --git a/libkms/libkms.h b/libkms/libkms.h
+new file mode 100644
+index 0000000..930a2bf
+--- /dev/null
++++ b/libkms/libkms.h
+@@ -0,0 +1,82 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++
++#ifndef _LIBKMS_H_
++#define _LIBKMS_H_
++
++#if defined(__cplusplus)
++extern "C" {
++#endif
++
++/**
++ * \file
++ *
++ */
++
++struct kms_driver;
++struct kms_bo;
++
++enum kms_attrib
++{
++	KMS_TERMINATE_PROP_LIST,
++#define KMS_TERMINATE_PROP_LIST KMS_TERMINATE_PROP_LIST
++	KMS_BO_TYPE,
++#define KMS_BO_TYPE KMS_BO_TYPE
++	KMS_WIDTH,
++#define KMS_WIDTH KMS_WIDTH
++	KMS_HEIGHT,
++#define KMS_HEIGHT KMS_HEIGHT
++	KMS_PITCH,
++#define KMS_PITCH KMS_PITCH
++	KMS_HANDLE,
++#define KMS_HANDLE KMS_HANDLE
++};
++
++enum kms_bo_type
++{
++	KMS_BO_TYPE_SCANOUT_X8R8G8B8 = (1 << 0),
++#define KMS_BO_TYPE_SCANOUT_X8R8G8B8 KMS_BO_TYPE_SCANOUT_X8R8G8B8
++	KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8 =  (1 << 1),
++#define KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8 KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8
++};
++
++int kms_create(int fd, struct kms_driver **out);
++int kms_get_prop(struct kms_driver *kms, unsigned key, unsigned *out);
++int kms_destroy(struct kms_driver **kms);
++
++int kms_bo_create(struct kms_driver *kms, const unsigned *attr, struct kms_bo **out);
++int kms_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out);
++int kms_bo_map(struct kms_bo *bo, void **out);
++int kms_bo_unmap(struct kms_bo *bo);
++int kms_bo_destroy(struct kms_bo **bo);
++
++#if defined(__cplusplus)
++};
++#endif
++
++#endif
+diff --git a/libkms/libkms.pc.in b/libkms/libkms.pc.in
+new file mode 100644
+index 0000000..7c60429
+--- /dev/null
++++ b/libkms/libkms.pc.in
+@@ -0,0 +1,11 @@
++prefix=@prefix@
++exec_prefix=@exec_prefix@
++libdir=@libdir@
++includedir=@includedir@
++
++Name: libkms
++Description: Library that abstracts away the different mm interface for kernel drivers
++Version: 1.0.0
++Libs: -L${libdir} -lkms
++Cflags: -I${includedir}/libkms
++Requires.private: libdrm
+diff --git a/libkms/linux.c b/libkms/linux.c
+new file mode 100644
+index 0000000..5620505
+--- /dev/null
++++ b/libkms/linux.c
+@@ -0,0 +1,147 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++/*
++ * Thanks to krh and jcristau for the tips on
++ * going from fd to pci id via fstat and udev.
++ */
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <xf86drm.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++#ifdef MAJOR_IN_MKDEV
++#include <sys/mkdev.h>
++#endif
++#ifdef MAJOR_IN_SYSMACROS
++#include <sys/sysmacros.h>
++#endif
++
++#include "libdrm_macros.h"
++#include "internal.h"
++
++#define PATH_SIZE 512
++
++static int
++linux_name_from_sysfs(int fd, char **out)
++{
++	char path[PATH_SIZE+1] = ""; /* initialize to please valgrind */
++	char link[PATH_SIZE+1] = "";
++	struct stat buffer;
++	unsigned maj, min;
++	char* slash_name;
++	int ret;
++
++	/* 
++	 * Inside the sysfs directory for the device there is a symlink
++	 * to the directory representing the driver module, that path
++	 * happens to hold the name of the driver.
++	 *
++	 * So lets get the symlink for the drm device. Then read the link
++	 * and filter out the last directory which happens to be the name
++	 * of the driver, which we can use to load the correct interface.
++	 *
++	 * Thanks to Ray Strode of Plymouth for the code.
++	 */
++
++	ret = fstat(fd, &buffer);
++	if (ret)
++		return -EINVAL;
++
++	if (!S_ISCHR(buffer.st_mode))
++		return -EINVAL;
++
++	maj = major(buffer.st_rdev);
++	min = minor(buffer.st_rdev);
++
++	snprintf(path, PATH_SIZE, "/sys/dev/char/%d:%d/device/driver", maj, min);
++
++	if (readlink(path, link, PATH_SIZE) < 0)
++		return -EINVAL;
++
++	/* link looks something like this: ../../../bus/pci/drivers/intel */
++	slash_name = strrchr(link, '/');
++	if (!slash_name)
++		return -EINVAL;
++
++	/* copy name and at the same time remove the slash */
++	*out = strdup(slash_name + 1);
++	return 0;
++}
++
++static int
++linux_from_sysfs(int fd, struct kms_driver **out)
++{
++	char *name;
++	int ret;
++
++	ret = linux_name_from_sysfs(fd, &name);
++	if (ret)
++		return ret;
++
++#if HAVE_INTEL
++	if (!strcmp(name, "intel"))
++		ret = intel_create(fd, out);
++	else
++#endif
++#if HAVE_VMWGFX
++	if (!strcmp(name, "vmwgfx"))
++		ret = vmwgfx_create(fd, out);
++	else
++#endif
++#if HAVE_NOUVEAU
++	if (!strcmp(name, "nouveau"))
++		ret = nouveau_create(fd, out);
++	else
++#endif
++#if HAVE_RADEON
++	if (!strcmp(name, "radeon"))
++		ret = radeon_create(fd, out);
++	else
++#endif
++#if HAVE_EXYNOS
++	if (!strcmp(name, "exynos"))
++		ret = exynos_create(fd, out);
++	else
++#endif
++		ret = -ENOSYS;
++
++	free(name);
++	return ret;
++}
++
++drm_private int
++linux_create(int fd, struct kms_driver **out)
++{
++	if (!dumb_create(fd, out))
++		return 0;
++
++	return linux_from_sysfs(fd, out);
++}
+diff --git a/libkms/meson.build b/libkms/meson.build
+new file mode 100644
+index 0000000..e2adaea
+--- /dev/null
++++ b/libkms/meson.build
+@@ -0,0 +1,81 @@
++# Copyright © 2017-2018 Intel Corporation
++
++# Permission is hereby granted, free of charge, to any person obtaining a copy
++# of this software and associated documentation files (the "Software"), to deal
++# in the Software without restriction, including without limitation the rights
++# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++# copies of the Software, and to permit persons to whom the Software is
++# furnished to do so, subject to the following conditions:
++
++# The above copyright notice and this permission notice shall be included in
++# all copies or substantial portions of the Software.
++
++# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++# SOFTWARE.
++
++libkms_include = [inc_root, inc_drm]
++files_libkms = files(
++  'linux.c',
++  'dumb.c',
++  'api.c',
++)
++if with_vmwgfx
++  files_libkms += files('vmwgfx.c')
++endif
++if with_intel
++  files_libkms += files('intel.c')
++endif
++if with_nouveau
++  files_libkms += files('nouveau.c')
++endif
++if with_radeon
++  files_libkms += files('radeon.c')
++endif
++if with_exynos
++  files_libkms += files('exynos.c')
++  libkms_include += include_directories('../exynos')
++endif
++
++libkms = library(
++  'kms',
++  [files_libkms, config_file],
++  c_args : libdrm_c_args,
++  include_directories : libkms_include,
++  link_with : libdrm,
++  version : '1.0.0',
++  install : true,
++)
++
++ext_libkms = declare_dependency(
++  link_with : [libdrm, libkms],
++  include_directories : [libkms_include],
++)
++
++if meson.version().version_compare('>= 0.54.0')
++  meson.override_dependency('kms', ext_libkms)
++endif
++
++install_headers('libkms.h', subdir : 'libkms')
++
++pkg.generate(
++  libkms,
++  name : 'libkms',
++  subdirs : ['libkms'],
++  version : '1.0.0',
++  description : 'Library that abstracts away the different mm interfaces for kernel drivers',
++)
++
++test(
++  'kms-symbols-check',
++  symbols_check,
++  args : [
++    '--lib', libkms,
++    '--symbols-file', files('kms-symbols.txt'),
++    '--nm', prog_nm.path(),
++  ],
++)
+diff --git a/libkms/nouveau.c b/libkms/nouveau.c
+new file mode 100644
+index 0000000..7fe23db
+--- /dev/null
++++ b/libkms/nouveau.c
+@@ -0,0 +1,218 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "internal.h"
++
++#include <sys/ioctl.h>
++#include "xf86drm.h"
++#include "libdrm_macros.h"
++
++#include "nouveau_drm.h"
++
++struct nouveau_bo
++{
++	struct kms_bo base;
++	uint64_t map_handle;
++	unsigned map_count;
++};
++
++static int
++nouveau_get_prop(struct kms_driver *kms, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_BO_TYPE:
++		*out = KMS_BO_TYPE_SCANOUT_X8R8G8B8 | KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8;
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int
++nouveau_destroy(struct kms_driver *kms)
++{
++	free(kms);
++	return 0;
++}
++
++static int
++nouveau_bo_create(struct kms_driver *kms,
++		 const unsigned width, const unsigned height,
++		 const enum kms_bo_type type, const unsigned *attr,
++		 struct kms_bo **out)
++{
++	struct drm_nouveau_gem_new arg;
++	unsigned size, pitch;
++	struct nouveau_bo *bo;
++	int i, ret;
++
++	for (i = 0; attr[i]; i += 2) {
++		switch (attr[i]) {
++		case KMS_WIDTH:
++		case KMS_HEIGHT:
++		case KMS_BO_TYPE:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	bo = calloc(1, sizeof(*bo));
++	if (!bo)
++		return -ENOMEM;
++
++	if (type == KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8) {
++		pitch = 64 * 4;
++		size = 64 * 64 * 4;
++	} else if (type == KMS_BO_TYPE_SCANOUT_X8R8G8B8) {
++		pitch = width * 4;
++		pitch = (pitch + 512 - 1) & ~(512 - 1);
++		size = pitch * height;
++	} else {
++		free(bo);
++		return -EINVAL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.info.size = size;
++	arg.info.domain = NOUVEAU_GEM_DOMAIN_MAPPABLE | NOUVEAU_GEM_DOMAIN_VRAM;
++	arg.info.tile_mode = 0;
++	arg.info.tile_flags = 0;
++	arg.align = 512;
++	arg.channel_hint = 0;
++
++	ret = drmCommandWriteRead(kms->fd, DRM_NOUVEAU_GEM_NEW, &arg, sizeof(arg));
++	if (ret)
++		goto err_free;
++
++	bo->base.kms = kms;
++	bo->base.handle = arg.info.handle;
++	bo->base.size = size;
++	bo->base.pitch = pitch;
++	bo->map_handle = arg.info.map_handle;
++
++	*out = &bo->base;
++
++	return 0;
++
++err_free:
++	free(bo);
++	return ret;
++}
++
++static int
++nouveau_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out)
++{
++	switch (key) {
++	default:
++		return -EINVAL;
++	}
++}
++
++static int
++nouveau_bo_map(struct kms_bo *_bo, void **out)
++{
++	struct nouveau_bo *bo = (struct nouveau_bo *)_bo;
++	void *map = NULL;
++
++	if (bo->base.ptr) {
++		bo->map_count++;
++		*out = bo->base.ptr;
++		return 0;
++	}
++
++	map = drm_mmap(0, bo->base.size, PROT_READ | PROT_WRITE, MAP_SHARED, bo->base.kms->fd, bo->map_handle);
++	if (map == MAP_FAILED)
++		return -errno;
++
++	bo->base.ptr = map;
++	bo->map_count++;
++	*out = bo->base.ptr;
++
++	return 0;
++}
++
++static int
++nouveau_bo_unmap(struct kms_bo *_bo)
++{
++	struct nouveau_bo *bo = (struct nouveau_bo *)_bo;
++	bo->map_count--;
++	return 0;
++}
++
++static int
++nouveau_bo_destroy(struct kms_bo *_bo)
++{
++	struct nouveau_bo *bo = (struct nouveau_bo *)_bo;
++	struct drm_gem_close arg;
++	int ret;
++
++	if (bo->base.ptr) {
++		/* XXX Sanity check map_count */
++		drm_munmap(bo->base.ptr, bo->base.size);
++		bo->base.ptr = NULL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmIoctl(bo->base.kms->fd, DRM_IOCTL_GEM_CLOSE, &arg);
++	if (ret)
++		return -errno;
++
++	free(bo);
++	return 0;
++}
++
++drm_private int
++nouveau_create(int fd, struct kms_driver **out)
++{
++	struct kms_driver *kms;
++
++	kms = calloc(1, sizeof(*kms));
++	if (!kms)
++		return -ENOMEM;
++
++	kms->fd = fd;
++
++	kms->bo_create = nouveau_bo_create;
++	kms->bo_map = nouveau_bo_map;
++	kms->bo_unmap = nouveau_bo_unmap;
++	kms->bo_get_prop = nouveau_bo_get_prop;
++	kms->bo_destroy = nouveau_bo_destroy;
++	kms->get_prop = nouveau_get_prop;
++	kms->destroy = nouveau_destroy;
++	*out = kms;
++
++	return 0;
++}
+diff --git a/libkms/radeon.c b/libkms/radeon.c
+new file mode 100644
+index 0000000..2cb2b11
+--- /dev/null
++++ b/libkms/radeon.c
+@@ -0,0 +1,239 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "internal.h"
++
++#include <sys/ioctl.h>
++#include "xf86drm.h"
++#include "libdrm_macros.h"
++
++#include "radeon_drm.h"
++
++
++#define ALIGNMENT 512
++
++struct radeon_bo
++{
++	struct kms_bo base;
++	unsigned map_count;
++};
++
++static int
++radeon_get_prop(struct kms_driver *kms, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_BO_TYPE:
++		*out = KMS_BO_TYPE_SCANOUT_X8R8G8B8 | KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8;
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int
++radeon_destroy(struct kms_driver *kms)
++{
++	free(kms);
++	return 0;
++}
++
++static int
++radeon_bo_create(struct kms_driver *kms,
++		 const unsigned width, const unsigned height,
++		 const enum kms_bo_type type, const unsigned *attr,
++		 struct kms_bo **out)
++{
++	struct drm_radeon_gem_create arg;
++	unsigned size, pitch;
++	struct radeon_bo *bo;
++	int i, ret;
++
++	for (i = 0; attr[i]; i += 2) {
++		switch (attr[i]) {
++		case KMS_WIDTH:
++		case KMS_HEIGHT:
++		case KMS_BO_TYPE:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	switch (type) {
++	case KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8:
++		pitch = 4 * 64;
++		size  = 4 * 64 * 64;
++		break;
++	case KMS_BO_TYPE_SCANOUT_X8R8G8B8:
++		pitch = width * 4;
++		pitch = (pitch + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
++		size  = pitch * height;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	bo = calloc(1, sizeof(*bo));
++	if (!bo)
++		return -ENOMEM;
++
++	memset(&arg, 0, sizeof(arg));
++	arg.size = size;
++	arg.alignment = ALIGNMENT;
++	arg.initial_domain = RADEON_GEM_DOMAIN_CPU;
++	arg.flags = 0;
++	arg.handle = 0;
++
++	ret = drmCommandWriteRead(kms->fd, DRM_RADEON_GEM_CREATE,
++	                          &arg, sizeof(arg));
++	if (ret)
++		goto err_free;
++
++	bo->base.kms = kms;
++	bo->base.handle = arg.handle;
++	bo->base.size = size;
++	bo->base.pitch = pitch;
++	bo->base.offset = 0;
++	bo->map_count = 0;
++
++	*out = &bo->base;
++
++	return 0;
++
++err_free:
++	free(bo);
++	return ret;
++}
++
++static int
++radeon_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out)
++{
++	switch (key) {
++	default:
++		return -EINVAL;
++	}
++}
++
++static int
++radeon_bo_map(struct kms_bo *_bo, void **out)
++{
++	struct radeon_bo *bo = (struct radeon_bo *)_bo;
++	struct drm_radeon_gem_mmap arg;
++	void *map = NULL;
++	int ret;
++
++	if (bo->base.ptr) {
++		bo->map_count++;
++		*out = bo->base.ptr;
++		return 0;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++	arg.offset = bo->base.offset;
++	arg.size = (uint64_t)bo->base.size;
++
++	ret = drmCommandWriteRead(bo->base.kms->fd, DRM_RADEON_GEM_MMAP,
++	                        &arg, sizeof(arg));
++	if (ret)
++		return -errno;
++
++	map = drm_mmap(0, arg.size, PROT_READ | PROT_WRITE, MAP_SHARED,
++	           bo->base.kms->fd, arg.addr_ptr);
++	if (map == MAP_FAILED)
++		return -errno;
++
++	bo->base.ptr = map;
++	bo->map_count++;
++	*out = bo->base.ptr;
++
++	return 0;
++}
++
++static int
++radeon_bo_unmap(struct kms_bo *_bo)
++{
++	struct radeon_bo *bo = (struct radeon_bo *)_bo;
++	if (--bo->map_count == 0) {
++		drm_munmap(bo->base.ptr, bo->base.size);
++		bo->base.ptr = NULL;
++	}
++	return 0;
++}
++
++static int
++radeon_bo_destroy(struct kms_bo *_bo)
++{
++	struct radeon_bo *bo = (struct radeon_bo *)_bo;
++	struct drm_gem_close arg;
++	int ret;
++
++	if (bo->base.ptr) {
++		/* XXX Sanity check map_count */
++		drm_munmap(bo->base.ptr, bo->base.size);
++		bo->base.ptr = NULL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++
++	ret = drmIoctl(bo->base.kms->fd, DRM_IOCTL_GEM_CLOSE, &arg);
++	if (ret)
++		return -errno;
++
++	free(bo);
++	return 0;
++}
++
++drm_private int
++radeon_create(int fd, struct kms_driver **out)
++{
++	struct kms_driver *kms;
++
++	kms = calloc(1, sizeof(*kms));
++	if (!kms)
++		return -ENOMEM;
++
++	kms->fd = fd;
++
++	kms->bo_create = radeon_bo_create;
++	kms->bo_map = radeon_bo_map;
++	kms->bo_unmap = radeon_bo_unmap;
++	kms->bo_get_prop = radeon_bo_get_prop;
++	kms->bo_destroy = radeon_bo_destroy;
++	kms->get_prop = radeon_get_prop;
++	kms->destroy = radeon_destroy;
++	*out = kms;
++
++	return 0;
++}
+diff --git a/libkms/vmwgfx.c b/libkms/vmwgfx.c
+new file mode 100644
+index 0000000..1984399
+--- /dev/null
++++ b/libkms/vmwgfx.c
+@@ -0,0 +1,207 @@
++/**************************************************************************
++ *
++ * Copyright © 2009 VMware, Inc., Palo Alto, CA., USA
++ * All Rights Reserved.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sub license, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice (including the
++ * next paragraph) shall be included in all copies or substantial portions
++ * of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
++ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
++ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
++ * USE OR OTHER DEALINGS IN THE SOFTWARE.
++ *
++ **************************************************************************/
++
++#ifdef __FreeBSD__
++#define _WANT_KERNEL_ERRNO
++#endif
++
++#include <errno.h>
++#include <stdlib.h>
++#include <string.h>
++#include "internal.h"
++
++#include "xf86drm.h"
++#include "libdrm_macros.h"
++#include "vmwgfx_drm.h"
++
++struct vmwgfx_bo
++{
++	struct kms_bo base;
++	uint64_t map_handle;
++	unsigned map_count;
++};
++
++static int
++vmwgfx_get_prop(struct kms_driver *kms, unsigned key, unsigned *out)
++{
++	switch (key) {
++	case KMS_BO_TYPE:
++		*out = KMS_BO_TYPE_SCANOUT_X8R8G8B8 | KMS_BO_TYPE_CURSOR_64X64_A8R8G8B8;
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int
++vmwgfx_destroy(struct kms_driver *kms)
++{
++	free(kms);
++	return 0;
++}
++
++static int
++vmwgfx_bo_create(struct kms_driver *kms,
++		 const unsigned width, const unsigned height,
++		 const enum kms_bo_type type, const unsigned *attr,
++		 struct kms_bo **out)
++{
++	struct vmwgfx_bo *bo;
++	int i, ret;
++
++	for (i = 0; attr[i]; i += 2) {
++		switch (attr[i]) {
++		case KMS_WIDTH:
++		case KMS_HEIGHT:
++		case KMS_BO_TYPE:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	bo = calloc(1, sizeof(*bo));
++	if (!bo)
++		return -EINVAL;
++
++	{
++		union drm_vmw_alloc_dmabuf_arg arg;
++		struct drm_vmw_alloc_dmabuf_req *req = &arg.req;
++		struct drm_vmw_dmabuf_rep *rep = &arg.rep;
++
++		memset(&arg, 0, sizeof(arg));
++		req->size = width * height * 4;
++		bo->base.size = req->size;
++		bo->base.pitch = width * 4;
++		bo->base.kms = kms;
++
++		do {
++			ret = drmCommandWriteRead(bo->base.kms->fd,
++						  DRM_VMW_ALLOC_DMABUF,
++						  &arg, sizeof(arg));
++		} while (ret == -ERESTART);
++
++		if (ret)
++			goto err_free;
++
++		bo->base.handle = rep->handle;
++		bo->map_handle = rep->map_handle;
++		bo->base.handle = rep->cur_gmr_id;
++		bo->base.offset = rep->cur_gmr_offset;
++	}
++
++	*out = &bo->base;
++
++	return 0;
++
++err_free:
++	free(bo);
++	return ret;
++}
++
++static int
++vmwgfx_bo_get_prop(struct kms_bo *bo, unsigned key, unsigned *out)
++{
++	switch (key) {
++	default:
++		return -EINVAL;
++	}
++}
++
++static int
++vmwgfx_bo_map(struct kms_bo *_bo, void **out)
++{
++	struct vmwgfx_bo *bo = (struct vmwgfx_bo *)_bo;
++	void *map;
++
++	if (bo->base.ptr) {
++		bo->map_count++;
++		*out = bo->base.ptr;
++		return 0;
++	}
++
++	map = drm_mmap(NULL, bo->base.size, PROT_READ | PROT_WRITE, MAP_SHARED, bo->base.kms->fd, bo->map_handle);
++	if (map == MAP_FAILED)
++		return -errno;
++
++	bo->base.ptr = map;
++	bo->map_count++;
++	*out = bo->base.ptr;
++
++	return 0;
++}
++
++static int
++vmwgfx_bo_unmap(struct kms_bo *_bo)
++{
++	struct vmwgfx_bo *bo = (struct vmwgfx_bo *)_bo;
++	bo->map_count--;
++	return 0;
++}
++
++static int
++vmwgfx_bo_destroy(struct kms_bo *_bo)
++{
++	struct vmwgfx_bo *bo = (struct vmwgfx_bo *)_bo;
++	struct drm_vmw_unref_dmabuf_arg arg;
++
++	if (bo->base.ptr) {
++		/* XXX Sanity check map_count */
++		drm_munmap(bo->base.ptr, bo->base.size);
++		bo->base.ptr = NULL;
++	}
++
++	memset(&arg, 0, sizeof(arg));
++	arg.handle = bo->base.handle;
++	drmCommandWrite(bo->base.kms->fd, DRM_VMW_UNREF_DMABUF, &arg, sizeof(arg));
++
++	free(bo);
++	return 0;
++}
++
++drm_private int
++vmwgfx_create(int fd, struct kms_driver **out)
++{
++	struct kms_driver *kms;
++
++	kms = calloc(1, sizeof(*kms));
++	if (!kms)
++		return -ENOMEM;
++
++	kms->fd = fd;
++
++	kms->bo_create = vmwgfx_bo_create;
++	kms->bo_map = vmwgfx_bo_map;
++	kms->bo_unmap = vmwgfx_bo_unmap;
++	kms->bo_get_prop = vmwgfx_bo_get_prop;
++	kms->bo_destroy = vmwgfx_bo_destroy;
++	kms->get_prop = vmwgfx_get_prop;
++	kms->destroy = vmwgfx_destroy;
++	*out = kms;
++	return 0;
++}
+diff --git a/meson.build b/meson.build
+index 1796b21..ec4f894 100644
+--- a/meson.build
++++ b/meson.build
+@@ -156,6 +156,15 @@ with_vc4 = get_option('vc4') \
+   .allowed()
+ summary('VC4', with_vc4)
+ 
++# XXX: Apparently only freebsd and dragonfly bsd actually need this (and
++# gnu/kfreebsd), not openbsd and netbsd
++with_libkms = false
++_libkms = get_option('libkms')
++if _libkms != 'false'
++  with_libkms = _libkms == 'true' or (['linux', 'freebsd', 'dragonfly'].contains(host_machine.system()) and not android)
++endif
++summary('libkms', with_libkms)
++
+ # Among others FreeBSD does not have a separate dl library.
+ if not cc.has_function('dlsym')
+   dep_dl = cc.find_library('dl', required : with_nouveau)
+@@ -323,6 +332,9 @@ pkg.generate(
+   description : 'Userspace interface to kernel DRM services',
+ )
+ 
++if with_libkms
++  subdir('libkms')
++endif
+ if with_intel
+   subdir('intel')
+ endif
+diff --git a/meson_options.txt b/meson_options.txt
+index 922145a..7004846 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -18,6 +18,13 @@
+ # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ # SOFTWARE.
+ 
++option(
++  'libkms',
++  type : 'combo',
++  value : 'auto',
++  choices : ['true', 'false', 'auto'],
++  description : 'Build libkms mm abstraction library.',
++)
+ option(
+   'intel',
+   type : 'feature',
+diff --git a/nouveau/Android.bp b/nouveau/Android.bp
+index 12c37e3..b844fdd 100644
+--- a/nouveau/Android.bp
++++ b/nouveau/Android.bp
+@@ -1,3 +1,12 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ build = ["Android.sources.bp"]
+ 
+ cc_library_shared {
+diff --git a/omap/Android.bp b/omap/Android.bp
+index 05ca7d2..a3a5a9e 100644
+--- a/omap/Android.bp
++++ b/omap/Android.bp
+@@ -1,3 +1,12 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ build = ["Android.sources.bp"]
+ 
+ cc_library_shared {
+diff --git a/radeon/Android.bp b/radeon/Android.bp
+index 9d0a09e..6c52084 100644
+--- a/radeon/Android.bp
++++ b/radeon/Android.bp
+@@ -1,3 +1,12 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ build = ["Android.sources.bp"]
+ 
+ cc_library_shared {
+diff --git a/rust/drm_wrapper.h b/rust/drm_wrapper.h
+new file mode 100644
+index 0000000..98d877e
+--- /dev/null
++++ b/rust/drm_wrapper.h
+@@ -0,0 +1,22 @@
++/*
++ * Copyright 2024 Google LLC
++ */
++
++#include <fcntl.h>
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++
++// bindgen doesn't create constants for macros that expand to other macros
++// https://github.com/Smithay/drm-rs/blob/328742fddc675b3370057b382eb54acbc9b48c79/drm-ffi/drm-sys/build.rs#L110
++
++const unsigned int __BINDGEN_TMP_DRM_MODE_PROP_OBJECT = DRM_MODE_PROP_OBJECT;
++#undef DRM_MODE_PROP_OBJECT
++const unsigned int DRM_MODE_PROP_OBJECT = __BINDGEN_TMP_DRM_MODE_PROP_OBJECT;
++#define DRM_MODE_PROP_OBJECT DRM_MODE_PROP_OBJECT
++
++const unsigned int __BINDGEN_TMP_DRM_MODE_PROP_SIGNED_RANGE =
++    DRM_MODE_PROP_SIGNED_RANGE;
++#undef DRM_MODE_PROP_SIGNED_RANGE
++const unsigned int DRM_MODE_PROP_SIGNED_RANGE =
++    __BINDGEN_TMP_DRM_MODE_PROP_SIGNED_RANGE;
++#define DRM_MODE_PROP_SIGNED_RANGE DRM_MODE_PROP_SIGNED_RANGE
+diff --git a/tegra/Android.bp b/tegra/Android.bp
+index 33eaf6c..297c019 100644
+--- a/tegra/Android.bp
++++ b/tegra/Android.bp
+@@ -1,3 +1,12 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ cc_library_shared {
+     name: "libdrm_tegra",
+     vendor: true,
+diff --git a/tests/Android.bp b/tests/Android.bp
+index 7eb3e3a..05a3b3a 100644
+--- a/tests/Android.bp
++++ b/tests/Android.bp
+@@ -1,3 +1,12 @@
++package {
++    // See: http://go/android-license-faq
++    // A large-scale-change added 'default_applicable_licenses' to import
++    // all of the 'license_kinds' from "external_libdrm_license"
++    // to get the below license kinds:
++    //   SPDX-license-identifier-MIT
++    default_applicable_licenses: ["external_libdrm_license"],
++}
++
+ subdirs = ["*"]
+ 
+ cc_library_headers {
+diff --git a/tests/etnaviv/etnaviv_2d_test.c b/tests/etnaviv/etnaviv_2d_test.c
+index 9fcdae1..e774ce9 100644
+--- a/tests/etnaviv/etnaviv_2d_test.c
++++ b/tests/etnaviv/etnaviv_2d_test.c
+@@ -31,7 +31,7 @@
+ 
+ #include "xf86drm.h"
+ #include "etnaviv_drmif.h"
+-#include "etnaviv_drm.h"
++#include <drm/etnaviv_drm.h>
+ 
+ #include "state.xml.h"
+ #include "state_2d.xml.h"
+diff --git a/tests/etnaviv/etnaviv_bo_cache_test.c b/tests/etnaviv/etnaviv_bo_cache_test.c
+index 7fb0629..904a547 100644
+--- a/tests/etnaviv/etnaviv_bo_cache_test.c
++++ b/tests/etnaviv/etnaviv_bo_cache_test.c
+@@ -34,7 +34,7 @@
+ 
+ #include "xf86drm.h"
+ #include "etnaviv_drmif.h"
+-#include "etnaviv_drm.h"
++#include <drm/etnaviv_drm.h>
+ 
+ static void test_cache(struct etna_device *dev)
+ {
+diff --git a/tests/exynos/exynos_fimg2d_test.c b/tests/exynos/exynos_fimg2d_test.c
+index b1baa50..b5cf360 100644
+--- a/tests/exynos/exynos_fimg2d_test.c
++++ b/tests/exynos/exynos_fimg2d_test.c
+@@ -34,6 +34,7 @@
+ 
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
++#include <libkms.h>
+ #include <drm_fourcc.h>
+ 
+ #include "exynos_drm.h"
+diff --git a/tests/exynos/meson.build b/tests/exynos/meson.build
+index 12259c3..3a048e8 100644
+--- a/tests/exynos/meson.build
++++ b/tests/exynos/meson.build
+@@ -20,15 +20,18 @@
+ 
+ inc_exynos = include_directories('../../exynos')
+ 
+-exynos_fimg2d_test = executable(
+-  'exynos_fimg2d_test',
+-  files('exynos_fimg2d_test.c'),
+-  c_args : libdrm_c_args,
+-  include_directories : [inc_root, inc_drm, inc_exynos],
+-  link_with : [libdrm, libdrm_exynos],
+-  dependencies : dep_threads,
+-  install : with_install_tests,
+-)
++if with_libkms
++  exynos_fimg2d_test = executable(
++    'exynos_fimg2d_test',
++    files('exynos_fimg2d_test.c'),
++    c_args : libdrm_c_args,
++    include_directories : [inc_root, inc_drm, inc_exynos,
++                           include_directories('../../libkms')],
++    link_with : [libdrm, libkms, libdrm_exynos],
++    dependencies : dep_threads,
++    install : with_install_tests,
++  )
++endif
+ 
+ exynos_fimg2d_perf = executable(
+   'exynos_fimg2d_perf',
+diff --git a/tests/meson.build b/tests/meson.build
+index ac9e66b..196edbf 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -21,10 +21,14 @@
+ inc_tests = include_directories('.')
+ 
+ subdir('util')
++subdir('kms')
+ subdir('modeprint')
+ subdir('proptest')
+ subdir('modetest')
+ subdir('vbltest')
++if with_libkms
++  subdir('kmstest')
++endif
+ if with_radeon
+   subdir('radeon')
+ endif
+-- 
+2.56.0
+

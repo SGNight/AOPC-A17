@@ -1,0 +1,19 @@
+# KernelSU manager — SIDELOAD ONLY, never a system app.
+
+KernelSU.apk is the official v3.3.2 release (versionCode 32767), fetched by
+tools/fetch-apps.sh rather than committed -- that script holds the canonical
+pin and hard-fails on a mismatch:
+    sha256 6ec8cf9be90b88328e9298702b43be42c1d12f8843c34dddf8de6bee38115790
+
+Install after flashing:  adb install KernelSU.apk
+
+Why not in PRODUCT_PACKAGES: the driver crowns only a user-installed
+manager (/data/app/.../base.apk carrying the official release signature,
+throne_tracker.c searches /data/app only). A system copy is never crowned,
+any re-sign breaks is_manager(), and Soong forbids the presigned combo that
+would preserve the signature.
+
+Driver and manager agree: build.sh kernel_ksu pins the driver tree at v3.3.2
+and builds it with KSU_GIT_VERSION=2767, which Kbuild's 30000+ base turns into
+the driver version 32767 -- this APK's versionCode. Re-check both pins together
+if either ever moves.

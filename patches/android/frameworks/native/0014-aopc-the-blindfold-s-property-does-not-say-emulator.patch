@@ -1,0 +1,91 @@
+From f638c19e61d45e9ecbe8cd178ea5b20f1a892f61 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 21:46:06 +0530
+Subject: [PATCH] aopc: the blindfold's property does not say emulator
+
+The blindfold's property does not say emulator, and the dispatcher's comment
+says the name it reads.
+
+--- aopc: the blindfold's property does not say emulator
+
+The dispatcher reads the same switch the framework does, and it read it
+under the old name: persist.aopc.emulator.<uid>.hide_input, with the
+other fork's persist.teambr.emulator.<uid>.hide_input beside it.
+
+A property name is a thing an app READS -- it is in the answer of getprop,
+and "emulator" is one of the words the anti-cheat looks for.
+
+The name is persist.aopc.input.<uid>.hide_input now, and the other fork's
+name is not read any more: it said the same word, twice.  The two halves
+must read the same name, or the click becomes a tap for one of them and
+not for the other.
+
+Change-Id: I810aa1392305530a08d35a9b006ccf3585dd3963
+
+--- aopc: the dispatcher's comment says the name it reads
+
+The comment still said the other fork's name is read as well, and it is
+not: the switch was renamed to persist.aopc.input.<uid>.hide_input and the
+other fork's name is not read any more.  A comment that says the opposite
+of the code is worse than no comment.
+
+Change-Id: I239c5fc0d15e5465440c56cd75f99ba0469be0d7
+---
+ services/inputflinger/dispatcher/InputDispatcher.cpp | 14 +++++---------
+ services/inputflinger/dispatcher/InputDispatcher.h   |  4 ++--
+ 2 files changed, 7 insertions(+), 11 deletions(-)
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index a2adc4b87dd..24abd99311f 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -5462,8 +5462,8 @@ bool InputDispatcher::injectGameKeyMapperEvent(const MotionEvent& event) {
+  * swipe and not as a look.
+  *
+  * <p>The switch is the blindfold: the app that cannot see the mouse is the app whose clicks
+- * are taps. The property is read the way the app reads it, and the other fork's name is
+- * read as well.
++ * are taps. The property is read the way the app reads it, under the port's own name
++ * (persist.aopc.input.<uid>.hide_input).
+  *
+  * <p>The four events of a click are one thing. The pointer goes down, the button goes down,
+  * the pointer comes up and the button comes up, and they are the tap: the first one starts
+@@ -5578,8 +5578,8 @@ bool InputDispatcher::aopcMouseTap(const NotifyMotionArgs& args, const std::stri
+  * Whether the app is blind to the mouse.
+  *
+  * <p>The blindfold is a property per uid: the port's own statement that the app sees the
+- * tablet's touch screen and nothing else. The other fork's name is read as well, so a
+- * script written for it works here too.
++ * tablet's touch screen and nothing else. The name is persist.aopc.input. now; it used
++ * to carry the word "emulator", and a property name is a thing an app reads.
+  *
+  * <p>The uid is the window's own, and the property is read the way the app reads it. The
+  * read is a shared memory read: the property service is not asked, and the dispatcher's
+@@ -5593,11 +5593,7 @@ bool InputDispatcher::aopcUidIsBlindToMouse(int32_t uid) const {
+     }
+     const std::string uidName = std::to_string(uid);
+     char value[PROP_VALUE_MAX] = {};
+-    __system_property_get(("persist.aopc.emulator." + uidName + ".hide_input").c_str(), value);
+-    if (value[0] == '1' && value[1] == '\0') {
+-        return true;
+-    }
+-    __system_property_get(("persist.teambr.emulator." + uidName + ".hide_input").c_str(), value);
++    __system_property_get(("persist.aopc.input." + uidName + ".hide_input").c_str(), value);
+     return value[0] == '1' && value[1] == '\0';
+ }
+ 
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+index 818062f1b47..97ab644dbae 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -698,9 +698,9 @@ private:
+     // The blindfold is the switch. The property is the port's own statement that an app
+     // cannot see the mouse, and it is named after the app's uid:
+     //
+-    //     persist.aopc.emulator.<uid>.hide_input=1
++    //     persist.aopc.input.<uid>.hide_input=1
+     //
+-    // It is read the way the app reads it, and the other fork's name is read as well.
++    // It is read the way the app reads it.
+     //
+     // The uid is the window's own: the window under the pointer belongs to the app, and its
+     // owner is the uid the property is named after. Nothing is asked of the package

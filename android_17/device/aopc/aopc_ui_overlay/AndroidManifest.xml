@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.aopc.launcher.overlay">
+    <!-- Overlay target: only the seeded workspace XML is replaced, nothing else. -->
+    <overlay android:targetPackage="com.android.launcher3" android:isStatic="true" />
+    <application android:hasCode="false" />
+</manifest>

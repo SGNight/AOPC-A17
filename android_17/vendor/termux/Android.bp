@@ -1,0 +1,86 @@
+// Termux -- a terminal emulator and shell environment for Android.
+//
+// LOCAL BINARY (not in git -- .gitignore keeps it local, only this file is
+// tracked): termux.apk, fetched by tools/fetch-apps.sh (termux), which holds
+// the canonical pin.
+//
+// Version history: the first APK staged here was an apt-android-5 legacy
+// build, whose bootstrap refuses anything past Android 6 (sdk 23) -- on this
+// target it aborts with "APK bootstrap variant apt-android-5 ... not
+// compatible with Android version 17". Since 2026-10-07 the staged APK is the
+// official v0.118.3 x86_64 github release (apt-android-7 bootstrap):
+//     termux-app_v0.118.3+github-debug_x86_64.apk, versionCode 1002
+//     sha256 3550e61f4d9eb49b712fd1bd9519dc37085a4d8eb597c57a340f0a64859b7144
+// Re-verify (code, targetSdk 28, x86_64 libs) if the APK is ever updated.
+//
+// Source: the official v0.118.3 x86_64 github release (see provenance above),
+// verified by extracting the APK and listing lib/ -- this is a genuine x86_64
+// app, not an ARM one needing the native bridge:
+//     lib/x86_64/libtermux-bootstrap.so  29.5 MB
+//     lib/x86_64/libtermux.so             9.2 KB
+//
+// USER APP, NOT A SYSTEM APP (changed 2026-11-14). Termux used to be an
+// android_app_import in /system/app with certificate: "platform" -- Soong
+// re-signed the archive with the platform key, which is why the recipe could
+// give the app the platform_app identity and the signature-level permissions
+// (WRITE_SECURE_SETTINGS, DUMP, READ_LOGS).
+//
+// It is now preload data that aopc_preload.sh pm-installs at boot, so the
+// user can uninstall it like any other app, and the APK keeps ITS OWN
+// signature -- the upstream release bytes, byte for byte, which is what
+// prebuilt_etc copies. That is the point of the preload path: nothing
+// repacks the archive, so Termux's own signing survives and the app can
+// update itself from its GitHub releases.
+//
+// WHAT THE SIGNATURE CHANGE COSTS, and why it is still the right trade:
+//
+//   * WRITE_SECURE_SETTINGS, DUMP and READ_LOGS are signature|privileged.
+//     They are granted to an app that matches the platform certificate, so
+//     Termux no longer holds them. They only ever mattered for a Termux
+//     shell that is NOT root (a root shell has uid 0 and needs no
+//     permission at all), and this image ships KernelSU, so the way to get
+//     dumpsys/logcat inside Termux is to grant Termux root in the manager.
+//
+//   * MANAGE_EXTERNAL_STORAGE, SYSTEM_ALERT_WINDOW, REQUEST_INSTALL_PACKAGES
+//     and PACKAGE_USAGE_STATS are appops as well as permissions. The appops
+//     are what the system actually checks, and aopc_preload.sh sets them
+//     explicitly -- the same way it does for MaterialFiles, which has been
+//     a user app all along.
+//
+//   * The SELinux domain is unchanged. seapp_contexts maps com.termux to
+//     termux_app, whose only job is the W^X exec exemption the bootstrap
+//     second stage and the login shell need. That mapping used to say
+//     seinfo=platform as well, which no longer matches now that Termux
+//     carries its own signature; the entry is now matched by package name
+//     alone. See sepolicy/private/seapp_contexts.
+//
+//   * The native libraries need no hand-copying any more. The APK declares
+//     android:extractNativeLibs="true", so PackageManager extracts
+//     lib/x86_64/*.so at install time. A system app never got that (it is
+//     why the old recipe copied them into system/app/Termux/lib/x86_64 by
+//     hand, termux/termux-app#2445), and that copy is gone with the system
+//     install.
+//
+// Official bootstrap zip, LOCAL ONLY (gitignored like the APK), fetched by
+// tools/fetch-apps.sh (termux_bootstrap) which holds the canonical pin:
+//     bootstrap-2026.10.11-r1+apt.android-7/bootstrap-x86_64.zip
+//     sha256 fd3a23238566dfa6464c7d01744a1dc662088884141296ca08e45c97482953e9
+// aopc_seed.sh extracts it into the app's prefix on first boot because the
+// app's own installer fails on this build (second-stage bash cannot see
+// libandroid-support.so; root cause undiagnosed -- the zip contents are
+// verified complete). Opaque data: never a package, signature N/A.
+prebuilt_etc {
+    name: "Termux.preload",
+    src: "termux.apk",
+    filename: "Termux.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}
+
+prebuilt_etc {
+    name: "TermuxBootstrap",
+    src: "bootstrap-x86_64.zip",
+    filename: "termux-bootstrap.zip",
+    soc_specific: true,
+    sub_dir: "preload",
+}

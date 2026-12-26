@@ -1,0 +1,84 @@
+From 70da662db1766a0e6e69eb25b1029e30fbbe80ab Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 05:48:21 +0530
+Subject: [PATCH] launcher3: twice the grid density
+
+Twice the grid density, so the desktop's widgets are half the size. At r2
+there is no minimum cell size to set, so the profile does not set one.
+
+--- launcher3: twice the grid density, so the desktop's widgets are half the size
+
+The widgets on the desktop were the size of the grid's cell, and the grid on a
+1920x1080 desktop is 6x5: a cell is a quarter of the screen wide and a third
+of it tall, so a widget that spans two columns is half the screen. The cards
+were mostly empty -- a calendar with one number in the middle of it, a
+reminders list with one row -- and the space they took was the space the
+desktop did not have.
+
+The grid is now 12x10: the same cell count in each direction, so every cell
+is half the size and every widget in it is half the size, with the widgets'
+own design untouched. The minimum cell sizes follow the grid down (102x120
+becomes 51x60).
+
+The database file name stays launcher_6_by_5.db, so the workspace that is
+already on the device is the one that is opened: the grid change re-lays the
+workspace out, it does not start a new one.
+
+Change-Id: Iaf641e7011b341a768cf9220d26f179a45810791
+
+--- aopc: r2 has no minimum cell size to set
+
+The port's two profiles carried the cell-size floor that r1's
+display-option had:
+
+    launcher:minCellHeight="60"
+    launcher:minCellWidth="51"
+    launcher:minCellHeightLandscape="52"
+    launcher:minCellWidthLandscape="60"
+
+r2 dropped the attributes: ProfileDisplayOption has name, minWidthDps,
+minHeightDps, the icon sizes and canBeDefault, and nothing else, and a
+cell's size is now the available space divided by the grid's own count
+(DeviceProfile.calculateCellWidth).  The port's profiles still asked for
+the old names, and aapt2 stopped the build on them:
+
+    packages/apps/Launcher3/res/xml/device_profiles.xml:153: error:
+    attribute minCellHeight (aka com.android.launcher3:minCellHeight)
+    not found.
+
+The floor goes with them.  It was a floor and not the size: the grid is
+12x10 instead of 6x5, so every cell is half the width and half the
+height whatever a floor says, and the port's own screens are far wider
+than 51dp of cell.  The desktop profile keeps the sizes it names through
+the specs -- workspaceCellSpecsId and the rest -- which is how r2 spells
+a cell's size.
+If59843810a720837bf447b701ec82b84ee73d190
+---
+ res/xml/device_profiles.xml | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+diff --git a/res/xml/device_profiles.xml b/res/xml/device_profiles.xml
+index 9283183b0c0..03184c8a895 100644
+--- a/res/xml/device_profiles.xml
++++ b/res/xml/device_profiles.xml
+@@ -137,8 +137,8 @@
+ 
+     <grid-option
+         launcher:name="6_by_5"
+-        launcher:numRows="5"
+-        launcher:numColumns="6"
++        launcher:numRows="10"
++        launcher:numColumns="12"
+         launcher:numSearchContainerColumns="3"
+         launcher:numFolderRows="3"
+         launcher:numFolderColumns="3"
+@@ -161,8 +161,8 @@
+ 
+     <grid-option
+         launcher:name="desktop_6_by_5"
+-        launcher:numRows="5"
+-        launcher:numColumns="6"
++        launcher:numRows="10"
++        launcher:numColumns="12"
+         launcher:numSearchContainerColumns="3"
+         launcher:numFolderRows="3"
+         launcher:numFolderColumns="3"

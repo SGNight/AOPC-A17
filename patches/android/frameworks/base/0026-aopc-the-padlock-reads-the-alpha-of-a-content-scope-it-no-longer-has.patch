@@ -1,0 +1,80 @@
+From e8be367fb086c8d24e0e62e0d9f30b18f514c733 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 07:59:34 +0530
+Subject: [PATCH] aopc: the padlock reads the alpha of a content scope it no
+ longer has
+
+The port draws its own "how to unlock it" hint above the padlock, and to do
+that it moved upstream's lock-icon body out of the extension it used to live
+in: upstream's
+
+    @Composable
+    fun ContentScope.LockIcon(modifier: Modifier = Modifier, ...)
+
+is the port's private LockIconView(), which the hint's row and the stock
+entry point both call.
+
+The body reads the two elements' alpha:
+
+    snapshotFlow { LockscreenElementKeys.LockIcon.currentAlpha() }
+
+and currentAlpha() is a member of the scene's content scope
+(SceneTransitionLayout.kt:334, in BaseContentScope), so it only resolves
+where a content scope is the receiver.  The port's copy had none, and r2's
+kotlinc stopped on it:
+
+    LockIconElementProvider.kt:199:63: error: unresolved reference 'currentAlpha'.
+                snapshotFlow { LockscreenElementKeys.LockIcon.currentAlpha() }.filterNotNull()
+
+So the port's function is a content scope extension again, and the hint's row
+calls it with the scope the lock icon is drawn in -- the same scope upstream
+read the alpha in.  Checked with the build's own step
+(//frameworks/base/packages/SystemUI:SystemUI-core kotlinc): it compiles clean.
+Ia0aac6a217f84c0794a49d0cfdf8042d5bbb2efd
+
+Change-Id: I532d7a98d2d0ab2c78ca135e3e3ea276ff6515d0
+---
+ .../elements/LockIconElementProvider.kt       | 23 +++++++++++--------
+ 1 file changed, 14 insertions(+), 9 deletions(-)
+
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt
+index a36bb04de1581..d89e5890a3326 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/LockIconElementProvider.kt
+@@ -147,14 +147,16 @@ constructor(
+             ) {
+                 // The unlock hint, in a row of its own above the padlock.
+                 UnlockHint()
+-                LockIconView(
+-                    overrideColor = null,
+-                    modifier =
+-                        Modifier.size(
+-                            width = with(density) { lockIconBounds.width.toDp() },
+-                            height = with(density) { lockIconBounds.height.toDp() },
+-                        ),
+-                )
++                with(contentScope) {
++                    LockIconView(
++                        overrideColor = null,
++                        modifier =
++                            Modifier.size(
++                                width = with(density) { lockIconBounds.width.toDp() },
++                                height = with(density) { lockIconBounds.height.toDp() },
++                            ),
++                    )
++                }
+             }
+         }
+     }
+@@ -191,7 +193,10 @@ constructor(
+      * unlock hint.
+      */
+     @Composable
+-    private fun LockIconView(modifier: Modifier = Modifier, overrideColor: Color? = null) {
++    private fun ContentScope.LockIconView(
++        modifier: Modifier = Modifier,
++        overrideColor: Color? = null,
++    ) {
+         val (disposable, setDisposable) = remember { mutableStateOf<DisposableHandle?>(null) }
+ 
+         LaunchedEffect(Unit) {

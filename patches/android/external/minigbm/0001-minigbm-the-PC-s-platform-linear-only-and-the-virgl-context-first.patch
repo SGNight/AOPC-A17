@@ -1,0 +1,291 @@
+From fe916e68573e06c97c35061fd1fd1fed5b8a382b Mon Sep 17 00:00:00 2001
+From: Somalapuram Amaranath <somalapuram@gmail.com>
+Date: Thu, 13 Aug 2026 13:07:14 +0530
+Subject: [PATCH] minigbm: the PC's platform: linear-only, and the virgl context first
+
+A linear-only 'pc' gralloc platform for bare-metal x86, so the buffers are
+not tiled for a GPU that is not doing the compositing; and the virgl
+context is created before the buffers are allocated, because on a
+context-init host the kernel makes no virgl context otherwise.
+
+--- minigbm: add a linear-only 'pc' platform for bare-metal x86
+
+Selecting platform 'intel' gets a real Intel machine most of the way up --
+i915 binds, eDP-1 connects at 60 Hz, drm_hwcomposer reaches power mode 2,
+BootAnimation starts -- and then kills SurfaceFlinger 41 times in a row:
+
+    E surfaceflinger: Mapping failed.
+    W Gralloc5: lock(0x..., ...) failed: 3            (BAD_VALUE)
+    E surfaceflinger: Buffer was not locked.
+    E skia   : ** ERROR ** Could not create EGL image, err = (0x300c)
+    F SurfaceFlinger: Failed to create a valid texture.
+                      [384,384] isProtected:0 isWriteable:1 format:1
+
+i915_add_combinations() registers the linear combinations at priority 1 and
+then overrides them with X-tiled at priority 2 and Y/4-tiled at priority 3
+for every usage that carries no explicit BO_USE_SW_* or BO_USE_LINEAR flag.
+That is exactly how SurfaceFlinger allocates a GPU texture, so it gets tiled
+memory. i915_bo_map() then refuses it:
+
+    if (bo->meta.tiling == I915_TILING_NONE) {
+            if (i915->has_mmap_offset) {
+
+A tiled buffer cannot be CPU-mapped at all, so the lock fails, the EGLImage
+import fails with EGL_BAD_PARAMETER, and SurfaceFlinger aborts.
+
+Under Mesa this is correct and desirable. This configuration has no Mesa
+yet and renders in software:
+
+    ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 16.0.0)),
+           SwiftShader driver-5.0.0)
+
+SwiftShader reads and writes every pixel with the CPU, so every buffer it
+touches must be linear. Tiling is not a performance trade-off here, it is a
+correctness one.
+
+Add platform 'pc' -- 'intel' plus -DDRV_PC_FORCE_LINEAR -- which in both the
+i915 and xe backends points *_get_modifier_order() at a one-entry
+DRM_FORMAT_MOD_LINEAR array and returns early from *_add_combinations()
+before any tiled combination is registered. Both are needed: the first
+covers create_with_modifiers, the second the plain create path. xe is
+included so Lunar Lake and newer do not hit the identical wall.
+
+'intel' itself is untouched.
+
+This is a bring-up crutch, not a fix, and it is deliberately not proposed
+for upstream. Once Mesa (iris/anv) is shipping, the GPU does the rendering,
+the CPU stops touching these buffers, and the product should revert to
+plain 'intel' -- at which point tiling is pure gain.
+
+Change-Id: Ib3b60aa3f5f72b1cc041adcc5e47b89b06b9e9c8
+
+--- minigbm: create the virgl context before allocating buffers
+
+On a host advertising context-init, the kernel deliberately does not create a
+context in virtio_gpu_gem_object_open():
+
+    if (!vgdev->has_context_init)
+            virtio_gpu_create_context(obj->dev, file);
+    if (vfpriv->context_created) {
+            ... virtio_gpu_cmd_context_attach_resource(...)
+    }
+
+It expects userspace to do it. The cross_domain backend does; the virgl
+backend never has. So context_created stays false, no buffer is attached, and
+the context is finally created -- lazily -- by the first transfer ioctl, long
+after every buffer in the process was opened and missed its attach.
+
+Each TRANSFER_TO_HOST is then refused by the host:
+
+    vrend_renderer_transfer_iov: context error reported 6 "BootAnimation"
+                                 Illegal resource 9
+
+which is invisible from inside the guest. Allocation succeeds, drm_hwcomposer
+commits succeed, SurfaceFlinger presents without error -- and the host simply
+never receives any pixels. A black screen and a clean log.
+
+Call DRM_IOCTL_VIRTGPU_CONTEXT_INIT during virgl_init(), before anything is
+allocated, so the context exists when gem_object_open() runs and resources are
+attached. EEXIST-tolerant, and a no-op on hosts without context-init, where
+the kernel still creates the context itself.
+
+Measured: 95-146 "Illegal resource" errors per boot, now zero.
+Change-Id: If6e44d49a7cceccc015603c476aa5d336707d415
+---
+ Android.bp      | 10 ++++++++++
+ i915.c          | 30 ++++++++++++++++++++++++++++
+ virtgpu_virgl.c | 61 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ xe.c            | 15 ++++++++++++++
+ 4 files changed, 116 insertions(+)
+diff --git a/Android.bp b/Android.bp
+index 8c680885..55199237 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -75,6 +75,15 @@ intel_cflags = [
+     "-DDRV_I915",
+     "-DDRV_XE",
+ ]
++// Bare-metal x86_64 PC. Intel backends plus a linear-only allocation policy,
++// because this configuration renders with SwiftShader on the CPU and tiled
++// buffers cannot be CPU-mapped. Drop DRV_PC_FORCE_LINEAR once Mesa (iris/anv)
++// is shipping and the GPU does the rendering.
++pc_cflags = intel_cflags + [
++    "-DHAS_DMABUF_SYSTEM_HEAP",
++    "-DDRV_PC_FORCE_LINEAR",
++]
++
+ meson_cflags = ["-DDRV_MESON"]
+ msm_cflags = [
+     "-DDRV_MSM",
+@@ -103,6 +112,7 @@ cc_defaults {
+         "generic": generic_cflags,
+         "intel": intel_cflags,
+         "meson": meson_cflags,
++        "pc": pc_cflags,
+         "msm": msm_cflags,
+         "mt8186": mediatek_cflags + ["-DMTK_MT8186"],
+         "mt8188": mediatek_cflags + ["-DMTK_MT8188G"],
+diff --git a/i915.c b/i915.c
+index 18809724..292afa47 100644
+--- a/i915.c
++++ b/i915.c
+@@ -189,8 +189,26 @@ static void i915_info_from_device_id(struct i915_device *i915)
+ 		}
+ }
+ 
++#ifdef DRV_PC_FORCE_LINEAR
++/*
++ * Software-rendering bring-up: every buffer must be CPU-mappable.
++ *
++ * i915_bo_map() only takes the mmap path when tiling == I915_TILING_NONE, so a
++ * tiled buffer cannot be locked for CPU access at all. That is fine when Mesa
++ * drives the GPU, and fatal when the renderer is SwiftShader, which has to read
++ * and write every pixel with the CPU. See i915_add_combinations() for the
++ * matching restriction and doc/05-graphics.md section 3.2 for the whole story.
++ */
++static const uint64_t linear_only_modifier_order[] = { DRM_FORMAT_MOD_LINEAR };
++#endif
++
+ static void i915_get_modifier_order(struct i915_device *i915)
+ {
++#ifdef DRV_PC_FORCE_LINEAR
++	i915->modifier.order = linear_only_modifier_order;
++	i915->modifier.count = ARRAY_SIZE(linear_only_modifier_order);
++	return;
++#endif
+ 	if (i915->is_mtl) {
+ 		i915->modifier.order = xe_lpdp_modifier_order;
+ 		i915->modifier.count = ARRAY_SIZE(xe_lpdp_modifier_order);
+@@ -271,6 +289,18 @@ static int i915_add_combinations(struct driver *drv)
+ 				   BO_USE_HW_VIDEO_ENCODER | BO_USE_GPU_DATA_BUFFER |
+ 				   BO_USE_SENSOR_DIRECT_DATA);
+ 
++#ifdef DRV_PC_FORCE_LINEAR
++	/*
++	 * Stop here. Everything below overrides the linear combinations added
++	 * above with X-tiled (priority 2) and Y/4-tiled (priority 3) variants
++	 * for any usage that does not carry an explicit SW_ or LINEAR flag --
++	 * which is exactly what SurfaceFlinger asks for when it allocates a
++	 * GPU texture. Those buffers cannot be CPU-mapped, and under a software
++	 * renderer that is not a performance question but a correctness one.
++	 */
++	return 0;
++#endif
++
+ 	const uint64_t render_not_linear = unset_flags(render, linear_mask);
+ 	const uint64_t scanout_and_render_not_linear = render_not_linear | BO_USE_SCANOUT;
+ 
+diff --git a/virtgpu_virgl.c b/virtgpu_virgl.c
+index 738a29cd..588e5510 100644
+--- a/virtgpu_virgl.c
++++ b/virtgpu_virgl.c
+@@ -760,6 +760,66 @@ static void virgl_init_params_and_caps(struct driver *drv)
+ 	}
+ }
+ 
++/*
++ * Create the virgl context explicitly, before any buffer is allocated.
++ *
++ * On a host that advertises context-init, the kernel deliberately does NOT
++ * create a context for us in virtio_gpu_gem_object_open():
++ *
++ *     if (!vgdev->has_context_init)
++ *             virtio_gpu_create_context(obj->dev, file);
++ *     if (vfpriv->context_created) {
++ *             ... virtio_gpu_cmd_context_attach_resource(...)
++ *     }
++ *
++ * so context_created is false and the resource is never attached. The context
++ * then gets created lazily by the first transfer ioctl -- by which time every
++ * buffer this process opened has already missed its attach. Each subsequent
++ * TRANSFER_TO_HOST is refused by the host:
++ *
++ *     vrend_renderer_transfer_iov: context error reported 6 "BootAnimation"
++ *                                  Illegal resource 9
++ *
++ * Nothing fails in the guest. The scanout resource exists, drm_hwcomposer
++ * commits happily, and the host simply never receives any pixels -- a black
++ * screen with a clean log, which is a miserable thing to debug.
++ *
++ * The cross_domain backend already does this; the virgl backend never did.
++ * Creating the context here means it exists before the first
++ * gem_object_open(), so attach happens and transfers are accepted.
++ */
++static void virgl_init_context(struct driver *drv)
++{
++	struct drm_virtgpu_context_set_param ctx_param = { 0 };
++	struct drm_virtgpu_context_init init = { 0 };
++	uint32_t capset;
++	int ret;
++
++	/* Older host: the kernel creates the context itself, nothing to do. */
++	if (!params[param_context_init].value)
++		return;
++
++	if (params[param_supported_capset_ids].value & (1 << VIRTIO_GPU_CAPSET_VIRGL2))
++		capset = VIRTIO_GPU_CAPSET_VIRGL2;
++	else if (params[param_supported_capset_ids].value & (1 << VIRTIO_GPU_CAPSET_VIRGL))
++		capset = VIRTIO_GPU_CAPSET_VIRGL;
++	else
++		return;
++
++	ctx_param.param = VIRTGPU_CONTEXT_PARAM_CAPSET_ID;
++	ctx_param.value = capset;
++	init.num_params = 1;
++	init.ctx_set_params = (unsigned long long)&ctx_param;
++
++	ret = drmIoctl(drv->fd, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &init);
++	if (ret && errno != EEXIST) {
++		/* Not fatal: allocation still works, transfers may not. */
++		drv_logi("CONTEXT_INIT (capset %u) failed: %s\n", capset, strerror(errno));
++		return;
++	}
++	drv_logi("virgl context initialised with capset %u\n", capset);
++}
++
+ static int virgl_init(struct driver *drv)
+ {
+ 	struct virgl_priv *priv;
+@@ -776,6 +836,7 @@ static int virgl_init(struct driver *drv)
+ 	lru_init(&priv->virgl_blob_metadata_cache, MAX_CACHED_FORMATS);
+ 
+ 	virgl_init_params_and_caps(drv);
++	virgl_init_context(drv);
+ 
+ 	if (params[param_3d].value) {
+ 		/* This doesn't mean host can scanout everything, it just means host
+diff --git a/xe.c b/xe.c
+index 33f80f33..b5e4b499 100644
+--- a/xe.c
++++ b/xe.c
+@@ -118,8 +118,18 @@ static void xe_info_from_device_id(struct xe_device *xe)
+ 	}
+ }
+ 
++#ifdef DRV_PC_FORCE_LINEAR
++/* Same reasoning as the i915 backend; see i915.c and doc/05-graphics.md 3.2. */
++static const uint64_t linear_only_modifier_order[] = { DRM_FORMAT_MOD_LINEAR };
++#endif
++
+ static void xe_get_modifier_order(struct xe_device *xe)
+ {
++#ifdef DRV_PC_FORCE_LINEAR
++	xe->modifier.order = linear_only_modifier_order;
++	xe->modifier.count = ARRAY_SIZE(linear_only_modifier_order);
++	return;
++#endif
+ 	if (xe->is_mtl_or_newer) {
+ 		xe->modifier.order = xe_lpdp_modifier_order;
+ 		xe->modifier.count = ARRAY_SIZE(xe_lpdp_modifier_order);
+@@ -214,6 +224,11 @@ static int xe_add_combinations(struct driver *drv)
+ 				       BO_USE_GPU_DATA_BUFFER);
+ 	}
+ 
++#ifdef DRV_PC_FORCE_LINEAR
++	/* Keep only the linear combinations added above. See i915.c. */
++	return 0;
++#endif
++
+ 	const uint64_t render_not_linear = unset_flags(render, linear_mask);
+ 	const uint64_t scanout_and_render_not_linear = render_not_linear | BO_USE_SCANOUT;
+ 	struct format_metadata metadata_x_tiled = { .tiling = XE_TILING_X,

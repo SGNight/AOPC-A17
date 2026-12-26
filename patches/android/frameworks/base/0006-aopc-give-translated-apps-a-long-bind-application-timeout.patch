@@ -1,0 +1,145 @@
+From 6d063ab03cd0c164dc1e3efa8f1c2ee924fa3f88 Mon Sep 17 00:00:00 2001
+From: aopc-port <port@local>
+Date: Sun, 25 Oct 2026 22:32:09 +0530
+Subject: [PATCH] aopc: give translated apps a long bind-application timeout
+
+An arm64 app is translated to x86 on the CPU by the native bridge
+(libhoudini), and a cold Unity title spends minutes translating its own
+code before it can bind. Measured on this port: com.rovio.baba ran 91s
+at 100% CPU on its main thread and was still translating when it was
+killed. The stock 15s BIND_APPLICATION_TIMEOUT therefore kills the
+process long before the translation can finish.
+
+The cpuDelayTime grace in handleBindApplicationTimeoutSoft() does not
+help: a translating process is CPU-bound, so the time it spent
+"runnable but not running" is ~0, the grace is clamped to 0, and the
+stock code escalates straight to a hard ANR at the soft timeout -- a
+healthy-but-slow process is killed instead of being given time.
+
+So for a translated process:
+  * the soft timeout becomes TRANSLATED_APP_BIND_TIMEOUT (10 min), the
+    same budget the port layer already gives translated apps for the
+    input watchdog (aopc-translated-app-leash-10min.patch), and
+  * the soft-timeout handler no longer escalates to a hard ANR when
+    cpuDelayTime is 0; it extends by the full soft budget instead.
+
+"Translated" is detected exactly like the input-dispatch leash in
+ActivityRecord does: the device ABI is Build.SUPPORTED_ABIS[0] and the
+app ABI is the one the package manager picked for the process. On this
+port SUPPORTED_ABIS[0] is x86_64 and com.rovio.baba's primaryCpuAbi is
+arm64-v8a. Native (x86) processes keep the AOSP default.
+
+Change-Id: Ie53442f1bc7f5c16c818141d51aa0d1211adaf51
+---
+ .../server/am/ActivityManagerService.java     | 75 ++++++++++++++++++-
+ 1 file changed, 71 insertions(+), 4 deletions(-)
+
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index a80b091eea36e..a8d7bb877fceb 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -688,6 +688,27 @@ public class ActivityManagerService extends IActivityManager.Stub
+     // How long we wait for a launched process to complete its app startup before we ANR.
+     static final int BIND_APPLICATION_TIMEOUT = 15 * 1000 * Build.HW_TIMEOUT_MULTIPLIER;
+ 
++    // aopc: how long a TRANSLATED process may take to complete its app startup.
++    //
++    // An arm64 app is translated to x86 on the cpu by the native bridge
++    // (libhoudini), and a cold Unity title spends minutes translating its own
++    // code before it can bind: measured on this port, com.rovio.baba ran 91s
++    // at 100% cpu on the main thread and was still translating when it was
++    // killed, and com.nekki.shadowfight behaved the same. The stock 15s
++    // bind timeout therefore kills the process long before the translation
++    // can finish.
++    //
++    // The cpuDelayTime grace in handleBindApplicationTimeoutSoft() does not
++    // help here: a translating process is CPU-bound, so the time it spent
++    // "runnable but not running" is ~0, the grace is clamped to 0, and the
++    // stock code escalates straight to a hard ANR at the soft timeout.
++    //
++    // 10 minutes matches the budget the port layer already gives translated
++    // apps for the input watchdog (aopc-translated-app-leash-10min.patch),
++    // so a translated game gets the same amount of time to start in both
++    // places. Native (x86) processes keep the AOSP default.
++    static final int TRANSLATED_APP_BIND_TIMEOUT = 10 * 60 * 1000;
++
+     // How long we wait to kill an application zygote, after the last process using
+     // it has gone away.
+     static final int KILL_APP_ZYGOTE_DELAY_MS = 5 * 1000;
+@@ -5911,7 +5932,8 @@ public class ActivityManagerService extends IActivityManager.Stub
+ 
+             Message msg = mHandler.obtainMessage(BIND_APPLICATION_TIMEOUT_SOFT_MSG);
+             msg.obj = app;
+-            msg.arg1 = BIND_APPLICATION_TIMEOUT;
++            // aopc: a translated process needs a much longer startup budget.
++            msg.arg1 = getBindApplicationTimeout(app);
+             mHandler.sendMessageDelayed(msg, msg.arg1 /* BIND_APPLICATION_TIMEOUT */);
+             mHandler.removeMessages(PROC_START_TIMEOUT_MSG, app);
+ 
+@@ -6202,11 +6224,20 @@ public class ActivityManagerService extends IActivityManager.Stub
+         // the amount of time the process was runnable-but-waiting; we're
+         // only willing to do this once before triggering an hard ANR.
+         final long cpuDelayTime = app.getCpuDelayTime() - app.mProfile.mLastCpuDelayTime.get();
+-        final long hardTimeoutMillis = MathUtils.constrain(cpuDelayTime, 0, softTimeoutMillis);
++        long hardTimeoutMillis = MathUtils.constrain(cpuDelayTime, 0, softTimeoutMillis);
+ 
+         if (hardTimeoutMillis == 0) {
+-            handleBindApplicationTimeoutHard(app);
+-            return;
++            if (!isTranslatedApp(app)) {
++                handleBindApplicationTimeoutHard(app);
++                return;
++            }
++            // aopc: a translated process is CPU-bound in the translator, so
++            // cpuDelayTime (time spent runnable-but-not-running) is ~0 and the
++            // grace above is always clamped to zero: the stock code escalates
++            // straight to a hard ANR at the soft timeout and kills a process
++            // that is perfectly healthy, just still translating its own code.
++            // Give it the full soft budget again instead.
++            hardTimeoutMillis = softTimeoutMillis;
+         }
+ 
+         Slog.i(TAG, "Extending process start timeout by " + hardTimeoutMillis + "ms for " + app);
+@@ -6229,6 +6260,42 @@ public class ActivityManagerService extends IActivityManager.Stub
+         mAnrHelper.appNotResponding(app, timeoutRecord);
+     }
+ 
++    /**
++     * aopc: the startup budget for a process, depending on whether it runs
++     * translated code.
++     *
++     * @return {@link #TRANSLATED_APP_BIND_TIMEOUT} for a translated process,
++     *         {@link #BIND_APPLICATION_TIMEOUT} otherwise.
++     */
++    private static int getBindApplicationTimeout(ProcessRecord app) {
++        return isTranslatedApp(app) ? TRANSLATED_APP_BIND_TIMEOUT : BIND_APPLICATION_TIMEOUT;
++    }
++
++    /**
++     * aopc: true when this process runs arm code through the native bridge and
++     * therefore needs the native bridge to translate it.
++     *
++     * Uses the same ABI comparison as the input-dispatch leash in
++     * ActivityRecord (aopc-anr-leash-for-translated-apps.patch): the device
++     * ABI is Build.SUPPORTED_ABIS[0] and the app ABI is the one the package
++     * manager picked for the process.
++     */
++    private static boolean isTranslatedApp(ProcessRecord app) {
++        if (app == null || app.info == null) {
++            return false;
++        }
++        final String appAbi = app.info.primaryCpuAbi;
++        if (appAbi == null || Build.SUPPORTED_ABIS.length == 0) {
++            return false;
++        }
++        final String deviceAbi = Build.SUPPORTED_ABIS[0];
++        final boolean deviceArm = deviceAbi.startsWith("arm");
++        final boolean appArm = appAbi.startsWith("arm");
++        final boolean deviceX86 = deviceAbi.startsWith("x86");
++        final boolean appX86 = appAbi.startsWith("x86");
++        return (deviceArm && appX86) || (deviceX86 && appArm);
++    }
++
+     /**
+      * @return The last part of the string of an intent's action.
+      */

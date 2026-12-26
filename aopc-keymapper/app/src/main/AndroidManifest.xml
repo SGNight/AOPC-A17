@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.aopc.keymapper"
+    android:versionCode="37"
+    android:versionName="0.1 Beta">
+
+    <!-- Signature permission, granted by the platform certificate: this app is the only
+         caller of the framework's game key mapper (see the AOPC input patch). FILTER_EVENTS is
+         the existing "filter the stream of user events" permission, so the patch adds no API. -->
+    <uses-permission android:name="android.permission.FILTER_EVENTS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- The on-screen mapper: a handle and one small window per binding over the running game.
+         Platform-signed, so the signature half of SYSTEM_ALERT_WINDOW grants it without a
+         privapp allowlist entry and without the user visiting Settings. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- The mapper has to tell "the game was closed" from "the game was switched away from".
+         The engine only knows whether the game is in front, so the app asks the task list
+         instead: a closed game's task is gone, a switched-away game's task is not. Both
+         permissions are signature-level and the app is signed with the platform key, so the
+         signature half is enough: no privapp allowlist entry and no user setting.
+         REAL_GET_TASKS is what lets the task list answer for another package, and
+         START_ACTIVITIES_FROM_BACKGROUND is what lets the mapper bring the game list back
+         from the background when the game closes. -->
+    <uses-permission android:name="android.permission.REAL_GET_TASKS" />
+    <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+    <!-- Bringing a running game's own window forward. The permission is normal, so the
+         platform grants it at install; no allowlist entry is needed. -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <!-- The overlay must outlive this app's UI: without a foreground service Android stops a
+         started service about a minute after the game comes to the front. The service declares
+         type "mediaPlayback" (not because it plays media, but because that is the type
+         ActiveServices grants for a plain normal permission). "systemExempted" would be the
+         honest type and it is NOT usable here: SystemExemptedFgsTypePermission
+         (ActiveServices.java:3046) requires a reason from the AppRestrictionController's
+         system-exemption allowlist, which this device does not have, and the refusal arrives as
+         a RuntimeException that leaves the overlay without a foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Fetching the hosted preset catalog. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The HUD's network readout: TrafficStats.getTotalRxBytes() reads the interface's
+         byte counters, and that is gated on READ_NETWORK_STATE. -->
+    <uses-permission android:name="android.permission.READ_NETWORK_STATE" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.GamesManager">
+
+        <!-- The front door's own title. The activity's label is also the launcher's
+             entry for this app, so it is the app's short name: the launcher says
+             "Game Manager" and the screen the player opens says who it belongs to. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".GameActivity"
+            android:exported="false"
+            android:label="@string/app_name" />
+
+        <!-- The Device Manager: the page that shows the port's identity and changes it.
+             It needs no permission: it reads and writes through the control daemon,
+             and the capture opens a loopback socket, which needs none either. -->
+        <activity
+            android:name=".DeviceManagerActivity"
+            android:exported="false"
+            android:label="@string/menu_device_manager" />
+
+        <!-- Stays alive while a mapped game runs, so the overlay outlives this app's UI. -->
+        <service
+            android:name=".MapperService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

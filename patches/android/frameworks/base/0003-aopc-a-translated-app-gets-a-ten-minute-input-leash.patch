@@ -1,0 +1,121 @@
+From 1beaa78f63b3130841e5eb048a6ab435e8dca1dd Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Thu, 15 Oct 2026 11:12:30 +0530
+Subject: [PATCH] aopc: a translated app gets a ten-minute input leash
+
+The leash on a translated app's input dispatch was two changes: one that lengthened it, and one that raised it to ten minutes. The second replaces the first, so they are one patch here.
+
+Translated apps (running under the native bridge) stall the main thread
+far longer than native code during loading, so the stock 5s input
+watchdog kills healthy apps on first input. They get 30s; everything
+else keeps the AOSP default.
+
+The ABI-derived value must be written LAST. setProcess() runs after
+setProcessState() and unconditionally reassigns
+mInputDispatchingTimeoutMillis from the process-wide AOSP default, so
+the first version of this patch never took effect: verified on hardware
+2026-10-16, com.rovio.baba with primaryCpuAbi=arm64-v8a still ANRed at
+"Waited 5000ms" while the patched method was present in the running
+services.jar.
+
+Co-Authored-By: opencode <opencode@local>
+
+The 30s leash added by aopc-anr-leash-for-translated-apps.patch was still
+short by an order of magnitude. A cold arm64 game's first launch spends
+minutes translating its own code through libhoudini: measured on the
+ThinkPad, Among Us ran 226s at 814% CPU across all 8 cores with no frame
+drawn and no further translation-cache growth, and the watchdog kept
+tripping long before that finished.
+
+Every trip killed the process (am_kill "remove task", killProcess=true
+from the desktop shell), so the in-memory half of the startup -- IL2CPP
+and FMOD init, decoded assets -- was thrown away and the next launch
+re-did it. That is the whole reason a game needed 4-5 launches to reach
+its menu.
+
+Ten minutes covers the measured worst case. Only translated (arm64)
+activities are affected; everything else keeps the AOSP default. The
+companion patch aopc-no-anr-on-mouse-hover.patch removes the trigger that
+made these ANRs fire in the first place.
+
+Applies on top of aopc-anr-leash-for-translated-apps.patch.
+
+Change-Id: I25fb3a99b4451cf33d7603a4853201afd0c7aaad
+---
+ .../com/android/server/wm/ActivityRecord.java | 42 ++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/wm/ActivityRecord.java b/services/core/java/com/android/server/wm/ActivityRecord.java
+index 7e0ef6e81ff0d..2873c77c8821d 100644
+--- a/services/core/java/com/android/server/wm/ActivityRecord.java
++++ b/services/core/java/com/android/server/wm/ActivityRecord.java
+@@ -687,6 +687,40 @@ final class ActivityRecord extends WindowToken {
+     // The input dispatching timeout for this application token in milliseconds.
+     long mInputDispatchingTimeoutMillis = DEFAULT_DISPATCHING_TIMEOUT_MILLIS;
+ 
++    // Translated apps (running under the native bridge) stall the main thread
++    // far longer than native code during loading, so the stock 5s input
++    // watchdog kills healthy apps on first input. 30s was still far too
++    // short: a cold arm64 game's first launch spends minutes translating
++    // its own code through libhoudini (measured 226s and still going, 8
++    // cores pegged, no frame drawn), and every watchdog trip killed that
++    // work, so the game needed 4-5 launches to finish starting up. Ten
++    // minutes covers the measured worst case; everything else keeps the
++    // AOSP default.
++    private static final long TRANSLATED_APP_DISPATCHING_TIMEOUT_MILLIS = 600000;
++
++    /** Recompute {@link #mInputDispatchingTimeoutMillis} from the app's ABI. */
++    private void updateInputDispatchingTimeout() {
++        mInputDispatchingTimeoutMillis = DEFAULT_DISPATCHING_TIMEOUT_MILLIS;
++        final ApplicationInfo appInfo =
++                info != null ? info.applicationInfo : null;
++        if (appInfo == null || appInfo.primaryCpuAbi == null
++                || Build.SUPPORTED_ABIS.length == 0) {
++            return;
++        }
++        if (isForeignAbi(Build.SUPPORTED_ABIS[0], appInfo.primaryCpuAbi)) {
++            mInputDispatchingTimeoutMillis = TRANSLATED_APP_DISPATCHING_TIMEOUT_MILLIS;
++        }
++    }
++
++    /** True when the app ABI needs translation on this device (arm<->x86). */
++    private static boolean isForeignAbi(String deviceAbi, String appAbi) {
++        final boolean deviceArm = deviceAbi.startsWith("arm");
++        final boolean appArm = appAbi.startsWith("arm");
++        final boolean deviceX86 = deviceAbi.startsWith("x86");
++        final boolean appX86 = appAbi.startsWith("x86");
++        return (deviceArm && appX86) || (deviceX86 && appArm);
++    }
++
+     private boolean mShowWhenLocked;
+     private boolean mInheritShowWhenLocked;
+     private boolean mTurnScreenOn;
+@@ -2046,6 +2080,7 @@ final class ActivityRecord extends WindowToken {
+         mUserId = UserHandle.getUserId(info.getUid());
+         packageName = info.applicationInfo.packageName;
+         intent = _intent;
++        updateInputDispatchingTimeout();
+ 
+         // If the class name in the intent doesn't match that of the target, this is probably an
+         // alias. We have to create a new ComponentName object to keep track of the real activity
+@@ -2348,6 +2383,11 @@ final class ActivityRecord extends WindowToken {
+         }
+         proc.addActivityIfNeeded(this);
+         mInputDispatchingTimeoutMillis = getInputDispatchingTimeoutMillisLocked(this);
++        // Must come AFTER the line above: getInputDispatchingTimeoutMillisLocked
++        // returns the process-wide AOSP default, and setProcess() runs after
++        // setProcessState(), so without this the ABI-derived 30s is clobbered
++        // back to 5s before WMS ever reads it.
++        updateInputDispatchingTimeout();
+ 
+         // Update the associated task fragment after setting the process, since it's required for
+         // filtering to only report activities that belong to the same process.
+@@ -4302,7 +4342,7 @@ final class ActivityRecord extends WindowToken {
+             app.removeActivity(this, false /* keepAssociation */);
+         }
+         app = null;
+-        mInputDispatchingTimeoutMillis = DEFAULT_DISPATCHING_TIMEOUT_MILLIS;
++        updateInputDispatchingTimeout();
+     }
+ 
+     void makeFinishingLocked() {

@@ -1,0 +1,22 @@
+// The macOS-style widgets for the Launcher3 wallpaper.
+//
+// A plain android_app, not a SystemUI plugin: a widget provider has to be a package of its
+// own with its own receiver, because the launcher binds it by provider name and instantiates
+// it in the launcher's own process.
+//
+// The app is signed with the platform key, because it holds READ_CALENDAR to read the
+// device's calendar. It is deliberately NOT privileged: READ_CALENDAR and INTERNET are
+// ordinary permissions, and a privileged app without an allowlist entry fails the
+// manifest check.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "AopcWidgets",
+    srcs: ["src/main/java/**/*.java"],
+    manifest: "src/main/AndroidManifest.xml",
+    resource_dirs: ["src/main/res"],
+    certificate: "platform",
+    platform_apis: true,
+}

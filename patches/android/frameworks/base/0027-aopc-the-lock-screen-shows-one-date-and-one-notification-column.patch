@@ -1,0 +1,184 @@
+From 12ff4ff2ba30137813ccf2e32e7b12a33ba14fa7 Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Fri, 18 Dec 2026 16:56:34 +0530
+Subject: [PATCH] aopc: the lock screen shows one date and one notification
+ column
+
+The lock screen had three problems, and all three were the port's own doing.
+
+Two dates: the stock keyguard draws its date in its slice, at the top left
+of the screen ("Fri, 18 Dec"), and the port draws a second one above the
+clock ("18 DEC 2026"). Two dates, in two formats, in two places.
+
+One notification, drawn twice: AOSP's own notification stack and the port's
+own lock screen column, which sits on top of it. The port's column is a
+window of its own above the keyguard, so the same notification is on
+screen twice, the port's card half covering the stock one.
+
+And the two of them fight: the port's column is 30% of the screen wide on
+the right, the stock column is the whole right half, and they overlap.
+
+The lock screen now belongs to AOSP's own surfaces:
+
+  * the stock slice is not drawn, so the top left of the screen is empty;
+  * the date above the clock is formatted the way the stock slice formats
+    it -- the same ICU skeleton (EEEMMMd, the resource the AOD uses), the
+    same locale, and the same capitalization (KeyguardSliceProvider) -- so
+    the line reads "Fri, 18 Dec" and not "18 DEC 2026";
+  * the port's own notification column is gone, and AOSP's own stack draws
+    the notifications.
+
+The clock keeps the middle of the screen (see the
+aopc-the-lock-screens-pull-down-and-its-clock patch), so AOSP's notification
+column is capped at the right 30% of the screen: the stock column is the
+whole right half, and its cards start 112px inside the clock. The cap puts
+the column where the port's own column used to be, 233px after the clock's
+right edge. The stock shade is not shown on this port -- the Action Center
+is -- so the cap only ever changes the lock screen.
+
+Change-Id: I33975af7987a153e7e6df834ea0844485ab62953
+---
+ .../elements/ClockRegionElementProvider.kt    | 29 +++++++------
+ .../SharedNotificationContainerViewModel.kt   | 42 ++++++++++++++++---
+ 2 files changed, 54 insertions(+), 17 deletions(-)
+
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt
+index 3bcc2eddd151c..a51cfbcf7cd12 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/keyguard/ui/composable/elements/ClockRegionElementProvider.kt
+@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.sp
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.android.compose.animation.scene.ElementContentScope
+ import com.android.compose.theme.colorAttr
+-import com.android.systemui.Flags
+ import com.android.systemui.customization.clocks.R as clocksR
+ import com.android.systemui.dagger.SysUISingleton
+ import com.android.systemui.deviceentry.domain.interactor.DeviceEntryInteractor
+@@ -65,6 +64,7 @@ import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenSc
+ import com.android.systemui.res.R
+ import com.android.systemui.shade.ShadeDisplayAware
+ import dagger.Lazy
++import java.util.Locale
+ import javax.inject.Inject
+ import kotlinx.coroutines.delay
+ 
+@@ -133,8 +133,6 @@ constructor(
+                 }
+                 if (keyguardSmartspaceViewModel.isSmartspaceEnabled) {
+                     LockscreenElement(Smartspace.Cards)
+-                } else if (Flags.flexiglassAospSliceView()) {
+-                    LockscreenElement(Smartspace.SliceView)
+                 }
+             }
+         }
+@@ -213,8 +211,6 @@ constructor(
+                                 min = dimensionResource(clocksR.dimen.enhanced_smartspace_height)
+                             ),
+                         )
+-                    } else if (Flags.flexiglassAospSliceView()) {
+-                        LockscreenElement(Smartspace.SliceView)
+                     }
+                 }
+ 
+@@ -262,15 +258,24 @@ constructor(
+ }
+ 
+ /**
+- * The locale's medium date in caps, e.g. "OCT 26, 2026".
++ * The date, in the format the stock keyguard uses: "Fri, 18 Dec".
+  *
+- * The long form ("Sunday, October 26, 2026") is wider than the clock face below it and breaks the
+- * centred column; the short month keeps the line the same width as the time.
++ * The stock keyguard draws this date in its slice, at the top left of the screen. The port draws
++ * it above the clock instead, so that there is one date on the lock screen and it is in the
++ * middle, where the clock is. The format is the stock one, so the line reads exactly like the
++ * date it replaces: the same skeleton, the same locale and the same capitalization.
++ *
++ * The skeleton and the capitalization are the ones AOSP's own keyguard slice provider uses
++ * (KeyguardSliceProvider): the date pattern is the resource the AOD uses, and the context is
++ * CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE rather than CAPITALIZATION_FOR_STANDALONE.
+  */
+-private fun formatDate(context: Context): String =
+-    android.text.format.DateFormat.getMediumDateFormat(context)
+-        .format(java.util.Date())
+-        .uppercase()
++private fun formatDate(context: Context): String {
++    val pattern = context.getString(R.string.system_ui_aod_date_pattern)
++    val format =
++        android.icu.text.DateFormat.getInstanceForSkeleton(pattern, Locale.getDefault())
++    format.context = android.icu.text.DisplayContext.CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE
++    return format.format(java.util.Date())
++}
+ 
+ /**
+  * The clock's own family (`DefaultClockProvider.FLEX_TYPEFACE`), so the date matches the time
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt
+index ad60b8fc253f5..8516ff2242315 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/ui/viewmodel/SharedNotificationContainerViewModel.kt
+@@ -306,12 +306,28 @@ constructor(
+                         val (marginStart, marginEnd) =
+                             calculateNotificationContainerMargins(shadeMode, horizontalAlignment)
+ 
++                        // aopc_x86: the lock screen's clock stays in the middle of the
++                        // screen, so the notification column must not reach it.
++                        //
++                        // The stock column is the whole right half of the screen, and its
++                        // cards start 15px from the middle -- 112px inside the clock, which
++                        // is 230px wide and centred. With one notification the card is
++                        // above the clock and nothing touches it; with four, the stack
++                        // reaches the clock's band and covers its right edge.
++                        //
++                        // The column is therefore the right 30% of the screen, which is
++                        // where the port's own lock screen column used to be, and it starts
++                        // 233px after the clock's right edge. The stock shade is not shown
++                        // on this port (the Action Center is), so this cap only ever
++                        // changes the lock screen.
+                         val maxWidth =
+-                            if (shadeMode is Dual) {
+-                                getDimensionPixelSize(R.dimen.overlay_panel_width)
+-                            } else {
+-                                Int.MAX_VALUE
+-                            }
++                            (
++                                if (shadeMode is Dual) {
++                                    getDimensionPixelSize(R.dimen.overlay_panel_width)
++                                } else {
++                                    Int.MAX_VALUE
++                                }
++                            ).coerceAtMost(lockScreenColumnWidthPx())
+ 
+                         val horizontalPosition =
+                             when (horizontalAlignment) {
+@@ -356,6 +372,15 @@ constructor(
+             .distinctUntilChanged()
+             .dumpWhileCollecting("configurationBasedDimensions")
+ 
++    /**
++     * aopc_x86: the width the lock screen's notification column is allowed to take, in pixels.
++     *
++     * A fraction of the display's width, so the column is the same on every screen the port
++     * runs on.
++     */
++    private fun lockScreenColumnWidthPx(): Int =
++        (context.resources.displayMetrics.widthPixels * LOCK_SCREEN_COLUMN_FRACTION).toInt()
++
+     private val alternateBouncerVisible: Flow<Boolean> =
+         if (DeprecateAlternateBouncerKeyguardState.isEnabled) {
+             alternateBouncerInteractor.get().isVisible
+@@ -1271,5 +1296,12 @@ constructor(
+ 
+     companion object {
+         @VisibleForTesting const val PUSHBACK_SCALE = 0.05f
++
++        /**
++         * aopc_x86: the width of the lock screen's notification column, as a fraction of the
++         * screen's width. The clock keeps the middle of the screen, so the column is the
++         * right 30% and never reaches it.
++         */
++        const val LOCK_SCREEN_COLUMN_FRACTION = 0.3f
+     }
+ }
+-- 
+2.56.1
+

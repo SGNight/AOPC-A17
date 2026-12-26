@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The window's own theme.
+
+      The app draws itself in Compose, so this theme decides what the window looks
+      like BEFORE the first frame: the background behind the content, the accent, and
+      the system bars. The colours are the platform's role colours (see colors.xml),
+      the same ones the Compose theme reads, so the window does not flash a different
+      colour on the way in.
+
+      The night variant of this file is the same theme with the dark set.
+    -->
+    <style name="Theme.AopcHelp" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:colorAccent">@color/md3_primary_light</item>
+        <item name="android:colorBackground">@color/md3_background_light</item>
+        <item name="android:windowBackground">@color/md3_background_light</item>
+        <item name="android:textColorPrimary">@color/md3_on_surface_light</item>
+        <item name="android:textColorSecondary">@color/md3_on_surface_variant_light</item>
+        <item name="android:colorControlActivated">@color/md3_primary_light</item>
+        <item name="android:statusBarColor">@color/md3_background_light</item>
+        <item name="android:navigationBarColor">@color/md3_background_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

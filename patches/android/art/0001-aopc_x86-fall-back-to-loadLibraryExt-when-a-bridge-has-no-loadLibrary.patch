@@ -1,0 +1,64 @@
+From 32b36b50cf7267f55c1b32a0ba1e9c1bd1fea77b Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Tue, 3 Nov 2026 00:53:15 +0530
+Subject: [PATCH] aopc_x86: fall back to loadLibraryExt when a bridge has no
+ loadLibrary
+
+houdini, the native bridge this port ships, leaves the two-argument
+loadLibrary() callback unimplemented -- it returns null for every path,
+including /system/lib64/arm64/liblog.so -- and only answers
+loadLibraryExt(path, RTLD_LAZY, ns), which accepts a null namespace.
+
+Measured inside a running houdini app (Candy Crush, arm64-v8a under
+libhoudini on x86_64) on 2026-11-02:
+
+    NativeBridgeLoadLibrary   (2-arg)  -> 0x0   for liblog.so and the agent
+    NativeBridgeLoadLibraryExt(3-arg)  -> handle for liblog.so
+    loadExt(frida-agent-arm64.so, NULL)-> handle
+    NativeBridgeGetTrampoline          -> JNI_OnLoad resolves
+
+The only consumer that noticed is Frida's emulated realm: it loads its arm64
+agent through the two-argument entry point and turns the null handle into
+"Process is not using emulation", so an arm64 game cannot be instrumented on
+its own side at all.
+
+Fall back to the ext entry point with a null namespace rather than changing
+callers: bridges that implement loadLibrary() are untouched, and a genuine
+failure is only tried twice.
+
+Change-Id: I0f5a2e7c9d3b41e6a8c5d2f1b7e4a9c6d8f3b2a1
+---
+ libnativebridge/native_bridge.cc | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/libnativebridge/native_bridge.cc b/libnativebridge/native_bridge.cc
+index 6af4d51d61..8f8e0b4ca8 100644
+--- a/libnativebridge/native_bridge.cc
++++ b/libnativebridge/native_bridge.cc
+@@ -463,10 +463,20 @@ bool NativeBridgeInitialized() {
+ }
+ 
+ void* NativeBridgeLoadLibrary(const char* libpath, int flag) {
+-  if (NativeBridgeInitialized()) {
+-    return g_callbacks->loadLibrary(libpath, flag);
++  if (!NativeBridgeInitialized()) {
++    return nullptr;
+   }
+-  return nullptr;
++  if (g_callbacks->loadLibrary != nullptr) {
++    void* handle = g_callbacks->loadLibrary(libpath, flag);
++    if (handle != nullptr) {
++      return handle;
++    }
++  }
++  // houdini -- the bridge this port ships -- leaves loadLibrary()
++  // unimplemented and only answers loadLibraryExt(), which accepts a null
++  // namespace. Without this fallback every caller of the two-argument entry
++  // point gets a null handle; Frida's emulated realm is one of them.
++  return NativeBridgeLoadLibraryExt(libpath, flag, nullptr);
+ }
+ 
+ void* NativeBridgeGetTrampoline(void* handle, const char* name, const char* shorty,
+-- 
+2.56.0
+

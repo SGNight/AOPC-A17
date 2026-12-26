@@ -1,0 +1,24 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// Desktop cleanup for the AOPC shell.
+//
+// AOPC already provides the dock at the bottom of the screen (AOPCUI, linked into
+// SystemUI). Launcher3's seeded workspace ALSO put a row of icons in its hotseat,
+// directly above that dock, so the desktop showed two launch surfaces stacked on each
+// other. This overlay strips the hotseat entries out of every seeded
+// default_workspace_*.xml so Launcher3 supplies the desktop (wallpaper + app icons)
+// and AOPCUI is the only dock.
+//
+// What this does NOT remove: the blank strip Launcher3 still reserves for the hotseat,
+// which can only go with an upstream patch to Workspace. It is unobtrusive against a
+// wallpaper and not worth patching for.
+//
+// Each grid variant is overridden so this does not depend on which device-profile
+// Launcher3 picks for the panel's current width/height.
+runtime_resource_overlay {
+    name: "AopcLauncherOverlay",
+    resource_dirs: ["res"],
+    sdk_version: "current",
+}

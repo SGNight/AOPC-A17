@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Primary audio HAL policy for this device.
+
+  This replaces frameworks/av/services/audiopolicy/config/primary_audio_policy_configuration.xml,
+  which was being copied verbatim and asks for 44100 Hz:
+
+      <profile format="AUDIO_FORMAT_PCM_16_BIT"
+               samplingRates="44100" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+
+  That rate is what the driver rejects. For a built-in device the AIDL HAL does
+  NOT negotiate with the hardware - openProxyForAttachedDevice() calls
+  profile_fill_builtin_device_info(), which fills the profile from this config
+  rather than querying the card - so whatever is written here is demanded of
+  the PCM verbatim:
+
+      alsa_device_proxy: proxy_open(card:0 device:0 PCM_OUT)
+      alsa_device_proxy: proxy_open() pcm_is_ready() failed:
+                         cannot set hw params: Invalid argument
+      AHAL_StreamPrimary: Function: start Line: 88 Failed
+      AHAL_Stream: cycle: start failed: -19
+
+  and the stream drops into ERROR, after which every write is refused with
+  "command 'burst' can not be handled in the state ERROR". Nothing downstream
+  reports a fault, so the only symptom is silence.
+
+  48000 because that is what the SOF pipeline runs at: the topology loaded on
+  this machine is sof-hda-generic-2ch.tplg, and the ACE pipelines it describes
+  are 48 kHz. 44100 is simply not a rate this path offers. Content at 44.1 kHz
+  still plays - AudioFlinger resamples to the output rate, which is the normal
+  arrangement on any device whose DSP is fixed-rate.
+
+  The input profile moves for the same reason. It asked for 8000,16000 mono,
+  which are telephony rates; the capture device here is the SoC DMIC array
+  (Dmic0 in the mixer), and it runs at 48 kHz like the rest of the pipeline.
+
+  ONLY the rates change here. An earlier revision also widened the input
+  channelMasks to "AUDIO_CHANNEL_IN_MONO,AUDIO_CHANNEL_IN_STEREO", which was
+  speculative and not needed for anything, and the AIDL HAL rejected the
+  resulting config outright:
+
+      F AHAL_Config: convertCollectionToAidl Line: 128 Failed result (BAD_VALUE)
+      F libc: Fatal signal 6 (SIGABRT) in android.hardware.audio.service-aidl.example
+              AudioPolicyConfigXmlConverter::init()
+
+  The HAL then crash-looped, audioserver never came up, and the device never
+  reached boot_completed - a non-booting device caused by a change that was
+  not fixing anything. This converter is strict and its failures are fatal
+  rather than diagnostic, so keep the delta from the stock config as small as
+  the problem requires.
+-->
+<module name="primary" halVersion="2.0">
+    <attachedDevices>
+        <item>Speaker</item>
+        <item>Built-In Mic</item>
+    </attachedDevices>
+    <defaultOutputDevice>Speaker</defaultOutputDevice>
+    <mixPorts>
+        <mixPort name="primary output" role="source" flags="AUDIO_OUTPUT_FLAG_PRIMARY">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+        </mixPort>
+        <mixPort name="primary input" role="sink">
+            <!-- Stereo, not mono. openProxyForAttachedDevice() does not ask the
+                 card what it can do; profile_fill_builtin_device_info() fills
+                 the profile straight from this file and demands it verbatim of
+                 the driver. Asking card 0 device 0 for one channel is refused:
+
+                   proxy_open(card:0 device:0 PCM_IN)
+                   proxy_open() pcm_is_ready() failed: cannot set hw params:
+                       Invalid argument
+                   openProxyForAttachedDevice: failed to open device,
+                       address=<0,0> error=-12
+                   AHAL_StreamPrimary: Function: start Line: 88 Failed
+
+                 which leaves the input stream in state ERROR, so every later
+                 burst returns -ENOSYS and AudioFlinger reads framesRead=-38.
+                 HDA capture endpoints are stereo; a mono capture stream is a
+                 phone codec convention this card does not share. Nothing is
+                 lost by opening stereo: AudioFlinger downmixes to whatever the
+                 client asked for, and the camcorder profile still records one
+                 channel.
+
+                 The output side of this file needed the same lesson at 44100
+                 and is deliberately untouched here, since PCM_OUT opens
+                 cleanly on this card.
+
+                 One value, not a list. A comma separated channelMasks converts
+                 to -1 and aborts the HAL during config parsing, which stops the
+                 device booting at all; that mistake cost a boot already. -->
+            <!-- 32-bit, not 16. The internal mics are the SOF DMIC array on
+                 card 0 DEVICE 6 ("DMIC Raw" in /proc/asound/pcm), and that
+                 endpoint is S32_LE only:
+
+                   tinypcminfo -D 0 -d 6
+                     Format Name: S32_LE
+                     Rate:        min=48000Hz max=48000Hz
+                     Channels:    min=2      max=2
+                     Sample bits: min=32     max=32
+
+                 Asking it for 16 bits is refused exactly like asking device 0
+                 for one channel was ("cannot set hw params: Invalid argument"),
+                 because openProxyForAttachedDevice() never asks the card what it
+                 supports; profile_fill_builtin_device_info() fills the profile
+                 from this file and demands it verbatim of the driver. The
+                 samples carry about 27 significant bits left-justified in the
+                 32-bit container; AudioFlinger converts down to whatever the
+                 recording client asked for. -->
+            <profile name="" format="AUDIO_FORMAT_PCM_32_BIT"
+                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_IN_STEREO"/>
+        </mixPort>
+   </mixPorts>
+   <devicePorts>
+        <!-- address selects the ALSA card:device, same parse as the mic below;
+             the patched HAL scans /proc/asound/pcm first and lands on the same
+             endpoint here, so the address is the fallback.
+             CARD_0_DEV_0: this machine has exactly one sound card,
+               0 [sofhdadsp]: LENOVO-20TAS14C00-ThinkPadE14Gen2
+               00-00: HDA Analog (*): playback 1 : capture 1
+             The earlier CARD_1_DEV_0 assumed amdgpu HDMI audio as card 0 with
+             the Realtek codec on card 1, which is not this machine. The profile
+             is repeated because Module::setAudioPortConfigImpl() matches the
+             request against the devicePort own profiles, and a port with none
+             refuses the stream. -->
+        <devicePort tagName="Speaker" type="AUDIO_DEVICE_OUT_SPEAKER" role="sink"
+                    address="CARD_0_DEV_0">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+        </devicePort>
+
+        <!-- address selects the ALSA card:device, but only as the fallback.
+             StreamPrimary::getCardAndDeviceId() scans /proc/asound/pcm first
+             and picks the endpoint by capability: for capture it prefers one
+             whose name looks like a digital mic over the analog jack, and
+             without a match it rfind()s "CARD_" then sscanf()s
+             "CARD_%d_DEV_%d"; no match gives card 0 device 0. Same
+             card:device as the Speaker above, opposite direction: HDA analog
+             codecs expose playback and capture on one PCM.
+
+             Verified on hardware: 00-00 "HDA Analog (*) : capture 1" is the
+             ALC257 analog input, bits 16/20/24 over 44100..192000, so the
+             32-bit 48 kHz profile below is in range. Capture itself is NOT yet
+             verified; playback is. The machine also has a DMIC array at 00-06
+             (and 00-07 DMIC16kHz), and that is where the scan lands: the
+             address below stands only when the scan reads nothing. The earlier
+             CARD_1_DEV_0 assumed an amdgpu HDMI card 0 with the codec on card
+             1, which is not this machine. -->
+        <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" role="source"
+                    address="CARD_0_DEV_0">
+            <!-- The device port needs the profile too, not just the mix port.
+                 Module::setAudioPortConfigImpl() matches the requested config
+                 against THIS port's profiles, and an empty devicePort has none
+                 to match, so a 32-bit request is refused here even though the
+                 mix port accepted it:
+                   W AHAL_Module: requested format ...pcm: INT_32_BIT... is not
+                     found in the profiles of port 2
+                   W AHAL_Module: requested channel mask ...layoutMask: 3... is
+                     not supported for the format ... by the port 2
+                 Leaving it empty worked only while the request was 16-bit,
+                 which the converter synthesises as the default. -->
+            <profile name="" format="AUDIO_FORMAT_PCM_32_BIT"
+                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_IN_STEREO"/>
+        </devicePort>
+    </devicePorts>
+    <routes>
+        <route type="mix" sink="Speaker"
+               sources="primary output"/>
+        <route type="mix" sink="primary input"
+               sources="Built-In Mic"/>
+    </routes>
+</module>

@@ -1,0 +1,1006 @@
+From 4f78f985a223577615a2dd1e04f99348c72805c9 Mon Sep 17 00:00:00 2001
+From: aopc <aopc@local>
+Date: Tue, 17 Nov 2026 18:43:18 +0530
+Subject: [PATCH] aopc: the timeline, the run and the order
+
+A recorded sequence, in one piece: the engine plays a timeline, the run
+belongs to the control and not to the key, and the Order plays its whole
+sequence.
+
+--- aopc: the engine plays a timeline
+
+The app expands a Multiply into the steps it plays and writes them out; the
+engine never sees the count or the interval, only the steps. They come
+behind the bindings and the header counts them, so the version that
+carries them is the sixth.
+
+The press starts the chain of steps and the release stops it. A Multiply
+whose timeline is not in the table is dropped, and only a Multiply: the
+writer puts the timeline's id in the record's script slot for a Multiply
+alone, and every other binding keeps its own there, which is zero in
+every layout the app writes.
+
+Change-Id: I0a5760d9c5b0a5c9da837606701437ede2869423
+
+--- aopc: the run belongs to the control, and not to the key
+
+The run map was keyed by the key code, so two controls on one key
+shared one entry: the second control's press took the first one's run
+id, and the first control's chain died at its next step. A Multiply
+that never taps is a control on the board that does nothing, and the
+app can make one in two taps -- the sheet's "the same key somewhere
+else on the screen" copies the binding, key and code included.
+
+Both run maps are keyed by the binding's pointer id now, so each
+control has a slot of its own. A press still supersedes the release's
+own steps: it overwrites its own slot and nothing else, and one
+control's release no longer kills the other control's chain.
+
+The header's wire format says AOPCKEYMAP4 with fifteen fields, which
+is the format the branch no longer writes: it is AOPCKEYMAP6, with
+nineteen fields and the timelines behind them.
+
+The binding's timeline count is parsed and never read, so it is gone:
+the engine plays the steps and knows nothing about how many taps they
+are.
+
+Change-Id: I7b41c0d9e2f6a83b5c0d4719ea3f8b26c5d9047
+
+--- aopc: the Order plays its whole sequence
+
+The Order is a control that taps its points in sequence, one press. It
+is a timeline the app has already expanded, like the Multiply: the engine
+never sees a point or a delay, only the steps it plays.
+
+The release is the one thing that tells the Order from the Multiply. A
+Multiply taps while its key is held, so letting go of the key ends the
+chain; an Order is a sequence that the press starts and that finishes on
+its own. A release that stopped the chain would cut the sequence after
+its first point, and the player would get one tap where they asked for
+three.
+
+The type is twelve, after the Multiply, and the parser's range ends
+there. The rule that drops a binding whose timeline is not in the table
+covers the Order as well -- and stays scoped to the two, so a layout's
+taps, holds, aims and joysticks are not dropped with it.
+
+Change-Id: Ia9430e213b870e04d250c1c607866c08c9f29bfc
+---
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 311 +++++++++++++++++++--
+ services/inputflinger/dispatcher/GameKeyMapper.h   | 103 ++++++-
+ services/inputflinger/tests/GameKeyMapper_test.cpp | 306 ++++++++++++++++++++
+ 3 files changed, 695 insertions(+), 25 deletions(-)
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index d58c3e1687c..0b6cc130ba2 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -106,6 +106,24 @@ constexpr const char* SPEC_MAGIC_PAN = "AOPCKEYMAP5";
+  * the hot-swap path works; a v3 record has no control id, so it has no controls.
+  */
+ constexpr const char* SPEC_MAGIC_LEGACY = "AOPCKEYMAP3";
++/**
++ * The version that carries the timelines.
++ *
++ * <p>The app expands a Multiply and an Order into the steps they play, and the steps come
++ * behind the bindings: the header counts them, and a binding names the one it plays. The
++ * record is still nineteen fields -- only the header grew a second count -- so the older
++ * versions are read the way they were.
++ */
++constexpr const char* SPEC_MAGIC_TIMELINE = "AOPCKEYMAP6";
++
++/**
++ * What a timeline's step does: a press, a lift and a move.
++ *
++ * <p>They are the numbers the app writes, and the engine reads the same three.
++ */
++constexpr int32_t TIMELINE_ACTION_DOWN = 0;
++constexpr int32_t TIMELINE_ACTION_UP = 1;
++constexpr int32_t TIMELINE_ACTION_MOVE = 2;
+ 
+ float clampf(float v, float lo, float hi) {
+     return v < lo ? lo : (v > hi ? hi : v);
+@@ -246,6 +264,22 @@ enum class BindingType : int32_t {
+      * and the click has to reach the desktop, so the gate is in onMotion().
+      */
+     Zoom = 10,
++    /**
++     * The Multiply: a control that taps its point while its key is held.
++     *
++     * <p>It is a timeline the app has already expanded: the engine never sees the count
++     * or the interval, only the steps it plays. The press starts the chain and the
++     * release stops it.
++     */
++    Multiply = 11,
++    /**
++     * The Order: a control that taps its points in sequence, one press.
++     *
++     * <p>It is a timeline the app has already expanded, like the Multiply: the engine
++     * never sees a point or a delay, only the steps it plays. The difference is the
++     * release -- an Order plays the whole sequence and the release does not stop it.
++     */
++    Order = 12,
+ };
+ 
+ struct GameKeyMapper::Binding {
+@@ -289,6 +323,14 @@ struct GameKeyMapper::Binding {
+      * use for is in no control either.
+      */
+     int32_t controlId = 0;
++    /**
++     * The timeline this binding plays.
++     *
++     * <p>It is the record's own script slot, which is one of the two slots the wire keeps for
++     * the macro engine. A Multiply and an Order use it: the script's slot carries the id of
++     * the timeline the binding plays. Every other binding leaves it at zero.
++     */
++    int32_t timelineId = 0;
+     /**
+      * The area the look may pan inside, in fractions of the screen: four edges.
+      *
+@@ -370,6 +412,14 @@ struct GameKeyMapper::Config {
+      * move its elements when it grows.
+      */
+     std::vector<Control> controls;
++    /**
++     * The timelines of the layout, by their id.
++     *
++     * <p>A Multiply and an Order name the timeline they play, and a binding that names
++     * a timeline that is not here has nothing to play: it is dropped, exactly as a
++     * binding the engine cannot use is dropped.
++     */
++    std::map<int32_t, Timeline> timelines;
+ };
+ 
+ struct GameKeyMapper::Timer {
+@@ -783,10 +833,14 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         return false;
+     }
+     size_t fieldsPerRecord = 0;
++    bool hasTimelines = false;
+     if (tokens[0] == SPEC_MAGIC) {
+         fieldsPerRecord = 15;
+     } else if (tokens[0] == SPEC_MAGIC_PAN) {
+         fieldsPerRecord = 19;
++    } else if (tokens[0] == SPEC_MAGIC_TIMELINE) {
++        fieldsPerRecord = 19;
++        hasTimelines = true;
+     } else if (tokens[0] == SPEC_MAGIC_LEGACY) {
+         fieldsPerRecord = 12;
+     } else {
+@@ -800,9 +854,33 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         return false;
+     }
+     ++index;
++    int32_t timelineCount = 0;
++    if (hasTimelines) {
++        // The header of this version carries two counts: the bindings and the timelines
++        // that come behind them.
++        if (index >= tokens.size() || !parseInt(tokens[index], &timelineCount) ||
++                timelineCount < 0) {
++            *error = "missing or bad timeline count";
++            return false;
++        }
++        ++index;
++    }
+ 
+     auto config = std::make_shared<Config>();
+     config->pkg = pkg;
++    if (hasTimelines) {
++        // The timelines are read before the bindings, even though they come behind them
++        // on the wire: the record is a fixed number of fields long, so the table's place
++        // is known, and a binding is only kept when the timeline it names is in it.
++        const size_t timelineAt = index + static_cast<size_t>(count) * fieldsPerRecord;
++        if (timelineAt > tokens.size()) {
++            *error = "the bindings are truncated";
++            return false;
++        }
++        if (!parseTimelinesLocked(tokens, timelineAt, timelineCount, config.get(), error)) {
++            return false;
++        }
++    }
+     int32_t nextPointerId = 1;
+     for (int32_t i = 0; i < count; ++i) {
+         if (index + fieldsPerRecord > tokens.size()) {
+@@ -823,16 +901,29 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             return false;
+         }
+         if (fieldsPerRecord >= 15) {
+-            // scriptId and paramId are reserved: the macro engine does not exist yet, so
+-            // there is no script to point at and no parameter block to carry. They are
+-            // still parsed, because a malformed field has to be refused.
+-            int32_t reserved = 0;
+-            if (!parseInt(tokens[index + 12], &reserved) ||
+-                    !parseInt(tokens[index + 13], &reserved) ||
++            // The script's slot and the parameter block's slot. In the older versions they
++            // are reserved: the macro engine does not exist yet, so there is no script to
++            // point at and no parameter block to carry. In the version that carries the
++            // timelines they are the timeline's id and the number of taps the timeline
++            // holds, because a Multiply and an Order play a timeline.
++            //
++            // They are parsed either way, because a malformed field has to be refused.
++            int32_t script = 0;
++            int32_t param = 0;
++            if (!parseInt(tokens[index + 12], &script) ||
++                    !parseInt(tokens[index + 13], &param) ||
+                     !parseInt(tokens[index + 14], &binding.controlId)) {
+                 *error = StringPrintf("binding %d has a malformed field", i);
+                 return false;
+             }
++            if (hasTimelines) {
++                binding.timelineId = script;
++                // The parameter block's slot holds the number of taps the timeline plays, and
++                // the engine does not use it: the timeline carries the steps themselves, and
++                // how many taps those steps make is the app's word for it, not the engine's.
++                // The engine plays the steps and knows nothing else. The field is parsed
++                // either way, because a malformed field has to be refused.
++            }
+         }
+         if (fieldsPerRecord == 19) {
+             // The pan rectangle: the area the look may pan inside, as four edges in
+@@ -848,7 +939,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             }
+         }
+         index += fieldsPerRecord;
+-        if (type < 0 || type > static_cast<int32_t>(BindingType::Zoom)) {
++        if (type < 0 || type > static_cast<int32_t>(BindingType::Order)) {
+             *error = StringPrintf("binding %d has an unknown type %d", i, type);
+             return false;
+         }
+@@ -864,6 +955,23 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             // Unknown, or the only way out of the game.
+             continue;
+         }
++        if (binding.type == BindingType::Multiply || binding.type == BindingType::Order) {
++            // A Multiply and an Order play a timeline, and a binding whose timeline is not
++            // in the table has nothing to play: it is dropped, exactly as a binding the
++            // engine cannot use is dropped.
++            //
++            // The rule is scoped to the two on purpose. The writer puts the timeline's
++            // id in the wire's thirteenth field for those two only, and every other
++            // binding keeps the record's own script id there -- which is zero in every
++            // layout the app writes. A rule that dropped every binding whose timeline id
++            // was not in the table would read "timeline id 0 is not in the table" and drop
++            // every tap, hold, aim and joystick of the layout, and the game would come up
++            // with nothing mapped at all.
++            const auto timeline = config->timelines.find(binding.timelineId);
++            if (timeline == config->timelines.end() || timeline->second.down.empty()) {
++                continue;
++            }
++        }
+         if (binding.code <= KEY_AXIS_BASE) {
+             const int32_t packed = KEY_AXIS_BASE - binding.code;
+             binding.axis = packed >> 1;
+@@ -956,6 +1064,57 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+     return true;
+ }
+ 
++/**
++ * Reads the timelines of a layout that carries them.
++ *
++ * <p>A timeline is its id, the number of steps of its down phase, the number of steps of
++ * its up phase and the steps themselves: five numbers each -- the offset, the action, the
++ * point and the parameter.
++ *
++ * <p>A timeline that names more steps than the text carries is refused. A record that is
++ * wrong is a record that is refused, not one that is half read: a timeline that is short
++ * a step would play a sequence the app never wrote.
++ */
++bool GameKeyMapper::parseTimelinesLocked(const std::vector<std::string>& tokens, size_t at,
++                                         int32_t count, Config* config, std::string* error) {
++    for (int32_t t = 0; t < count; ++t) {
++        int32_t id = 0;
++        int32_t downCount = 0;
++        int32_t upCount = 0;
++        if (at + 3 > tokens.size() || !parseInt(tokens[at], &id) ||
++                !parseInt(tokens[at + 1], &downCount) || !parseInt(tokens[at + 2], &upCount) ||
++                downCount < 0 || upCount < 0) {
++            *error = StringPrintf("timeline %d is malformed", t);
++            return false;
++        }
++        at += 3;
++        // The steps of one phase. The lambda is inside the loop so that the error says
++        // which timeline the step belongs to.
++        auto readSteps = [&tokens, &at, error, t](int32_t steps,
++                                                  std::vector<TimelineStep>* out) {
++            for (int32_t i = 0; i < steps; ++i) {
++                TimelineStep step;
++                if (at + 5 > tokens.size() || !parseInt(tokens[at], &step.offsetMs) ||
++                        !parseInt(tokens[at + 1], &step.action) ||
++                        !parseFloat(tokens[at + 2], &step.x) || !parseFloat(tokens[at + 3], &step.y) ||
++                        !parseInt(tokens[at + 4], &step.param)) {
++                    *error = StringPrintf("timeline %d has a malformed step", t);
++                    return false;
++                }
++                at += 5;
++                out->push_back(step);
++            }
++            return true;
++        };
++        Timeline timeline;
++        if (!readSteps(downCount, &timeline.down) || !readSteps(upCount, &timeline.up)) {
++            return false;
++        }
++        config->timelines[id] = std::move(timeline);
++    }
++    return true;
++}
++
+ void GameKeyMapper::refreshLocked() {
+     std::shared_ptr<Config> config;
+     if (!mActivePackage.empty()) {
+@@ -1532,6 +1691,36 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+                 pressed = tapLocked(binding);
+             }
+             break;
++        case BindingType::Multiply:
++            // The Multiply is a timeline the app has already expanded: the press starts the
++            // chain of steps and the release stops it.
++            //
++            // The press is consumed either way. The first step runs on the timer thread, so
++            // the mapper cannot know at press time whether the dispatcher will take the
++            // injection -- the same rule the aim keeps.
++            if (down) {
++                startTimelineLocked(config, binding);
++            } else {
++                stopTimelineLocked(config, binding);
++            }
++            break;
++        case BindingType::Order:
++            // The Order is a timeline the app has already expanded: one press plays the
++            // whole sequence of points.
++            //
++            // The release is the one thing that tells the Order from the Multiply. A
++            // Multiply taps while its key is held, so letting go of the key ends the
++            // chain; an Order is a sequence that the press starts and that finishes on
++            // its own. A release that stopped the chain would cut the sequence after its
++            // first point, and the player would get one tap where they asked for three.
++            //
++            // The press is consumed the same way the Multiply's is: the first step runs on
++            // the timer thread, so the mapper cannot know at press time whether the
++            // dispatcher will take the injection.
++            if (down) {
++                startTimelineLocked(config, binding);
++            }
++            break;
+     }
+     flushLocked();
+     return pressed;
+@@ -1633,18 +1822,23 @@ void GameKeyMapper::startRapidLocked(const Binding& binding) {
+     // Every press starts a new run. The run number is what tells an older chain of taps that it
+     // has been superseded: a key that was released and pressed again must not leave the old
+     // chain tapping for ever.
++    //
++    // The run belongs to the control and not to the key, so the map is keyed by the control's
++    // pointer id: two controls can share a key, and each of them repeats on its own. Keyed by
++    // the key code, the second control's press would take the first one's slot and the first
++    // control's chain would die between its press and its lift -- a finger left down.
+     const uint64_t runId = mNextRunId++;
+-    mRapidRuns[binding.code] = RapidRun{/*timerId=*/0, runId};
++    mRapidRuns[binding.pointerId] = RapidRun{/*timerId=*/0, runId};
+     rapidStepLocked(binding, runId);
+ }
+ 
+-bool GameKeyMapper::isCurrentRapidRunLocked(int32_t code, uint64_t runId) const {
+-    const auto it = mRapidRuns.find(code);
++bool GameKeyMapper::isCurrentRapidRunLocked(int32_t pointerId, uint64_t runId) const {
++    const auto it = mRapidRuns.find(pointerId);
+     return it != mRapidRuns.end() && it->second.runId == runId;
+ }
+ 
+ void GameKeyMapper::rapidStepLocked(const Binding& binding, uint64_t runId) {
+-    if (!isCurrentRapidRunLocked(binding.code, runId)) {
++    if (!isCurrentRapidRunLocked(binding.pointerId, runId)) {
+         return; // the key was released, or pressed again: this chain is over
+     }
+     // The key has to be held. Lifting the finger is not enough on its own: the timer that
+@@ -1658,28 +1852,112 @@ void GameKeyMapper::rapidStepLocked(const Binding& binding, uint64_t runId) {
+         std::lock_guard<std::mutex> injectLock(mInjectMutex);
+         std::lock_guard<std::mutex> lock(mMutex);
+         pointerUpLocked(binding.pointerId);
+-        if (!isCurrentRapidRunLocked(binding.code, runId)) {
++        if (!isCurrentRapidRunLocked(binding.pointerId, runId)) {
+             return; // the run is over: do not queue another tick
+         }
+         const uint64_t next = scheduleLocked(std::max(1, binding.ms - RAPID_DOWN_MS),
+                                              [this, binding, runId] {
+                                                  rapidStepLocked(binding, runId);
+                                              });
+-        mRapidRuns[binding.code].timerId = next;
++        mRapidRuns[binding.pointerId].timerId = next;
+     });
+-    mRapidRuns[binding.code].timerId = id;
++    mRapidRuns[binding.pointerId].timerId = id;
+ }
+ 
+ void GameKeyMapper::stopRapidLocked(const Binding& binding) {
+-    const auto it = mRapidRuns.find(binding.code);
++    const auto it = mRapidRuns.find(binding.pointerId);
+     if (it != mRapidRuns.end()) {
+-        // Dropping the run stops the chain: the queued tick finds no run and stops.
++        // Dropping the run stops the chain: the queued tick finds no run and stops. Only this
++        // control's run is dropped: another control on the same key has a run of its own and
++        // keeps repeating.
+         cancelTimerLocked(it->second.timerId);
+         mRapidRuns.erase(it);
+     }
+     pointerUpLocked(binding.pointerId);
+ }
+ 
++void GameKeyMapper::startTimelineLocked(const Config& config, const Binding& binding) {
++    // The timeline is the one of the layout the binding came from. It is not the active
++    // package's: a binding can fire for a package that is not the active one, and then
++    // the active package's layout is another layout entirely.
++    const auto it = config.timelines.find(binding.timelineId);
++    if (it == config.timelines.end() || it->second.down.empty()) {
++        return; // no timeline to play: the parser drops such a binding
++    }
++    // Every press starts a new run. The run number is what tells an older chain of steps
++    // that it has been superseded: a key that was released and pressed again must not
++    // leave the old chain tapping for ever.
++    //
++    // The run belongs to the control and not to the key, so the map is keyed by the
++    // control's pointer id: two controls can share a key, and each of them plays its own
++    // timeline. Keyed by the key code, the second control's press would take the first
++    // one's slot and the first control's chain would die at its next step -- a control
++    // on the board that does nothing at all.
++    const uint64_t runId = mNextTimelineRunId++;
++    mTimelineRuns[binding.pointerId] = runId;
++    timelineStepLocked(binding, it->second, runId, /*up=*/false);
++}
++
++void GameKeyMapper::stopTimelineLocked(const Config& config, const Binding& binding) {
++    // The chain is over: the run is dropped, so the steps that are still queued find no
++    // run and do nothing. A chain of taps that outlives the key is a finger that never
++    // comes up.
++    //
++    // Only this control's run is dropped: another control on the same key has a run of its
++    // own, and letting go of one control must not stop the other one's taps.
++    mTimelineRuns.erase(binding.pointerId);
++    // The finger goes up: the last step of the chain may have left it down.
++    pointerUpLocked(binding.pointerId);
++    const auto it = config.timelines.find(binding.timelineId);
++    if (it == config.timelines.end() || it->second.up.empty()) {
++        return; // the timeline has no steps of its own for the release
++    }
++    // The release's own steps, and they are a run of their own: a press that comes before
++    // they are done supersedes them.
++    const uint64_t runId = mNextTimelineRunId++;
++    mTimelineRuns[binding.pointerId] = runId;
++    timelineStepLocked(binding, it->second, runId, /*up=*/true);
++}
++
++void GameKeyMapper::timelineStepLocked(const Binding& binding, const Timeline& timeline,
++                                        uint64_t runId, bool up) {
++    // Every step of the phase runs at its own offset, the way the swipe's steps do: the
++    // offset is the time from the press, and the step is queued for then.
++    for (const TimelineStep& step : (up ? timeline.up : timeline.down)) {
++        // The step is copied into the queue, and so is the binding: the layout they came
++        // from can be replaced while the chain is still playing, and a step that pointed
++        // at the old one would read a layout that is gone.
++        scheduleLocked(step.offsetMs, [this, binding, step, runId] {
++            std::lock_guard<std::mutex> injectLock(mInjectMutex);
++            std::lock_guard<std::mutex> lock(mMutex);
++            if (!isCurrentTimelineRunLocked(binding.pointerId, runId)) {
++                return; // the key was let go of, or pressed again: this chain is over
++            }
++            switch (step.action) {
++                case TIMELINE_ACTION_DOWN:
++                    pointerDownLocked(binding.pointerId, step.x, step.y);
++                    break;
++                case TIMELINE_ACTION_UP:
++                    pointerUpLocked(binding.pointerId);
++                    break;
++                case TIMELINE_ACTION_MOVE:
++                    pointerSetLocked(binding.pointerId, step.x, step.y);
++                    // flushLocked() is what turns the dirty coordinates into a MOVE:
++                    // without it the step is a DOWN and then an UP at the same place.
++                    flushLocked();
++                    break;
++                default:
++                    break;
++            }
++        });
++    }
++}
++
++bool GameKeyMapper::isCurrentTimelineRunLocked(int32_t pointerId, uint64_t runId) const {
++    const auto it = mTimelineRuns.find(pointerId);
++    return it != mTimelineRuns.end() && it->second == runId;
++}
++
+ void GameKeyMapper::swipeLocked(const Binding& binding) {
+     const float x0 = binding.x;
+     const float y0 = binding.y;
+@@ -2036,6 +2314,7 @@ void GameKeyMapper::resetStateLocked() {
+     mDown.clear();
+     mFired.clear();
+     mRapidRuns.clear();
++    mTimelineRuns.clear();
+     mJoyHeld[0].clear();
+     mJoyHeld[1].clear();
+     std::fill(mAxisState.begin(), mAxisState.end(), 0.f);
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index 9892f15e94b..bd9f57fb45c 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -81,9 +81,11 @@ public:
+      * documents, and this keeps a parser out of the input stack.
+      *
+      * <pre>
+-     *   AOPCKEYMAP4 &lt;count&gt;
++     *   AOPCKEYMAP6 &lt;bindings&gt; &lt;timelines&gt;
+      *   &lt;code&gt; &lt;type&gt; &lt;x&gt; &lt;y&gt; &lt;r&gt; &lt;dx&gt; &lt;dy&gt; &lt;sensX&gt; &lt;ms&gt; &lt;stick&gt; &lt;sensY&gt; &lt;modifier&gt;
+-     *          &lt;scriptId&gt; &lt;paramId&gt; &lt;controlId&gt;
++     *          &lt;scriptId&gt; &lt;paramId&gt; &lt;controlId&gt; &lt;panLeft&gt; &lt;panTop&gt; &lt;panRight&gt; &lt;panBottom&gt;
++     *   &lt;timelineId&gt; &lt;downSteps&gt; &lt;upSteps&gt;
++     *          &lt;offsetMs&gt; &lt;action&gt; &lt;x&gt; &lt;y&gt; &lt;param&gt;
+      * </pre>
+      *
+      * <p>One binding per line. {@code x} and {@code y} are fractions of the screen, {@code r} the
+@@ -93,12 +95,22 @@ public:
+      * direction feeds, and {@code modifier} the keycode of the modifier that has to be held for
+      * the binding to fire -- zero for none.
+      *
+-     * <p>The last three fields are the script and the parameter block a macro would use -- both
+-     * reserved, as there is no macro engine yet -- and the id of the control the binding belongs
+-     * to. A control id of zero means the binding is in no control.
++     * <p>The script's slot and the parameter block's slot are the macro engine's, and there
++     * is no macro engine yet. A Multiply borrows the two of them: the script's slot carries
++     * the id of the timeline the binding plays, and the parameter block's the number of taps
++     * that timeline holds. The last field is the id of the control the binding belongs to. A
++     * control id of zero means the binding is in no control.
+      *
+-     * <p>The older twelve-field form, {@code AOPCKEYMAP3}, is still read, so an app that has not
+-     * been updated keeps working. A v3 layout carries no control ids, so it has no controls.
++     * <p>The timelines come behind the bindings, and the header's second count is how many
++     * there are. A timeline is its id, the number of steps of its down phase and the number
++     * of steps of its up phase, and then the steps themselves: five numbers each, the offset
++     * from the press in milliseconds, the action (0 is a press, 1 is a lift, 2 is a move),
++     * the point as fractions of the screen, and a parameter nothing reads yet.
++     *
++     * <p>The older forms are still read, so an app that has not been updated keeps working:
++     * {@code AOPCKEYMAP5} (the same nineteen fields without the timelines),
++     * {@code AOPCKEYMAP4} (fifteen fields) and the twelve-field {@code AOPCKEYMAP3}. A v3
++     * layout carries no control ids, so it has no controls.
+      *
+      * <p>The two sensitivities are the number of screen pixels the touch moves for every mouse
+      * pixel the mouse moves. They are split because a 16:9 desktop is not square: the same mouse
+@@ -330,6 +342,36 @@ private:
+     struct Control;
+     struct Timer;
+ 
++    /**
++     * One step of a timeline: when it runs, what it does and where.
++     *
++     * <p>The app expands a Multiply into these steps and writes them out; the engine plays
++     * them and never sees the count or the interval they were built from.
++     */
++    struct TimelineStep {
++        /** How long after the press the step runs, in milliseconds. */
++        int32_t offsetMs = 0;
++        /** What the step does: 0 is a press, 1 is a lift, 2 is a move. */
++        int32_t action = 0;
++        /** The point of the step, in fractions of the screen. */
++        float x = 0.f;
++        float y = 0.f;
++        /** What the step carries. Nothing reads it yet. */
++        int32_t param = 0;
++    };
++
++    /**
++     * A timeline: the steps that play while the key is held, and the steps that play
++     * when it is let go of.
++     *
++     * <p>A Multiply's steps are all in the down phase: the chain of taps plays while the
++     * key is held, and letting go of the key is what stops it.
++     */
++    struct Timeline {
++        std::vector<TimelineStep> down;
++        std::vector<TimelineStep> up;
++    };
++
+     /** One live pointer: a finger the mapper is holding down, in screen fractions. */
+     struct Pointer {
+         float x = 0.f;
+@@ -350,6 +392,15 @@ private:
+ 
+     // Configuration.
+     bool parseSpecLocked(const std::string& pkg, const std::string& spec, std::string* error);
++    /**
++     * Reads the timelines of a layout that carries them.
++     *
++     * <p>They come behind the bindings on the wire, but they are read before the bindings
++     * are: the record is a fixed number of fields long, so the table's place is known, and
++     * a binding is only kept when the timeline it names is in the table.
++     */
++    bool parseTimelinesLocked(const std::vector<std::string>& tokens, size_t at, int32_t count,
++                              Config* config, std::string* error);
+     void refreshLocked();
+     const Config* activeConfigLocked() const;
+     /**
+@@ -436,7 +487,23 @@ private:
+     void startRapidLocked(const Binding& binding);
+     void stopRapidLocked(const Binding& binding);
+     void rapidStepLocked(const Binding& binding, uint64_t runId);
+-    bool isCurrentRapidRunLocked(int32_t code, uint64_t runId) const;
++    /** Whether the chain of taps this run belongs to is still the current one. */
++    bool isCurrentRapidRunLocked(int32_t pointerId, uint64_t runId) const;
++    /**
++     * Starts a binding's timeline: the chain of steps that plays while the key is held.
++     *
++     * <p>The timeline is looked up in the config the binding came from, because that is
++     * the layout the binding belongs to: the active package's layout is another one
++     * whenever the binding fires for a package that is not the active one.
++     */
++    void startTimelineLocked(const Config& config, const Binding& binding);
++    /** Stops a binding's timeline: the chain of steps ends with the key. */
++    void stopTimelineLocked(const Config& config, const Binding& binding);
++    /** Queues every step of one phase of a timeline, each at its own offset. */
++    void timelineStepLocked(const Binding& binding, const Timeline& timeline, uint64_t runId,
++                            bool up);
++    /** Whether the chain of steps this run belongs to is still the current one. */
++    bool isCurrentTimelineRunLocked(int32_t pointerId, uint64_t runId) const;
+     void swipeLocked(const Binding& binding);
+     void scheduleAimIdleLocked(const Binding& binding);
+     void updateJoystickLocked(const Config& config, const Binding& binding);
+@@ -679,10 +746,28 @@ private:
+     std::vector<Timer> mTimers;
+     uint64_t mNextTimerId = 1;
+ 
+-    /** The rapid repeat of each key that is tapping, by key code. */
++    /**
++     * The rapid repeat of each control that is tapping, by the control's pointer id.
++     *
++     * <p>The pointer id and not the key code, because the run belongs to the control and not
++     * to the key: two controls can share a key, and each of them repeats on its own.
++     */
+     std::map<int32_t, RapidRun> mRapidRuns;
+     uint64_t mNextRunId = 1;
+ 
++    /**
++     * The timeline each control that is playing one is playing, by the control's pointer id.
++     *
++     * <p>The run number is what tells an old chain of steps that it has been superseded.
++     * A key that is released and pressed again starts a new run, and the old chain stops
++     * at its next step instead of tapping for ever.
++     *
++     * <p>Keyed by the pointer id and not by the key code, for the same reason the rapid's
++     * is: a key can own two controls, and one control's run must not silence the other's.
++     */
++    std::map<int32_t, uint64_t> mTimelineRuns;
++    uint64_t mNextTimelineRunId = 1;
++
+     /** The screen the fractions are relative to. */
+     int32_t mScreenW = 0;
+     int32_t mScreenH = 0;
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index ed2449c2a7f..90d4236eb87 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -26,6 +26,7 @@
+ #include <cmath>
+ #include <cstring>
+ #include <functional>
++#include <map>
+ #include <memory>
+ #include <mutex>
+ #include <thread>
+@@ -258,6 +259,55 @@ static const std::vector<uint8_t> kGoldenBlob = {
+         0x02, 0x00, 0x00, 0x00, 0x02,                    // control 2: id 2, held
+ };
+ 
++/**
++ * What the mapper did with each pointer: how many times it went down, how many times it came
++ * up, and where it was pressed.
++ *
++ * <p>An action names one pointer: the only one of a down or an up, and the one the action's
++ * pointer index names of a pointer down or a pointer up. The index is in the raw action -- the
++ * masked action has dropped it -- so the tally reads it from there.
++ */
++struct PointerTally {
++    std::map<int32_t, int> downs;
++    std::map<int32_t, int> ups;
++    /** Where each pointer was pressed the first time, in screen pixels. */
++    std::map<int32_t, float> at;
++
++    void add(const std::vector<MotionEvent>& events) {
++        for (const MotionEvent& event : events) {
++            const int32_t action = event.getActionMasked();
++            const bool down = action == AMOTION_EVENT_ACTION_DOWN ||
++                    action == AMOTION_EVENT_ACTION_POINTER_DOWN;
++            const bool up = action == AMOTION_EVENT_ACTION_UP ||
++                    action == AMOTION_EVENT_ACTION_POINTER_UP;
++            if (!down && !up) {
++                continue;
++            }
++            const int32_t index = pointerIndex(event);
++            const int32_t id = event.getPointerId(index);
++            if (down) {
++                ++downs[id];
++                if (at.find(id) == at.end()) {
++                    at[id] = event.getX(index);
++                }
++            } else {
++                ++ups[id];
++            }
++        }
++    }
++
++    /** The pointer the action names, and where it is in the event's pointer array. */
++    static int32_t pointerIndex(const MotionEvent& event) {
++        const int32_t action = event.getActionMasked();
++        if (action == AMOTION_EVENT_ACTION_POINTER_DOWN ||
++                action == AMOTION_EVENT_ACTION_POINTER_UP) {
++            return (event.getAction() & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
++                    AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
++        }
++        return 0;
++    }
++};
++
+ } // namespace
+ 
+ /**
+@@ -526,6 +576,262 @@ TEST_F(GameKeyMapperTest, ARapidKeyStopsWhenItIsReleased) {
+     EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected.back().getActionMasked());
+ }
+ 
++TEST_F(GameKeyMapperTest, ATimelineIsPlayedAndTheReleaseStopsIt) {
++    // A Multiply of three: six steps, a press and a lift each, at the record's point.
++    // A 200 ms interval, so the release lands well before the next step: with a 60 ms
++    // interval the third step could fire before the release and the assertion below would
++    // pass without the release having done anything.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++        "AOPCKEYMAP6 1 1\n"
++        "51 11 0.5 0.5 0.07 0 0 1 200 0 1 0 1 3 0 0 0 1 1\n"
++        "1 6 0\n"
++        "0 0 0.5 0.5 0\n"
++        "40 1 0.5 0.5 0\n"
++        "200 0 0.5 0.5 0\n"
++        "240 1 0.5 0.5 0\n"
++        "400 0 0.5 0.5 0\n"
++        "440 1 0.5 0.5 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    waitForInjections(2);
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++
++    // Letting go of the key stops the rest of the sequence: a chain of taps that outlives
++    // the key is a finger that never comes up.
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    std::this_thread::sleep_for(std::chrono::milliseconds(700));
++    const size_t settled = mInjected.size();
++    std::this_thread::sleep_for(std::chrono::milliseconds(300));
++    EXPECT_EQ(settled, mInjected.size());
++    // Exactly the first tap: the press and its lift. The other two are still pending, and
++    // the release is what stopped them.
++    EXPECT_EQ(2u, mInjected.size());
++}
++
++TEST_F(GameKeyMapperTest, AMultiplyWithNoTimelineIsDroppedAndTheRestOfTheLayoutIsNot) {
++    // The timeline's id is in the wire's thirteenth field for a Multiply only: every other
++    // binding keeps the record's own script id there, and that is zero in every layout the
++    // app writes. A rule that dropped every binding whose timeline id was not in the table
++    // would drop every tap, hold, aim and joystick of the layout, and the game would come up
++    // with nothing mapped at all.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++        "AOPCKEYMAP6 2 1\n"
++        // A multiply whose timeline is not the one the table carries.
++        "51 11 0.5 0.5 0.07 0 0 1 200 0 1 0 9 3 0 0 0 1 1\n"
++        // A tap on another key, with the timeline's slots empty.
++        "52 0 0.5 0.5 0.07 0 0 1 60 0 1 0 0 0 0 0 0 1 1\n"
++        "1 2 0\n"
++        "0 0 0.5 0.5 0\n"
++        "40 1 0.5 0.5 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    // The multiply has no timeline, so the binding is dropped and the key is not the map's.
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The tap of the same layout is still there.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_X, AKEY_EVENT_ACTION_DOWN)));
++    waitForInjections(1);
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++}
++
++/**
++ * Two Multiplies on one key: both of them play.
++ *
++ * <p>The app can make this in two taps -- the sheet's "the same key somewhere else on the
++ * screen" copies the binding, key and code included -- and the sheet says the engine fires
++ * every binding a key owns. The run belongs to the control and not to the key, so each of
++ * them plays its own timeline. Keyed by the key code, the second control's press took the
++ * first one's slot, the first control's chain died at its first step, and the control was on
++ * the board and did nothing at all.
++ *
++ * <p>The two controls are a quarter and three quarters of the screen across, so the taps are
++ * told apart by where they happen.
++ */
++TEST_F(GameKeyMapperTest, TwoMultipliesOnOneKeyBothPlay) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++        "AOPCKEYMAP6 2 2\n"
++        // The first control: three taps, at a quarter of the screen across.
++        "51 11 0.25 0.5 0.07 0 0 1 200 0 1 0 1 3 7 0 0 1 1\n"
++        // The second control: three taps, at three quarters of the screen across.
++        "51 11 0.75 0.5 0.07 0 0 1 200 0 1 0 2 3 8 0 0 1 1\n"
++        "1 6 0\n"
++        "0 0 0.25 0.5 0\n"
++        "40 1 0.25 0.5 0\n"
++        "200 0 0.25 0.5 0\n"
++        "240 1 0.25 0.5 0\n"
++        "400 0 0.25 0.5 0\n"
++        "440 1 0.25 0.5 0\n"
++        "2 6 0\n"
++        "0 0 0.75 0.5 0\n"
++        "40 1 0.75 0.5 0\n"
++        "200 0 0.75 0.5 0\n"
++        "240 1 0.75 0.5 0\n"
++        "400 0 0.75 0.5 0\n"
++        "440 1 0.75 0.5 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    // Six taps, a press and a lift each, and the last of them nearly half a second in.
++    waitForInjections(12);
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    std::this_thread::sleep_for(std::chrono::milliseconds(300));
++
++    PointerTally tally;
++    tally.add(mInjected);
++    // Two controls, two pointers, and no control left out: three taps from each of them.
++    ASSERT_EQ(2u, tally.downs.size());
++    int taps = 0;
++    for (const auto& entry : tally.downs) {
++        EXPECT_EQ(3, entry.second) << "pointer " << entry.first;
++        taps += entry.second;
++    }
++    EXPECT_EQ(6, taps);
++    // Every tap came up again: a finger left down is a finger the game keeps.
++    EXPECT_EQ(tally.downs, tally.ups);
++    // And the two pointers are the two controls, each at its own point. The map is ordered by
++    // the pointer id, and the first binding is given the smaller one.
++    ASSERT_EQ(2u, tally.at.size());
++    auto at = tally.at.begin();
++    EXPECT_FLOAT_EQ(480.f, at->second);
++    ++at;
++    EXPECT_FLOAT_EQ(1440.f, at->second);
++}
++
++/**
++ * An Order plays its whole sequence, and the release does not stop it.
++ *
++ * <p>The Order is the one control whose sequence is the press's: the release comes right
++ * away, before the first point, and all three points are tapped anyway. A release that
++ * stopped the chain would cut the sequence after its first point, and the player would get
++ * one tap where they asked for three.
++ *
++ * <p>The three points are a fifth, a half and four fifths of the screen across, so the taps
++ * are told apart by where they happen.
++ */
++TEST_F(GameKeyMapperTest, AnOrderPlaysItsWholeSequenceAndTheReleaseDoesNotStopIt) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++        "AOPCKEYMAP6 1 1\n"
++        // An Order of three points: the type is twelve, the timeline's id is the script's
++        // slot and the point count is the parameter block's.
++        "51 12 0.5 0.5 0.07 0 0 1 200 0 1 0 1 3 0 0 0 1 1\n"
++        "1 6 0\n"
++        "0 0 0.2 0.5 0\n"
++        "40 1 0.2 0.5 0\n"
++        "240 0 0.5 0.5 0\n"
++        "280 1 0.5 0.5 0\n"
++        "480 0 0.8 0.5 0\n"
++        "520 1 0.8 0.5 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    // The release comes straight away, before the first point: the sequence is the press's.
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    waitForInjections(6);
++    // Let whatever was still in flight settle, so a step that came late cannot be counted
++    // as missing.
++    std::this_thread::sleep_for(std::chrono::milliseconds(300));
++
++    ASSERT_EQ(6u, mInjected.size());
++    // Three presses and three lifts, in that order.
++    for (size_t i = 0; i < 6; ++i) {
++        const bool down = (i % 2) == 0;
++        EXPECT_EQ(down ? AMOTION_EVENT_ACTION_DOWN : AMOTION_EVENT_ACTION_UP,
++                  mInjected[i].getActionMasked())
++                << "step " << i;
++    }
++    // And the three taps are at the three points: a fifth, a half and four fifths of a
++    // 1920 wide screen.
++    EXPECT_FLOAT_EQ(384.f, mInjected[0].getX(0));
++    EXPECT_FLOAT_EQ(960.f, mInjected[2].getX(0));
++    EXPECT_FLOAT_EQ(1536.f, mInjected[4].getX(0));
++}
++
++/**
++ * An Order with no timeline is dropped, and the rest of the layout is not.
++ *
++ * <p>The same rule the Multiply keeps: a binding that names a timeline the table does not
++ * carry has nothing to play, and it is dropped exactly as a binding the engine cannot use
++ * is dropped. The rule is scoped to the Multiply and the Order -- every other binding keeps
++ * the record's own script id, which is zero in every layout the app writes -- so a rule
++ * that dropped every binding whose timeline id was not in the table would drop every tap,
++ * hold, aim and joystick of the layout.
++ */
++TEST_F(GameKeyMapperTest, AnOrderWithNoTimelineIsDroppedAndTheRestOfTheLayoutIsNot) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++        "AOPCKEYMAP6 2 1\n"
++        // An order whose timeline is not the one the table carries.
++        "51 12 0.5 0.5 0.07 0 0 1 200 0 1 0 9 3 0 0 0 1 1\n"
++        // A tap on another key, with the timeline's slots empty.
++        "52 0 0.5 0.5 0.07 0 0 1 60 0 1 0 0 0 0 0 0 1 1\n"
++        "1 2 0\n"
++        "0 0 0.5 0.5 0\n"
++        "40 1 0.5 0.5 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    // The order has no timeline, so the binding is dropped and the key is not the map's.
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The tap of the same layout is still there.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_X, AKEY_EVENT_ACTION_DOWN)));
++    waitForInjections(1);
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++}
++
++/**
++ * Two rapids on one key: both of them repeat, and no finger is left down.
++ *
++ * <p>The same shape as the Multiply above, and the same reason: the run belongs to the
++ * control and not to the key. Keyed by the key code, the second rapid's press took the first
++ * one's slot and the first rapid's chain died at its next tick, so the first control tapped
++ * once and then stopped.
++ *
++ * <p>The finger has to come up again: a rapid that leaves its finger down is a finger the
++ * game never gets back.
++ */
++TEST_F(GameKeyMapperTest, TwoRapidsOnOneKeyBothRepeatAndNoFingerIsLeftDown) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++        "AOPCKEYMAP5 2\n"
++        // The first rapid, a quarter of the screen across.
++        "51 3 0.25 0.5 0.07 0 0 1 60 0 1 0 0 0 7 0 0 1 1\n"
++        // The second rapid, three quarters of the screen across.
++        "51 3 0.75 0.5 0.07 0 0 1 60 0 1 0 0 0 8 0 0 1 1\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    // The repeat runs on a timer of its own, so give it a few ticks.
++    for (int i = 0; i < 200 && mInjected.size() < 12; ++i) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    // Let whatever was already in flight settle, then check that nothing more comes out.
++    std::this_thread::sleep_for(std::chrono::milliseconds(300));
++    const size_t settled = mInjected.size();
++    std::this_thread::sleep_for(std::chrono::milliseconds(200));
++    EXPECT_EQ(settled, mInjected.size());
++
++    PointerTally tally;
++    tally.add(mInjected);
++    // Both rapids repeated: each of them tapped several times, not once.
++    ASSERT_EQ(2u, tally.downs.size());
++    for (const auto& entry : tally.downs) {
++        EXPECT_GE(entry.second, 3) << "pointer " << entry.first;
++    }
++    // And every tap came up again: nothing is left down in the game.
++    EXPECT_EQ(tally.downs, tally.ups);
++    // The two pointers are the two controls, each at its own point.
++    ASSERT_EQ(2u, tally.at.size());
++    auto at = tally.at.begin();
++    EXPECT_FLOAT_EQ(480.f, at->second);
++    ++at;
++    EXPECT_FLOAT_EQ(1440.f, at->second);
++}
++
+ TEST_F(GameKeyMapperTest, TheAimFollowsTheMouse) {
+     // The left mouse button is bound as an aim control: while it is held, moving the mouse
+     // moves the finger.

@@ -1,0 +1,240 @@
+# Upstream source trees, fetched by repo(1) and git rather than kept here:
+# AOSP is ~350 GB across 1084 projects and the kernel another ~4 GB. Neither
+# carries local changes worth publishing -- the kernel has one small patch, and
+# the AOSP delta lives in patches/ -- so both are pinned by revision instead of
+# vendored. See doc/README.md.
+/android_17/*
+/linux/
+
+# Exception: android_17/device/aopc/ is OUR device target, not upstream.
+#
+# Re-including a path under an excluded directory requires un-excluding every
+# parent in turn, because git never descends into an excluded directory to look
+# for exceptions. Spelling it out level by level, as below, confines the walk to
+# android_17/device/ -- it does NOT make git traverse the 1084 upstream projects
+# or out/.
+!/android_17/device/
+/android_17/device/*
+!/android_17/device/aopc/
+
+# libnb is its OWN git repository now: github.com/SGNight/libnb. It is
+# published on its own so other trees can pull it, and it is fetched the same
+# way the vendor blobs are -- not tracked here. Without this, `git add` would
+# record it as an embedded-repository gitlink, and a clone of THIS repo would
+# get an empty libnb/ directory and no way to obtain its contents. Fetch it
+# with tools/fetch-libnb.sh.
+/android_17/device/aopc/aopc/libnb/
+
+# The spoof lives in THIS repository now, in aopc-spoof/.  It used to be a
+# separate repository of its own, fetched the way the vendor blobs are -- and
+# a clone of this tree then carried an empty aopc-spoof/ directory and no way
+# to obtain its contents.  The mirror is 768 KB of text, so it is tracked
+# here instead: the port's own copies of the same files (the build reads
+# them from android_17/device/aopc/aopc/ and patches/), the spoof's own
+# documentation, and the instruments, with aopc-spoof/tools/check-drift.sh
+# still saying whether the two sides agree.
+#
+# The mirror must NOT become a nested repository again: git records a
+# directory that carries a .git as an embedded-repository gitlink, which is
+# exactly the hole this block used to guard.  Keep it a plain directory.
+
+
+# Third-party binary prebuilts under android_17/vendor/ are NOT tracked. They
+# used to be: ~350 MB of APKs, most of them upstream rebuilds away from any
+# change we made, so git held copies of upstream's bytes and none of ours. They
+# are fetched instead and pinned to a sha256 by tools/fetch-apps.sh, which
+# hard-fails on a mismatch rather than install an unverified blob -- so the pin
+# in that script is the provenance record, and each Android.bp records the
+# hash it expects. The trade-off taken: a cold tree needs network, because the
+# offline guarantee is now "the installed file matches its pin", not "the file
+# is in git".
+#
+# Same level-by-level form as the device exception above, for the same reason:
+# git never descends into an excluded directory looking for exceptions. The
+# per-app un-ignore lines that used to sit here are gone -- there is nothing
+# left to un-ignore, because the APKs are fetched and sha256-verified instead
+# of committed. What remains excludes all of vendor/ and re-includes by name
+# the two directories that hold tracked recipes.
+#
+# CAREFUL, adding a recipe under vendor/x86/: the files already there (each
+# Android.bp, the READMEs) are tracked AND ignored -- nothing un-ignores them,
+# they are only visible because ignore rules do not apply to a path already in
+# the index. A NEW file is not in the index, so `/android_17/vendor/x86/*`
+# below swallows it, and how that fails depends on the pathspec:
+# `git add -A android_17/vendor/x86/` exits 0 and silently drops it;
+# `git add <app-dir>` or naming the file refuses with "ignored by one of your
+# .gitignore files" (exit 1). Either way, `git add -f` it or add a `!<path>`
+# line *below* the wildcard it has to beat (last match wins) -- and check the
+# new file is actually staged.
+!/android_17/vendor/
+/android_17/vendor/*
+# The two directories that hold tracked recipes are un-ignored, and ONLY
+# those two.  Everything else under vendor/ is build output or a fetched
+# blob: vendor/aopc/ is the staged copy of the port's own apps, vendor/
+# google/ is the Widevine tree, vendor/litegapps/ is GApps.
+#
+# CAREFUL, and this is the trap that used to be here: the old rule was
+# `/android_17/vendor/x86/*`, which swallows a NEW file under that tree --
+# `git add -A android_17/vendor/x86/` exits 0 having silently dropped it,
+# and `git add <file>` refuses with "ignored by one of your .gitignore
+# files".  Nothing is ignored inside the two directories any more: the
+# blobs in them are caught by their own extensions (the APK rule below),
+# so a new recipe is staged and committed like any other file.
+!/android_17/vendor/x86/
+!/android_17/vendor/termux/
+# ...except the Termux JNI libraries, which device.mk copies out of the APK
+# because a system app does not get its native libs extracted.  The APK and
+# the bootstrap zip are caught by the extension rules.
+/android_17/vendor/termux/lib/
+
+# ...except the cross-built Mesa libraries, which live inside the device tree
+# but are build output: ~20 MB of .so produced by ./build.sh mesa. The recipe
+# is in git (tools/build-mesa.sh), the artefacts are not -- the same rule the
+# kernel and AOSP trees follow.
+/android_17/device/aopc/aopc/mesa/
+# ...and the debug variant of the same, built by MESA_DEBUG_BUILD=1. Same
+# rule: build output, not source.
+/android_17/device/aopc/aopc/mesa-debug/
+
+# ...and except the NDK-translation prebuilts, same deal: ~34 MB of Google
+# binaries staged from the emulator image (the source is
+# vendor/unbundled_google, not in manifests/).  The ndk/ directory itself
+# was removed from the tree on 2026-11-21 -- the berberis bridge is gone --
+# but the rule stays, so a staged copy can never be committed by accident.
+# See docs/06-ndk-translation.md.
+/android_17/device/aopc/aopc/ndk/lib64/
+/android_17/device/aopc/aopc/ndk/bin/
+
+# The Intel translator payload: ~138 MB of Intel binaries in 424 files, and
+# they are FETCHED, not tracked.  tools/fetch-houdini.sh pulls them from the
+# owner's own public repository (SGNight/vendor_intel_proprietary_houdini)
+# at a pinned commit and verifies every one of them against
+# tools/houdini-payload.sha256.  The port's own text around them
+# (Android.bp, build.prop.reference, guest-libs.mk, etc/houdini/, the two
+# manifests and libhoudini.sha256) stays in git.
+/android_17/device/aopc/aopc/houdini/lib64/arm64/
+/android_17/device/aopc/aopc/houdini/lib64/libhoudini.so
+/android_17/device/aopc/aopc/houdini/lib64/libdvb.so
+/android_17/device/aopc/aopc/houdini/lib64/libtcb.so
+/android_17/device/aopc/aopc/houdini/bin/houdini64
+
+# Android Common Kernel, if cloned as a fallback (see doc/03-kernel.md)
+/ack/
+
+# Build artefacts
+/logs/
+/out/
+
+# Disk images and UEFI vars for the QEMU dev VM (see docs/02-building.md)
+*.img
+*.iso
+# Compressed release images + checksums: shipped via GitHub Releases,
+# never committed (see tools/mkdisk.sh COMPRESS=)
+*.zst
+*.sha256
+# ...except the blob digests the build checks against: tools/check-houdini-blob.sh
+# reads this file, and build.sh android calls the checker, so an image built from
+# a fresh clone must carry it.
+!android_17/device/aopc/aopc/houdini/libhoudini.sha256
+# ...and the pin of the translator payload itself: the digest of every file
+# tools/fetch-houdini.sh writes, which is what makes the fetched payload
+# verifiable offline.
+!tools/houdini-payload.sha256
+# ...and the SOF blob digests: tools/fetch-sof-firmware.sh --check reads them
+# to answer "does the tree still match the pinned sof-bin release" without the
+# 17 MB release tarball, so an image built from a fresh clone can prove it.
+!tools/sof-firmware.sha256
+OVMF_*.fd
+
+# Demo capture working material -- media stays out of git (see demo/README.md)
+demo-capture/
+*.mp4
+*.mkv
+
+# No APK, jar or zip is ever committed: the security rule.  The vendor
+# tree's blobs are caught here, which is why the vendor directories below
+# do not need a rule of their own -- and why a new recipe under vendor/x86/
+# can be committed without fighting an ignore rule.
+*.apk
+*.jar
+*.zip
+
+# IDE
+.idea/
+
+# frida-trace writes generated handler stubs into the cwd
+/__handlers__/
+
+# python bytecode caches (tools/houdini_addr.py is imported by the other tools)
+__pycache__/
+*.pyc
+
+# IDA's own databases: the analysis of the blobs in the tree, kept beside
+# them so the next round does not have to analyse them again.  They are
+# large (79 MB for libhoudini.so) and they are not the port's source.
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+# The MCP server's own marker, written next to the database it has open.
+*.imcp
+
+# Timestamped backups the /init bootstrap leaves beside AGENTS.md
+AGENTS.md.bak.*
+
+# Firmware the kernel links in through CONFIG_EXTRA_FIRMWARE (the SOF blobs are
+# tracked in the device tree, android_17/device/aopc/aopc/firmware/, because
+# the Android build installs them into /vendor/firmware; build.sh stages the
+# same bytes here for the kernel build, at the path the driver asks for --
+# intel/sof and intel/sof-tplg, not sof and sof-tplg). Staged copies, not
+# sources.
+/firmware/intel/
+
+# Build outputs (app-only APKs, release images, intermediates). No binary is ever
+# committed.
+/out/
+/release/
+
+# The key mapper's app-only build output. It holds an APK, and an APK is a binary: the
+# security rule is that no APK, jar or zip is ever committed. The build is
+# ./tools/build-keymapper-apk.sh; the artifact it produces is not a source.
+/out-keymapper/
+
+# The Help app's app-only build output. Same rule and the same reason: it holds an
+# APK, and no APK, jar or zip is ever committed. The build is
+# ./tools/build-aopchelp-apk.sh; the artefact it produces is not a source.
+/out-aopchelp/
+
+# The Setup Wizard's app-only build output. Same rule and the same reason: it holds an
+# APK, and no APK, jar or zip is ever committed. The build is
+# ./tools/build-aopcsetupwizard-apk.sh; the artefact it produces is not a source.
+/out-aopcsetupwizard/
+
+# The eBPF tracer's build output. The repository carries the SOURCE, not the
+# binaries: aopc-ebpf.o is the compiled BPF program and aopc-ebpf is a static
+# Linux x86_64 executable -- a binary, and the security rule is that no binary
+# is ever committed. The offsets header is generated by ptregs-offsets.py on
+# every build. The build is tools/aopc-ebpf/build.sh; the artefacts are not
+# sources.
+/tools/aopc-ebpf/aopc-ebpf
+/tools/aopc-ebpf/aopc-ebpf.o
+/tools/aopc-ebpf/aopc-ebpf-offsets.h
+
+# The scratch directory the superpowers skills keep their ledger and briefs in. It is
+# per-plan progress, not a source.
+/.superpowers/
+
+# The host test harness's KeyEvent stand-in. It is generated from the tree's own
+# KeyEvent.java on every run -- the file says so itself -- so it is not a source.
+/tools/host-tests/shim/
+
+# Local-only research, measurements, quality reviews and in-flight plans. They
+# stay on the owner's machine and are not published; the six data files the
+# preflight actually reads are tracked in tools/check-data/ instead.
+/docs/games-debugging/
+/docs/codm/
+/docs/reviews/
+/docs/superpowers/

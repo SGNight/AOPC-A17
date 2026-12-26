@@ -1,0 +1,58 @@
+From 2a23e1dea5883b497abf0160f43c72a624e22cd5 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:30:48 +0530
+Subject: [PATCH] aopc_x86: the stock top bar is attached only when the window
+ really went up
+
+addView throws when the display goes away between the check and the add,
+and the catch swallows it -- which is right, the port does not crash over a
+display that was removed. But the flag was set afterwards, whatever the
+addView did: the controller went on believing it was attached to a window
+that was never in the window manager.
+
+The case: the user switches the stock top bar on while the display is
+being removed. addView throws, the exception is caught, mIsAttached is
+true anyway. The user switches the bar off and on again, and attach()
+returns early with "stock status bar already attached; not attaching
+again". The stock top bar never comes back, and the window was never
+there.
+
+The flag now follows the addView: it is true when the view went up. That
+is also what apply() wants -- it returns early when the controller is not
+attached, so it does not call updateViewLayout() on a view the window
+manager never took.
+
+Change-Id: I7c3a9f16d8b42e05a7c1b3f9d62e08a4b57c19
+---
+ .../statusbar/window/StatusBarWindowControllerImpl.java   | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
+index 9fc995868c61a..79a98361e15df 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/window/StatusBarWindowControllerImpl.java
+@@ -269,9 +269,15 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+         mLp = getBarLayoutParams(mContext.getDisplay().getRotation());
+         Trace.endSection();
+ 
++        // aopc_x86: whether the window really went up. addView throws when the display
++        // goes away between the check and the add, and a controller that then claims
++        // to be attached refuses every later attach: the stock top bar could be
++        // switched off and on again and never came back.
++        boolean added = false;
+         try {
+             mWindowManager.addView(mStatusBarWindowView, mLp);
+             mMultiDisplayLogger.logStatusBarWindowAdded(mDisplayId);
++            added = true;
+         } catch (WindowManager.InvalidDisplayException e) {
+             mMultiDisplayLogger.logStatusBarWindowAddFailure(mDisplayId);
+             // Wrapping this in a try/catch to avoid crashes when a display is instantly removed
+@@ -289,7 +295,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController
+ 
+         mContentInsetsProvider.addCallback(mContentInsetsListener);
+         calculateStatusBarLocationsForAllRotations();
+-        mIsAttached = true;
++        mIsAttached = added;
+         apply(mCurrentState);
+     }
+ 

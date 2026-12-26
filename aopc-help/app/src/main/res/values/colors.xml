@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The platform's role colours, both sets.
+
+      The desktop shell and the Games Manager read the same values, so the Help app
+      is a window of the same system and not a foreign app on it. The light set and
+      the dark set are aliased separately because the app follows the system theme:
+      a guide read at night should not be a white page.
+
+      The names carry the suffix the platform's own resources carry, so which one a
+      line uses is visible in the line itself.
+    -->
+
+    <color name="md3_primary_light">@android:color/system_primary_light</color>
+    <color name="md3_on_primary_light">@android:color/system_on_primary_light</color>
+    <color name="md3_primary_container_light">@android:color/system_primary_container_light</color>
+    <color name="md3_on_primary_container_light">@android:color/system_on_primary_container_light</color>
+    <color name="md3_secondary_light">@android:color/system_secondary_light</color>
+    <color name="md3_on_secondary_light">@android:color/system_on_secondary_light</color>
+    <color name="md3_secondary_container_light">@android:color/system_secondary_container_light</color>
+    <color name="md3_on_secondary_container_light">@android:color/system_on_secondary_container_light</color>
+    <color name="md3_tertiary_light">@android:color/system_tertiary_light</color>
+    <color name="md3_on_tertiary_light">@android:color/system_on_tertiary_light</color>
+    <color name="md3_tertiary_container_light">@android:color/system_tertiary_container_light</color>
+    <color name="md3_on_tertiary_container_light">@android:color/system_on_tertiary_container_light</color>
+    <color name="md3_background_light">@android:color/system_background_light</color>
+    <color name="md3_on_background_light">@android:color/system_on_surface_light</color>
+    <color name="md3_surface_light">@android:color/system_surface_light</color>
+    <color name="md3_on_surface_light">@android:color/system_on_surface_light</color>
+    <color name="md3_surface_variant_light">@android:color/system_surface_variant_light</color>
+    <color name="md3_on_surface_variant_light">@android:color/system_on_surface_variant_light</color>
+    <color name="md3_surface_container_light">@android:color/system_surface_container_light</color>
+    <color name="md3_surface_container_low_light">@android:color/system_surface_container_low_light</color>
+    <color name="md3_surface_container_high_light">@android:color/system_surface_container_high_light</color>
+    <color name="md3_surface_container_highest_light">@android:color/system_surface_container_highest_light</color>
+    <color name="md3_outline_light">@android:color/system_outline_light</color>
+    <color name="md3_outline_variant_light">@android:color/system_outline_variant_light</color>
+    <color name="md3_error_light">@android:color/system_error_light</color>
+    <color name="md3_on_error_light">@android:color/system_on_error_light</color>
+    <color name="md3_error_container_light">@android:color/system_error_container_light</color>
+    <color name="md3_on_error_container_light">@android:color/system_on_error_container_light</color>
+    <color name="md3_scrim_light">@android:color/system_scrim_light</color>
+
+    <color name="md3_primary_dark">@android:color/system_primary_dark</color>
+    <color name="md3_on_primary_dark">@android:color/system_on_primary_dark</color>
+    <color name="md3_primary_container_dark">@android:color/system_primary_container_dark</color>
+    <color name="md3_on_primary_container_dark">@android:color/system_on_primary_container_dark</color>
+    <color name="md3_secondary_dark">@android:color/system_secondary_dark</color>
+    <color name="md3_on_secondary_dark">@android:color/system_on_secondary_dark</color>
+    <color name="md3_secondary_container_dark">@android:color/system_secondary_container_dark</color>
+    <color name="md3_on_secondary_container_dark">@android:color/system_on_secondary_container_dark</color>
+    <color name="md3_tertiary_dark">@android:color/system_tertiary_dark</color>
+    <color name="md3_on_tertiary_dark">@android:color/system_on_tertiary_dark</color>
+    <color name="md3_tertiary_container_dark">@android:color/system_tertiary_container_dark</color>
+    <color name="md3_on_tertiary_container_dark">@android:color/system_on_tertiary_container_dark</color>
+    <color name="md3_background_dark">@android:color/system_background_dark</color>
+    <color name="md3_on_background_dark">@android:color/system_on_surface_dark</color>
+    <color name="md3_surface_dark">@android:color/system_surface_dark</color>
+    <color name="md3_on_surface_dark">@android:color/system_on_surface_dark</color>
+    <color name="md3_surface_variant_dark">@android:color/system_surface_variant_dark</color>
+    <color name="md3_on_surface_variant_dark">@android:color/system_on_surface_variant_dark</color>
+    <color name="md3_surface_container_dark">@android:color/system_surface_container_dark</color>
+    <color name="md3_surface_container_low_dark">@android:color/system_surface_container_low_dark</color>
+    <color name="md3_surface_container_high_dark">@android:color/system_surface_container_high_dark</color>
+    <color name="md3_surface_container_highest_dark">@android:color/system_surface_container_highest_dark</color>
+    <color name="md3_outline_dark">@android:color/system_outline_dark</color>
+    <color name="md3_outline_variant_dark">@android:color/system_outline_variant_dark</color>
+    <color name="md3_error_dark">@android:color/system_error_dark</color>
+    <color name="md3_on_error_dark">@android:color/system_on_error_dark</color>
+    <color name="md3_error_container_dark">@android:color/system_error_container_dark</color>
+    <color name="md3_on_error_container_dark">@android:color/system_on_error_container_dark</color>
+    <color name="md3_scrim_dark">@android:color/system_scrim_dark</color>
+
+    <!-- The launcher's icon: the AOPC purple, the seed the desktop shell's own palette
+         is built from. -->
+    <color name="ic_launcher_background">#FF6750A4</color>
+</resources>

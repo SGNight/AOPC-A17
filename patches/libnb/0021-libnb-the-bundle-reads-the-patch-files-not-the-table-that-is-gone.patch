@@ -1,0 +1,67 @@
+From faf6d06aef6c4720adc905ec56c9e214a0e98d76 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:13:52 +0530
+Subject: [PATCH] libnb: the bundle reads the patch files, not the table that
+ is gone
+
+release/make-bundle.sh exported the bundle's patch-sites.txt out of
+src/houdini_17_39885_patches.cpp, and that file was deleted when the
+patches moved to one file per patch under src/patches/houdini_17_39885/.
+
+So the bundle step died -- and it is a step of the port's BUILD, so the
+build died with it:
+
+    !! cannot read .../libnb/src/houdini_17_39885_patches.cpp:
+       No such file or directory
+
+The script now reads the per-patch directory. The grep is the same one:
+the byte sites have the shape {0x..., 0x..., 0x...} and the string and
+trampoline sites have a different one, so only the byte sites are
+exported -- which is what the bundle carries.
+
+Change-Id: I3b8c1f7a5d940e26c8b3f1a7d5e2904b6c8f1d3
+---
+ release/make-bundle.sh | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/release/make-bundle.sh b/release/make-bundle.sh
+index c7216ab..89ac59e 100755
+--- a/release/make-bundle.sh
++++ b/release/make-bundle.sh
+@@ -51,12 +51,17 @@ PRODUCT=aopc
+ LIBNB_SO=${LIBNB_SO:-$PORT/android_17/out/target/product/$PRODUCT/system/lib64/libnb.so}
+ HOUDINI_DIR=$PORT/android_17/device/aopc/aopc/houdini
+ DONOR=${DONOR:-/run/media/lenovo/Dev/libhoudini/lib64/libhoudini.so}
+-TABLE=$REPO/src/houdini_17_39885_patches.cpp
++# The byte sites live in the per-patch files, one file per patch, under
++# src/patches/<build>/.  The bundle needs the BYTE sites only: the string
++# sites and the trampoline sites have a different shape, and the grep below
++# does not match them.
++PATCH_DIR=$REPO/src/patches/houdini_17_39885
++TABLE_FILES=$(ls "$PATCH_DIR"/*.cpp 2>/dev/null || true)
+ 
+ [ -f "$LIBNB_SO" ] || die "$LIBNB_SO is not there -- build it first (m libnb)"
+ [ -f "$HOUDINI_DIR/bin/houdini64" ] || die "$HOUDINI_DIR/bin/houdini64 is not there"
+ [ -f "$HOUDINI_DIR/etc/houdini/cpuinfo.arm64.txt" ] || die "the guest cpuinfo is not there"
+-[ -f "$TABLE" ] || die "the patch table is not there ($TABLE)"
++[ -n "$TABLE_FILES" ] || die "the patch files are not there ($PATCH_DIR)"
+ 
+ # The binfmt runner has to load the translator through the shim.
+ python3 "$REPO/tools/patch-houdini64-bridge.py" --check "$HOUDINI_DIR/bin/houdini64" >/dev/null \
+@@ -96,11 +101,11 @@ fi
+ # source of truth; this file is generated from it and never edited by hand.
+ #
+ # "{0x291357, 0x01, 0x10, ...}"  ->  "0x291357 01 10"
+-grep -oE '\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' "$TABLE" \
++grep -hoE '\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' $TABLE_FILES \
+     | sed -E 's/\{[[:space:]]*//; s/[[:space:]]*,[[:space:]]*/ /g; s/0x([0-9a-fA-F]+)/0x\1 /g' \
+     | awk '{print $1, substr($2,3), substr($3,3)}' > "$STAGE/patch-sites.txt"
+ 
+-SITES_IN_TABLE=$(grep -cE '^[[:space:]]*\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' "$TABLE" || true)
++SITES_IN_TABLE=$(grep -hcE '^[[:space:]]*\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' $TABLE_FILES | awk '{s += $1} END {print s + 0}')
+ SITES_EXPORTED=$(grep -c . "$STAGE/patch-sites.txt" || true)
+ [ "$SITES_IN_TABLE" = "$SITES_EXPORTED" ] \
+     || die "the table has $SITES_IN_TABLE sites but $SITES_EXPORTED were exported"
+-- 
+2.56.1
+

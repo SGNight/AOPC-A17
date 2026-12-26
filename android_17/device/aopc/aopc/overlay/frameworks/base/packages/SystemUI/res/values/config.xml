@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Port overlay for com.android.systemui, merged at build time through
+     DEVICE_PACKAGE_OVERLAYS (device.mk). Upstream source is not edited. -->
+<resources>
+    <!-- For how long the lock screen can be on before the display turns off.
+
+         Stock is 10000 (ten seconds), a phone assumption: a lock screen is
+         glanced at, not used. SystemUI puts this value on the NotificationShade
+         window as `userActivityTimeout`, and PowerManagerService uses a window's
+         override in place of the user's screen off setting, so the lock screen
+         slept after ten seconds while the desktop used the configured timeout.
+         Measured: `user_activity_timeout_override: 10000` in the event log at
+         lock, back to `-1` at unlock, and `userActivityTimeout=10000` on the
+         shade window in `dumpsys window`.
+
+         -1 means "no override": the keyguard then follows screen_off_timeout
+         like every other window, so the two cannot disagree and a timeout the
+         user picks in Settings applies to both. The bouncer keeps its own ten
+         second interval, which is fine because typing resets it. -->
+    <integer name="config_lockScreenDisplayTimeout">-1</integer>
+
+    <!-- Falsing is the phone's answer to accidental touches: a pocket, a thumb, a
+         swipe meant for the app behind. On a desktop there is no pocket and the
+         input is a touchpad, so the heuristics reject gestures the user meant -
+         and the lock screen's own swipe with them.
+
+         The rejection also has a cost here that it does not have on a phone. The
+         "False touch rejected" message is a userdebug toast, and a toast is
+         enqueued through a binder call to system_server on SystemUI's main
+         thread - the same thread that dispatches input. Measured on the
+         ThinkPad while the host was busy: system_server's main thread was
+         blocked for 15s (the watchdog's pre-dump says so), the toast's binder
+         call blocked behind it, and the NotificationShade stopped answering
+         input for 42s. The screen was frozen and had to be power-cycled.
+
+         AOSP says as much: "Whether to use a desktop device for purposes of
+         falsing. By default, Falsing is enabled. This should be overridden to
+         true by desktop." With it true, BrightLineFalsingManager.skipFalsing()
+         returns true for every interaction: nothing is rejected and the toast
+         never fires. -->
+    <bool name="config_isDesktopForFalsingPurposes">true</bool>
+
+    <!-- The notification shelf is the header that holds the icons of the notifications
+         that are scrolled off the top of the list. On a phone it is the collapsed
+         shade's header: you pull the shade down a little and the notification you are
+         about to open sits in a small bar at the top.
+
+         The port has no collapsed shade. The shade is a panel of the top right corner
+         (the stock shade, frameworks/base patch 0009) and the lock screen draws its own
+         notification column (the aopc-ui lock screen notification column,
+         frameworks/base patch 0027),
+         so nothing ever scrolls into a shelf.
+
+         What the shelf left behind was a dark rounded rectangle in the top right
+         corner, on top of the status icons. Measured 2026-11-28 on the port: the
+         uiautomator dump puts the view at bounds [1806,0][1880,48] and the pixels
+         there are #1B181F, which is SystemUI's own surface_effect_1 in the dark
+         theme. That is the shelf's background (NotificationBackgroundView) painted
+         opaque, because the notification rows around it are drawn with the blur and
+         the shelf's own blur drawable is not created there. The shelf's icon
+         container was empty, so nothing was drawn in it but the background.
+
+         With this false the shelf is GONE from the moment it is inflated
+         (NotificationShelf.onFinishInflate) and stays hidden on every update
+         (NotificationShelf.updateStack tests the same flag), so the corner is the
+         wallpaper and the status icons again. -->
+    <bool name="config_showNotificationShelf">false</bool>
+</resources>

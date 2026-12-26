@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The world clock widget.
+
+  updatePeriodMillis is 30 minutes because the platform clamps anything shorter to 30
+  minutes anyway: a widget cannot ask for more often than that.
+
+  One city at a time, so the width is a city's, not four cities': "7:30 PM" at 20sp with
+  the city's name over it. That is the resize floor.
+
+  One cell wide and one cell tall. The floor is 130dp and not 120: the pill needs about
+  76dp of height, and the card's own padding, title row and gap take another 48dp of it, so
+  a 120dp card would clip the offset under the time.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/aopc_widget_world_clock_description"
+    android:initialLayout="@layout/widget_aopc_shell"
+    android:minHeight="65dp"
+    android:minResizeHeight="130dp"
+    android:minResizeWidth="200dp"
+    android:minWidth="100dp"
+    android:previewLayout="@layout/widget_aopc_world_clock_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="1"
+    android:targetCellWidth="1"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

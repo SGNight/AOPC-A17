@@ -1,0 +1,2084 @@
+From 646bd9c78e4b4f067309bc2fbf735fa529609e7c Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Thu, 29 Oct 2026 08:24:56 +0530
+Subject: [PATCH] input: the mapper: the focused window, the aim, the modifiers, a refused lift and a focus change
+
+The mapper's own behaviour, in one piece.
+
+It only maps the app whose window HAS THE FOCUS: the resumed activity is
+not what the player is looking at on a desktop, and a key press in the
+desktop, in a browser or in the game list was mapped as if the game were in
+front. The package is the mapper's gate, and the mapper lets go of the
+fingers it is holding when the focus moves elsewhere.
+
+The aim moves the mouse's own delta, the rapid repeat belongs to a run and
+a run ends with the key, a binding names the modifier that has to be held
+for it, and a refused lift is never forgotten: the dispatcher refuses an
+event when its own view of the stream does not match it, and a mapper that
+forgets the lift anyway leaves the two views disagreeing for the rest of
+the game. A focus change is never missed either: the flag goes up before
+the notification, and the thread reads it before it sleeps.
+
+--- input: the game key mapper only maps the app whose window has the focus
+
+The mapper recorded the focused window's package and never read it. The
+dispatcher wrote the package on every focus change, the mapper kept it,
+and no code path consulted it: the mapper stayed armed in every window,
+so a key press in the desktop, in a browser or in the game list was
+mapped as if the game were in front, and the status line claimed that a
+game was armed when none was.
+
+The package is now the mapper's gate. A layout is only active while the
+focused window belongs to the app the layout was pushed for. When the
+focus moves elsewhere the mapper lets go of the fingers it is holding,
+so the game is not left with a touch it never saw the end of.
+
+The dispatcher only updates the package when the focus moves, instead of
+on every focus cycle, and it clears it when the focus is lost.
+
+A patch that adds a method is not evidence that the method is reached:
+the gate is what changes the behaviour, and the gtest suite says so.
+
+Change-Id: I750ca7677976c73f3ca9dd1912a4e925e28850d2
+
+--- input: the game key mapper aims, repeats and takes a sensitivity per axis
+
+Three bugs in the mapper, and the mouse sensitivity split in two.
+
+The aim never moved. onMouseMoveLocked() worked the mouse's offset out
+and put it nowhere: the pointer was only told about it when the aim key
+went down, and nothing flushed the move out. Moving the mouse did
+nothing and the offset was thrown away 150 ms later.
+
+The repeat never repeated: a rapid binding only fired on the key going
+down, and the autorepeat of the key was swallowed by the mapper before
+the game saw it.
+
+The mouse sensitivity is one number for both axes, and a 16:9 desktop
+is not square: the same mouse movement covers more of the screen
+vertically than horizontally. The spec grows a second sensitivity, per
+axis, and the engine applies each one to its own axis.
+
+The test module could not see the mapper's header, so the suite had
+never been built. Four tests cover the three bugs and the two axes.
+
+Change-Id: I2e88e21539575a8771cebcf9d5fbbd9e07a9a3d0
+
+--- input: the game key mapper takes modifiers, a lock and one key in several places
+
+A binding can now name the modifier that has to be held for it, and the same
+key can be in several places at once: one press fires every one of them.
+
+The press decides which bindings it fires and remembers them, so the release
+lifts exactly those. A modifier let go of before the key no longer leaves a
+finger down, and a modifier pressed after the key no longer unwinds a stick
+that was never wound. A key whose only binding wants a modifier the player is
+not holding is not ours: the game sees the key, its repeats and all.
+
+The lock is a key that keeps the POV down without being held: the middle mouse
+button locks the view and locks it again to let it go.
+
+The tests are the first to run: the file had never been compiled.
+
+Change-Id: Icfe0b461ed36d9a854039bc36c3d4861585409e1
+
+--- input: a refused lift is never forgotten
+
+The dispatcher refuses an event when its own view of the stream does not
+match the event. A refused lift leaves the finger down in the game: the
+touch it is holding never ends, every touch after it is swallowed, and
+the screen stops answering. The mapper used to forget the lift anyway --
+it dropped the pointer from its own view while the dispatcher kept the
+finger, and the two views disagreed from then on, so every later event
+was refused as well and the mapper was dead for the rest of the game.
+
+The pointer now stays in the mapper's view until the dispatcher takes
+the lift. A refused lift is tried again every 20 ms, up to fifty times,
+and the cancel that ends a whole gesture is tried the same way.
+
+A refused *press* is rolled back instead: nothing went down there, so
+nothing may stay down here. The pointer, the dirty flag and the
+gesture's start time all go back, and the binding that was refused is
+not remembered as fired -- so the key is not held, and the next press of
+it is a new press rather than a repeat of the refused one. The release
+is still consumed, because the press was: the game never sees one half
+of a key.
+
+Change-Id: I4836a861eaeed3eae011da8211785c238e7c49a5
+Signed-off-by: AOPC Port <port@aopc.local>
+
+--- input: a focus change is never missed
+
+The mapper lets go of the fingers it is holding when the game loses the
+focus, and it is the timer thread that does it. The thread is woken by
+a notification, and a notification that arrives while the thread is busy
+is lost: the thread then goes to sleep without ever looking at the new
+focus, and the finger it was holding stays down in a game that is no
+longer in front. The game keeps a touch it never gets the end of.
+
+The flag goes up before the notification and is read before the thread
+sleeps, so the change cannot be missed. The wait on the timer list also
+wakes for a timer that was added while the thread was busy, which a
+plain wait would have swallowed.
+
+Change-Id: I7e37df2e11150a0dd3010cd0cf1383c0ba5b7b04
+Signed-off-by: AOPC Port <port@aopc.local>
+---
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 634 ++++++++++++++++++---
+ services/inputflinger/dispatcher/GameKeyMapper.h   | 136 ++++-
+ .../inputflinger/dispatcher/InputDispatcher.cpp    |  11 +-
+ services/inputflinger/tests/Android.bp             |   5 +
+ services/inputflinger/tests/GameKeyMapper_test.cpp | 585 +++++++++++++++++--
+ 5 files changed, 1244 insertions(+), 127 deletions(-)
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index a55ddeaa794..635ee1b275b 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -52,11 +52,15 @@ constexpr int32_t RAPID_DOWN_MS = 20;
+ constexpr int32_t TICK_MS = 16;
+ /** How long the mouse stays still before the aim pointer is re-seated at its anchor. */
+ constexpr int32_t AIM_IDLE_MS = 150;
+-constexpr int32_t MAX_POINTERS = 10;
++constexpr int32_t MAX_POINTERS = 15;
+ /** How far a gamepad axis must travel before it counts as pressed. */
+ constexpr float AXIS_THRESHOLD = 0.5f;
++/** How long to wait before trying again a lift the dispatcher refused. */
++constexpr int32_t RETRY_MS = 20;
++/** How many times a refused lift is tried before the mapper gives up on it. */
++constexpr int32_t MAX_RETRIES = 50;
+ 
+-constexpr const char* SPEC_MAGIC = "AOPCKEYMAP1";
++constexpr const char* SPEC_MAGIC = "AOPCKEYMAP3";
+ 
+ float clampf(float v, float lo, float hi) {
+     return v < lo ? lo : (v > hi ? hi : v);
+@@ -139,6 +143,12 @@ enum class BindingType : int32_t {
+     Joystick = 4,
+     Aim = 5,
+     Swipe = 6,
++    /** The POV: the touch that looks around, moved by the mouse. */
++    Pov = 7,
++    /** The shoot button: the finger on the fire, held while the mouse looks around. */
++    Shoot = 8,
++    /** The lock: a key that keeps the POV down without being held. */
++    Lock = 9,
+ };
+ 
+ struct GameKeyMapper::Binding {
+@@ -152,7 +162,23 @@ struct GameKeyMapper::Binding {
+     /** Direction of a joystick key, or the end point of a swipe, relative to the anchor. */
+     float dx = 0.f;
+     float dy = 0.f;
+-    float sensitivity = 1.f;
++    /**
++     * Mouse sensitivity, per axis: the number of screen pixels the touch moves for every mouse
++     * pixel the mouse moves.
++     *
++     * <p>They are two numbers because a 16:9 desktop is not square: the same mouse movement
++     * covers more of the screen vertically than horizontally, and one value cannot serve both.
++     */
++    float sensX = 1.f;
++    float sensY = 1.f;
++    /**
++     * The modifier that has to be held for this binding to fire: a keycode, or zero for
++     * none.
++     *
++     * <p>A binding is a (key, modifier) pair -- "ctrl + X" is one control. The event says
++     * which modifiers were down as a set of bits, so the check is a mask.
++     */
++    int32_t modifier = 0;
+     int32_t ms = 60;
+     int32_t stick = 0;
+     int32_t pointerId = 0;
+@@ -163,7 +189,14 @@ struct GameKeyMapper::Binding {
+ 
+ struct GameKeyMapper::Config {
+     std::string pkg;
+-    std::map<int32_t, Binding> byCode;
++    /**
++     * The bindings, by keycode.
++     *
++     * <p>A code can have more than one binding: a key can be in several places at once, and
++     * one press fires all of them. It is a deque because the pointers into it have to stay
++     * valid while the layout is being read.
++     */
++    std::map<int32_t, std::deque<Binding>> byCode;
+     /** The gamepad axis bindings, in declaration order. The edge state is indexed the same way. */
+     std::vector<const Binding*> axes;
+     /** The anchor of a stick: the middle of its keys, so a stick is centred where it was drawn. */
+@@ -173,6 +206,8 @@ struct GameKeyMapper::Config {
+     /** The pointer each stick owns. All of its direction keys share it. */
+     int32_t stickPointerId[2] = {0, 0};
+     Binding* aim = nullptr;
++    /** The POV binding: the touch that looks around. The first one in the layout wins. */
++    Binding* pov = nullptr;
+     bool mouseController = false;
+ };
+ 
+@@ -217,8 +252,26 @@ void GameKeyMapper::setFocusedPackage(const std::string& pkg) {
+     // Deliberately not under mMutex: the dispatcher calls this while it holds its own lock, and
+     // the mapper may be holding mMutex while it injects, which takes the dispatcher's lock. Two
+     // locks that are taken in opposite orders would deadlock, so this one is a leaf.
++    {
++        std::lock_guard<std::mutex> lock(mFocusMutex);
++        mFocusedPackage = pkg;
++    }
++    // The mapper may be holding a finger down, and the game may have just lost the focus. The
++    // timer thread is the one that can let go of it: it is the only thread that is not on the
++    // dispatcher's path, so it can release the pointers without the dispatcher waiting for it.
++    //
++    // The flag goes up before the notification. A notification that arrives while the timer
++    // thread is busy is lost, and the thread would then go to sleep without ever looking at
++    // the new focus -- and the finger it is holding would stay down in a game that is no
++    // longer in front. The flag is what the thread reads before it sleeps, so the change
++    // cannot be missed.
++    mFocusChanged.store(true);
++    mTimerSignal.notify_all();
++}
++
++std::string GameKeyMapper::focusedPackage() const {
+     std::lock_guard<std::mutex> lock(mFocusMutex);
+-    mFocusedPackage = pkg;
++    return mFocusedPackage;
+ }
+ 
+ // -------------------------------------------------------------------------------------------
+@@ -267,7 +320,7 @@ bool GameKeyMapper::setBindingPressed(const std::string& pkg, int32_t code, bool
+     if (config == nullptr || config->pkg != pkg || config->byCode.count(code) == 0) {
+         return false;
+     }
+-    onKeyLocked(*config, code, pressed);
++    onKeyLocked(*config, code, pressed, /*metaState=*/-1);
+     return true;
+ }
+ 
+@@ -285,11 +338,6 @@ void GameKeyMapper::setEnabled(bool enabled) {
+     }
+ }
+ 
+-bool GameKeyMapper::isEnabled() const {
+-    std::lock_guard<std::mutex> lock(mMutex);
+-    return mEnabled;
+-}
+-
+ std::string GameKeyMapper::stats() const {
+     std::lock_guard<std::mutex> lock(mMutex);
+     const Config* config = activeConfigLocked();
+@@ -328,7 +376,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+     config->pkg = pkg;
+     int32_t nextPointerId = 1;
+     for (int32_t i = 0; i < count; ++i) {
+-        if (index + 10 > tokens.size()) {
++        if (index + 12 > tokens.size()) {
+             *error = StringPrintf("binding %d is truncated", i);
+             return false;
+         }
+@@ -338,13 +386,15 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             !parseFloat(tokens[index + 2], &binding.x) || !parseFloat(tokens[index + 3], &binding.y) ||
+             !parseFloat(tokens[index + 4], &binding.r) || !parseFloat(tokens[index + 5], &binding.dx) ||
+             !parseFloat(tokens[index + 6], &binding.dy) ||
+-            !parseFloat(tokens[index + 7], &binding.sensitivity) ||
+-            !parseInt(tokens[index + 8], &binding.ms) || !parseInt(tokens[index + 9], &binding.stick)) {
++            !parseFloat(tokens[index + 7], &binding.sensX) ||
++            !parseInt(tokens[index + 8], &binding.ms) || !parseInt(tokens[index + 9], &binding.stick) ||
++            !parseFloat(tokens[index + 10], &binding.sensY) ||
++            !parseInt(tokens[index + 11], &binding.modifier)) {
+             *error = StringPrintf("binding %d has a malformed field", i);
+             return false;
+         }
+-        index += 10;
+-        if (type < 0 || type > static_cast<int32_t>(BindingType::Swipe)) {
++        index += 12;
++        if (type < 0 || type > static_cast<int32_t>(BindingType::Lock)) {
+             *error = StringPrintf("binding %d has an unknown type %d", i, type);
+             return false;
+         }
+@@ -360,10 +410,6 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             // Unknown, or the only way out of the game.
+             continue;
+         }
+-        if (config->byCode.count(binding.code) != 0) {
+-            // A duplicate code cannot be told apart from the first one, so it is dropped.
+-            continue;
+-        }
+         if (binding.code <= KEY_AXIS_BASE) {
+             const int32_t packed = KEY_AXIS_BASE - binding.code;
+             binding.axis = packed >> 1;
+@@ -371,7 +417,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         }
+         if (binding.type == BindingType::Joystick) {
+             // One pointer per stick: the direction keys share the id it allocated, so a four-key
+-            // WASD stick costs one of the ten slots, not four.
++            // WASD stick costs one of the pointer slots, not four.
+             if (config->stickPointerId[binding.stick] == 0) {
+                 if (nextPointerId > MAX_POINTERS) {
+                     continue; // out of pointer ids
+@@ -391,14 +437,20 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             config->stickCentreY[binding.stick] += binding.y;
+         }
+         const bool isAxis = binding.code <= KEY_AXIS_BASE;
+-        config->byCode.emplace(binding.code, binding);
++        // A code can have more than one binding: the same key in several places fires all of
++        // them. The deque keeps the pointers below valid as the layout grows.
++        config->byCode[binding.code].push_back(binding);
+         if (binding.type == BindingType::Aim) {
+-            config->aim = &config->byCode.find(binding.code)->second;
++            config->aim = &config->byCode.find(binding.code)->second.back();
++        }
++        if (binding.type == BindingType::Pov && config->pov == nullptr) {
++            config->pov = &config->byCode.find(binding.code)->second.back();
+         }
+         if (isAxis) {
+-            config->axes.push_back(&config->byCode.find(binding.code)->second);
++            config->axes.push_back(&config->byCode.find(binding.code)->second.back());
+         }
+-        if (binding.type == BindingType::Aim || binding.code == KEY_MOUSE_LEFT ||
++        if (binding.type == BindingType::Aim || binding.type == BindingType::Pov ||
++            binding.code == KEY_MOUSE_LEFT ||
+             binding.code == KEY_MOUSE_RIGHT || binding.code == KEY_MOUSE_MIDDLE) {
+             config->mouseController = true;
+         }
+@@ -446,9 +498,35 @@ const GameKeyMapper::Config* GameKeyMapper::activeConfigLocked() const {
+     if (!mEnabled || mActivePackage.empty() || mActive == nullptr) {
+         return nullptr;
+     }
++    // The game has to be the window that has the focus.
++    //
++    // On a desktop several windows share one display, and the one the player is looking at is
++    // the one with the focus -- not the one whose activity was resumed. Without this check the
++    // mapper would eat the keys of every other window while the game sits in the background,
++    // and the status line would claim that a game is armed when it is not.
++    if (focusedPackage() != mActive->pkg) {
++        return nullptr;
++    }
+     return mActive.get();
+ }
+ 
++void GameKeyMapper::releaseIfNotFocusedLocked() {
++    // Only a change that has not been looked at yet is of interest. The flag is taken, so a
++    // second change that comes while this one is being handled is not lost.
++    if (!mFocusChanged.exchange(false)) {
++        return;
++    }
++    if (mActive == nullptr || mActivePackage.empty()) {
++        return;
++    }
++    if (focusedPackage() == mActive->pkg) {
++        return;
++    }
++    // The game is no longer in front: let go of the fingers that are still down, so the game
++    // is not left with a touch it never saw the end of.
++    resetStateLocked();
++}
++
+ // -------------------------------------------------------------------------------------------
+ // Hot path
+ // -------------------------------------------------------------------------------------------
+@@ -478,9 +556,14 @@ bool GameKeyMapper::onKey(const KeyEvent& event) {
+         return false;
+     }
+     if (event.getRepeatCount() == 0) {
+-        onKeyLocked(*config, code, action == AKEY_EVENT_ACTION_DOWN);
++        // The mapper decides whether it owns the key: a binding that wanted a modifier the
++        // player is not holding does not make the key ours, and the game has to see it.
++        return onKeyLocked(*config, code, action == AKEY_EVENT_ACTION_DOWN, event.getMetaState());
+     }
+-    return true; // consumed
++    // A repeat of a key the mapper owns. A key it does not own belongs to the game, repeats
++    // and all: swallowing them would leave the player holding a key that does nothing.
++    const auto held = mDown.find(code);
++    return held != mDown.end() && held->second;
+ }
+ 
+ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy) {
+@@ -509,8 +592,8 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy)
+         const float v = event.getAxisValue(AMOTION_EVENT_AXIS_VSCROLL, /*pointerIndex=*/0);
+         const int32_t code = v > 0 ? KEY_WHEEL_UP : (v < 0 ? KEY_WHEEL_DOWN : 0);
+         if (code != 0 && config->byCode.count(code) != 0) {
+-            onKeyLocked(*config, code, true);
+-            onKeyLocked(*config, code, false);
++            onKeyLocked(*config, code, true, /*metaState=*/-1);
++            onKeyLocked(*config, code, false, /*metaState=*/-1);
+             return true; // consumed
+         }
+         return false;
+@@ -526,14 +609,19 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy)
+         case AMOTION_EVENT_ACTION_BUTTON_RELEASE: {
+             const int32_t code = buttonToCode(event.getActionButton());
+             if (code != 0 && config->byCode.count(code) != 0) {
+-                onKeyLocked(*config, code, action == AMOTION_EVENT_ACTION_BUTTON_PRESS);
++                onKeyLocked(*config, code,
++                            action == AMOTION_EVENT_ACTION_BUTTON_PRESS,
++                            event.getMetaState());
+             }
+             return true;
+         }
+         case AMOTION_EVENT_ACTION_HOVER_MOVE:
+         case AMOTION_EVENT_ACTION_MOVE: {
+             const Binding* aim = config->aim;
+-            if (aim != nullptr && (aim->code == KEY_MOUSE_MOVE || mAimHeld)) {
++            // The POV moves while it is down, whatever the aim is doing; the aim moves while
++            // its key is held, or while the mouse movement itself is bound to it.
++            const bool povMoves = mPovDown && config->pov != nullptr;
++            if (povMoves || (aim != nullptr && (aim->code == KEY_MOUSE_MOVE || mAimHeld))) {
+                 // A mouse carries only relative axes: the cursor position is not in the event the
+                 // mapper sees, so the delta is used directly. The raw delta is preferred: the
+                 // one in the event has been through the acceleration curve, which both slows the
+@@ -560,39 +648,150 @@ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy)
+ // Bindings
+ // -------------------------------------------------------------------------------------------
+ 
+-void GameKeyMapper::onKeyLocked(const Config& config, int32_t code, bool down) {
++/**
++ * Whether the modifier a binding asks for is held.
++ *
++ * <p>The modifier is a keycode and the event says which modifiers were down as a set of
++ * bits, so the check is a mask on Android's own meta state.
++ *
++ * <p>A meta state of -1 means there is nothing to check -- the on-screen control, where the
++ * user tapped the key itself.
++ */
++static bool modifierHeld(int32_t modifier, int32_t metaState) {
++    if (modifier == 0 || metaState < 0) {
++        return true;
++    }
++    switch (modifier) {
++        case AKEYCODE_SHIFT_LEFT:
++        case AKEYCODE_SHIFT_RIGHT:
++            return (metaState & AMETA_SHIFT_ON) != 0;
++        case AKEYCODE_CTRL_LEFT:
++        case AKEYCODE_CTRL_RIGHT:
++            return (metaState & AMETA_CTRL_ON) != 0;
++        case AKEYCODE_ALT_LEFT:
++        case AKEYCODE_ALT_RIGHT:
++            return (metaState & AMETA_ALT_ON) != 0;
++        case AKEYCODE_META_LEFT:
++        case AKEYCODE_META_RIGHT:
++            return (metaState & AMETA_META_ON) != 0;
++        default:
++            // A modifier the platform does not name: the binding fires, or it would never
++            // fire and the user would have no way to tell why.
++            return true;
++    }
++}
++
++/**
++ * Whether a binding answers this press.
++ *
++ * <p>A binding with no modifier always answers. A binding with one answers only while that
++ * modifier is held. A meta state of -1 means there is nothing to read -- the on-screen
++ * control, where the user tapped the key itself -- and then the binding answers.
++ */
++bool GameKeyMapper::bindingMatches(const Binding& binding, int32_t metaState) {
++    if (binding.modifier == 0) {
++        return true;
++    }
++    return modifierHeld(binding.modifier, metaState);
++}
++
++bool GameKeyMapper::onKeyLocked(const Config& config, int32_t code, bool down, int32_t metaState) {
+     const auto it = config.byCode.find(code);
+     if (it == config.byCode.end()) {
+-        return;
++        return false;
+     }
+     const auto held = mDown.find(code);
+     if (down) {
+         if (held != mDown.end() && held->second) {
+             // A repeat, or a second device holding the same key. Acting on it would invert a
+             // joystick accumulator.
+-            return;
++            return true;
++        }
++        // Which bindings this press activates is decided here, once, and remembered. The
++        // release has to lift exactly those: a modifier let go of before the key must not
++        // leave a finger down, and a modifier pressed after the key must not unwind a stick
++        // that was never wound.
++        std::vector<size_t> fired;
++        bool anyModified = false;
++        for (size_t i = 0; i < it->second.size(); ++i) {
++            if (!bindingMatches(it->second[i], metaState)) {
++                continue;
++            }
++            if (it->second[i].modifier != 0) {
++                anyModified = true;
++            }
++            fired.push_back(i);
++        }
++        if (anyModified && metaState >= 0) {
++            // A modifier picks the modified binding: ctrl+W is the modified action, not the
++            // plain one as well. The on-screen control has no modifier state to read, so it
++            // fires everything the key owns.
++            fired.erase(std::remove_if(fired.begin(), fired.end(),
++                                       [&](size_t i) { return it->second[i].modifier == 0; }),
++                        fired.end());
++        }
++        if (fired.empty()) {
++            // A key whose bindings all wanted a modifier the player is not holding is not
++            // ours: the game has to see it, or "ctrl+W" would swallow every plain W.
++            //
++            // Nothing is remembered about the key either. A key the mapper does not own is
++            // not a key it is holding, so its autorepeat belongs to the game as well, and
++            // the next press of it must not be taken for a repeat of this one.
++            mDown.erase(code);
++            mFired.erase(code);
++            return false;
+         }
+         mDown[code] = true;
+-    } else {
+-        if (held == mDown.end() || !held->second) {
+-            // A release whose press was consumed before a reset.
+-            return;
++        // The bindings that actually went down. A refused one did not, so it is not remembered:
++        // the two views of the stream have to agree, or every later event is refused as well and
++        // the mapper is dead for the rest of the game.
++        std::vector<size_t> pressed;
++        for (size_t i : fired) {
++            if (onBindingLocked(config, it->second[i], true)) {
++                pressed.push_back(i);
++            }
+         }
+-        mDown[code] = false;
++        // The key is down -- the keyboard says so -- but nothing of it reached the screen. The
++        // release has to lift nothing, and the next press has to start a new gesture.
++        mFired[code] = pressed;
++        return true;
++    }
++    if (held == mDown.end() || !held->second) {
++        // A release whose press was consumed before a reset.
++        return false;
++    }
++    mDown[code] = false;
++    const auto fired = mFired.find(code);
++    if (fired == mFired.end()) {
++        return false;
++    }
++    for (size_t i : fired->second) {
++        onBindingLocked(config, it->second[i], false);
+     }
+-    onBindingLocked(it->second, down);
++    mFired.erase(fired);
++    // The release is consumed exactly when the press was, so the game never sees one half
++    // of a key. The entry being here is what says the press was ours: a press whose
++    // injection was refused is consumed as well, and its release has to be consumed too.
++    return true;
+ }
+ 
+-void GameKeyMapper::onBindingLocked(const Binding& binding, bool down) {
++/**
++ * Fires one binding.
++ *
++ * <p>Returns false when the dispatcher refused the press this binding made: nothing went down
++ * there, so the caller must not remember it as held.
++ */
++bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding, bool down) {
++    bool pressed = true;
+     switch (binding.type) {
+         case BindingType::Tap:
+             if (down) {
+-                tapLocked(binding);
++                pressed = tapLocked(binding);
+             }
+             break;
+         case BindingType::Hold:
+             if (down) {
+-                pointerDownLocked(binding.pointerId, binding.x, binding.y);
++                pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
+             } else {
+                 pointerUpLocked(binding.pointerId);
+             }
+@@ -602,7 +801,7 @@ void GameKeyMapper::onBindingLocked(const Binding& binding, bool down) {
+                 if (mPointers.count(binding.pointerId) != 0) {
+                     pointerUpLocked(binding.pointerId);
+                 } else {
+-                    pointerDownLocked(binding.pointerId, binding.x, binding.y);
++                    pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
+                 }
+             }
+             break;
+@@ -621,12 +820,12 @@ void GameKeyMapper::onBindingLocked(const Binding& binding, bool down) {
+                 mJoyDx[binding.stick] -= binding.dx;
+                 mJoyDy[binding.stick] -= binding.dy;
+             }
+-            updateJoystickLocked(*mActive, binding);
++            updateJoystickLocked(config, binding);
+             break;
+         case BindingType::Aim:
+             mAimHeld = down;
+             if (down) {
+-                pointerDownLocked(binding.pointerId, binding.x + mOffX, binding.y + mOffY);
++                pressed = pointerDownLocked(binding.pointerId, binding.x + mOffX, binding.y + mOffY);
+                 mLastMouseAt = nowMs();
+                 scheduleAimIdleLocked(binding);
+             } else {
+@@ -635,13 +834,41 @@ void GameKeyMapper::onBindingLocked(const Binding& binding, bool down) {
+                 mOffY = 0.f;
+             }
+             break;
++        case BindingType::Pov:
++            // The view: the mouse moves it while the key is held.
++            mPovKeyHeld = down;
++            updatePovLocked(config);
++            break;
++        case BindingType::Shoot:
++            // The fire holds the finger down, and the view moves with the mouse at the same
++            // time: one finger on the fire button, another one looking around.
++            if (down) {
++                pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
++                ++mShootCount;
++            } else {
++                pointerUpLocked(binding.pointerId);
++                if (mShootCount > 0) {
++                    --mShootCount;
++                }
++            }
++            updatePovLocked(config);
++            break;
+         case BindingType::Swipe:
+             if (down) {
+                 swipeLocked(binding);
+             }
+             break;
++        case BindingType::Lock:
++            // The lock is a toggle: one press engages it, the next lets it go. It is the
++            // shooting mode -- the view keeps following the mouse with nothing held down.
++            if (down) {
++                mPovLocked = !mPovLocked;
++                updatePovLocked(config);
++            }
++            break;
+     }
+     flushLocked();
++    return pressed;
+ }
+ 
+ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& binding) {
+@@ -665,35 +892,68 @@ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& bi
+     pointerDownLocked(binding.pointerId, centreX + dx * throwRadius, centreY + dy * throwRadius);
+ }
+ 
+-void GameKeyMapper::tapLocked(const Binding& binding) {
++bool GameKeyMapper::tapLocked(const Binding& binding) {
+     if (mPointers.count(binding.pointerId) != 0) {
+         // A second press inside the tap would otherwise be swallowed by the live pointer.
+         pointerUpLocked(binding.pointerId);
+     }
+-    pointerDownLocked(binding.pointerId, binding.x, binding.y);
++    const bool pressed = pointerDownLocked(binding.pointerId, binding.x, binding.y);
+     scheduleLocked(TAP_MS, [this, pointerId = binding.pointerId] {
+         std::lock_guard<std::mutex> injectLock(mInjectMutex);
+         std::lock_guard<std::mutex> lock(mMutex);
+         pointerUpLocked(pointerId);
+     });
++    return pressed;
+ }
+ 
+ void GameKeyMapper::startRapidLocked(const Binding& binding) {
+-    rapidStepLocked(binding);
++    // Every press starts a new run. The run number is what tells an older chain of taps that it
++    // has been superseded: a key that was released and pressed again must not leave the old
++    // chain tapping for ever.
++    const uint64_t runId = mNextRunId++;
++    mRapidRuns[binding.code] = RapidRun{/*timerId=*/0, runId};
++    rapidStepLocked(binding, runId);
+ }
+ 
+-void GameKeyMapper::rapidStepLocked(const Binding& binding) {
++bool GameKeyMapper::isCurrentRapidRunLocked(int32_t code, uint64_t runId) const {
++    const auto it = mRapidRuns.find(code);
++    return it != mRapidRuns.end() && it->second.runId == runId;
++}
++
++void GameKeyMapper::rapidStepLocked(const Binding& binding, uint64_t runId) {
++    if (!isCurrentRapidRunLocked(binding.code, runId)) {
++        return; // the key was released, or pressed again: this chain is over
++    }
++    // The key has to be held. Lifting the finger is not enough on its own: the timer that
++    // fires the next step is still queued, and it would put the finger straight back down.
++    const auto held = mDown.find(binding.code);
++    if (held == mDown.end() || !held->second) {
++        return;
++    }
+     pointerDownLocked(binding.pointerId, binding.x, binding.y);
+-    scheduleLocked(RAPID_DOWN_MS, [this, binding] {
++    const uint64_t id = scheduleLocked(RAPID_DOWN_MS, [this, binding, runId] {
+         std::lock_guard<std::mutex> injectLock(mInjectMutex);
+         std::lock_guard<std::mutex> lock(mMutex);
+         pointerUpLocked(binding.pointerId);
+-        scheduleLocked(std::max(1, binding.ms - RAPID_DOWN_MS),
+-                       [this, binding] { rapidStepLocked(binding); });
++        if (!isCurrentRapidRunLocked(binding.code, runId)) {
++            return; // the run is over: do not queue another tick
++        }
++        const uint64_t next = scheduleLocked(std::max(1, binding.ms - RAPID_DOWN_MS),
++                                             [this, binding, runId] {
++                                                 rapidStepLocked(binding, runId);
++                                             });
++        mRapidRuns[binding.code].timerId = next;
+     });
++    mRapidRuns[binding.code].timerId = id;
+ }
+ 
+ void GameKeyMapper::stopRapidLocked(const Binding& binding) {
++    const auto it = mRapidRuns.find(binding.code);
++    if (it != mRapidRuns.end()) {
++        // Dropping the run stops the chain: the queued tick finds no run and stops.
++        cancelTimerLocked(it->second.timerId);
++        mRapidRuns.erase(it);
++    }
+     pointerUpLocked(binding.pointerId);
+ }
+ 
+@@ -743,7 +1003,72 @@ void GameKeyMapper::scheduleAimIdleLocked(const Binding& binding) {
+     });
+ }
+ 
++/**
++ * The POV follows the mouse while its own key is held, and while a shoot button is held.
++ *
++ * <p>The shoot button is what makes "hold and drag at the same time" work: the finger on the
++ * fire button is one pointer and the view is another one, and the mouse moves the second.
++ */
++void GameKeyMapper::updatePovLocked(const Config& config) {
++    if (config.pov == nullptr) {
++        return;
++    }
++    // The view is down while its key is held, while a shoot button is held, or while the lock
++    // is engaged.
++    const bool want = mPovKeyHeld || mShootCount > 0 || mPovLocked;
++    if (want == mPovDown) {
++        return;
++    }
++    mPovDown = want;
++    if (want) {
++        mPovDx = 0.f;
++        mPovDy = 0.f;
++        pointerDownLocked(config.pov->pointerId, config.pov->x, config.pov->y);
++    } else {
++        pointerUpLocked(config.pov->pointerId);
++    }
++}
++
++/**
++ * The POV: the touch that looks around.
++ *
++ * <p>It follows the mouse with its own sensitivity per axis, and when it reaches the edge of
++ * its area it goes back to the middle, so the pan never stops. Going back means the finger
++ * lifts and comes down again: the touch has to stay on the screen, and the game reads a new
++ * touch as a new gesture, so the view does not jump when it does.
++ */
++void GameKeyMapper::movePovLocked(const Binding& pov, float dxPx, float dyPx) {
++    if (mScreenW <= 0 || mScreenH <= 0) {
++        return;
++    }
++    const float dx = dxPx * pov.sensX / static_cast<float>(mScreenW);
++    const float dy = dyPx * pov.sensY / static_cast<float>(mScreenH);
++    // The pan area is the largest box around the anchor that still fits on the screen, so an
++    // anchor in the middle of the screen can pan the whole screen.
++    const float roomX = std::min(pov.x, 1.f - pov.x);
++    const float roomY = std::min(pov.y, 1.f - pov.y);
++    const float nextX = mPovDx + dx;
++    const float nextY = mPovDy + dy;
++    if (nextX < -roomX || nextX > roomX || nextY < -roomY || nextY > roomY) {
++        pointerUpLocked(pov.pointerId);
++        mPovDx = 0.f;
++        mPovDy = 0.f;
++        pointerDownLocked(pov.pointerId, pov.x, pov.y);
++        return;
++    }
++    mPovDx = nextX;
++    mPovDy = nextY;
++    pointerSetLocked(pov.pointerId, pov.x + mPovDx, pov.y + mPovDy);
++    flushLocked();
++}
++
+ void GameKeyMapper::onMouseMoveLocked(const Config& config, float dxPx, float dyPx) {
++    // The POV takes the mouse while it is down; the aim takes it otherwise. Only one of them
++    // follows the mouse, or the touch would move twice for every movement of the mouse.
++    if (mPovDown && config.pov != nullptr) {
++        movePovLocked(*config.pov, dxPx, dyPx);
++        return;
++    }
+     const Binding* aim = config.aim;
+     if (aim == nullptr) {
+         return;
+@@ -756,11 +1081,17 @@ void GameKeyMapper::onMouseMoveLocked(const Config& config, float dxPx, float dy
+     if (mScreenW <= 0 || mScreenH <= 0) {
+         return;
+     }
+-    const float dx = dxPx * aim->sensitivity / static_cast<float>(mScreenW);
+-    const float dy = dyPx * aim->sensitivity / static_cast<float>(mScreenH);
++    const float dx = dxPx * aim->sensX / static_cast<float>(mScreenW);
++    const float dy = dyPx * aim->sensY / static_cast<float>(mScreenH);
+     mOffX = clampf(mOffX + dx, -aim->r, aim->r);
+     mOffY = clampf(mOffY + dy, -aim->r, aim->r);
+     mLastMouseAt = nowMs();
++    // The offset has to be put on the pointer. Without this the mouse moves and the finger
++    // does not: the offset was only ever accumulated, and the aim sat on its anchor until the
++    // mouse went idle and the offset was thrown away.
++    pointerSetLocked(aim->pointerId, aim->x + mOffX, aim->y + mOffY);
++    // And the new position has to be flushed out as a MOVE, or the game keeps the last one.
++    flushLocked();
+ }
+ 
+ void GameKeyMapper::handleJoystickAxesLocked(const Config& config, const MotionEvent& event) {
+@@ -777,7 +1108,7 @@ void GameKeyMapper::handleJoystickAxesLocked(const Config& config, const MotionE
+             continue;
+         }
+         mAxisState[i] = on ? 1.f : 0.f;
+-        onBindingLocked(*binding, on);
++        onBindingLocked(config, *binding, on);
+     }
+ }
+ 
+@@ -785,19 +1116,53 @@ void GameKeyMapper::handleJoystickAxesLocked(const Config& config, const MotionE
+ // Pointers
+ // -------------------------------------------------------------------------------------------
+ 
+-void GameKeyMapper::pointerDownLocked(int32_t id, float x, float y) {
++/**
++ * Puts a finger down.
++ *
++ * <p>Returns false when the dispatcher refused it: nothing went down there, so the caller has
++ * to know that the press did not happen.
++ */
++bool GameKeyMapper::pointerDownLocked(int32_t id, float x, float y) {
+     if (mPointers.count(id) != 0) {
++        // The finger is already down: this is a move, not a press. A refused move leaves the
++        // finger where it was, which the mapper's own view already says.
+         pointerSetLocked(id, x, y);
+-        return;
++        return true;
+     }
+     const bool first = mPointers.empty();
++    const bool dirty = mDirty;
++    const int64_t downTime = mDownTime;
+     mPointers[id] = Pointer{x, y};
+-    const size_t index = mPointers.size() - 1;
+-    injectLocked(first ? AMOTION_EVENT_ACTION_DOWN
+-                        : AMOTION_EVENT_ACTION_POINTER_DOWN |
+-                                (static_cast<int32_t>(index)
+-                                 << AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT));
++    // The index in the action is the pointer's place in the event's pointer array, and that
++    // array is built from the map, which is sorted by id. So the index is the number of
++    // pointers with a smaller id -- not the number of pointers, which is only right when the
++    // new pointer happens to have the largest id. A pointer that is put down again while a
++    // later one is still down would otherwise be announced at the wrong place, and the game
++    // would move the wrong finger.
++    size_t index = 0;
++    for (const auto& entry : mPointers) {
++        if (entry.first >= id) {
++            break;
++        }
++        index++;
++    }
++    if (!injectLocked(first ? AMOTION_EVENT_ACTION_DOWN
++                            : AMOTION_EVENT_ACTION_POINTER_DOWN |
++                                    (static_cast<int32_t>(index)
++                                     << AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT))) {
++        // The dispatcher refused the press, so nothing went down there. Nothing may stay down
++        // here either: the two views of the stream have to agree, or every later event is
++        // refused as well and the mapper is dead for the rest of the game.
++        mPointers.erase(id);
++        mDirty = dirty;
++        // The gesture's start time goes back too: no finger is down, so the next press starts
++        // a new gesture and has to say so. A stale start time makes the dispatcher read the
++        // next press as a continuation of a gesture that never began.
++        mDownTime = downTime;
++        return false;
++    }
+     mDirty = false;
++    return true;
+ }
+ 
+ void GameKeyMapper::pointerSetLocked(int32_t id, float x, float y) {
+@@ -814,10 +1179,10 @@ void GameKeyMapper::pointerSetLocked(int32_t id, float x, float y) {
+     mDirty = true;
+ }
+ 
+-void GameKeyMapper::pointerUpLocked(int32_t id) {
++bool GameKeyMapper::liftPointerLocked(int32_t id) {
+     const auto it = mPointers.find(id);
+     if (it == mPointers.end()) {
+-        return;
++        return true; // it is already up
+     }
+     size_t index = 0;
+     for (const auto& entry : mPointers) {
+@@ -827,15 +1192,32 @@ void GameKeyMapper::pointerUpLocked(int32_t id) {
+         index++;
+     }
+     const bool last = mPointers.size() == 1;
+-    injectLocked(last ? AMOTION_EVENT_ACTION_UP
+-                      : AMOTION_EVENT_ACTION_POINTER_UP |
+-                              (static_cast<int32_t>(index)
+-                               << AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT));
++    if (!injectLocked(last ? AMOTION_EVENT_ACTION_UP
++                            : AMOTION_EVENT_ACTION_POINTER_UP |
++                                    (static_cast<int32_t>(index)
++                                     << AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT))) {
++        return false;
++    }
+     mPointers.erase(it);
+     if (last) {
+         mDownTime = 0;
+     }
+     mDirty = false;
++    return true;
++}
++
++void GameKeyMapper::pointerUpLocked(int32_t id) {
++    if (mPointers.count(id) == 0) {
++        return;
++    }
++    if (!liftPointerLocked(id)) {
++        // The dispatcher refused the lift. The finger is still down there, and it has to stay
++        // down here too, or the two views of the stream disagree and every later event is
++        // refused. The lift is tried again: a forgotten lift is a finger that never comes up,
++        // and a game that holds a finger it never gets the end of stops answering.
++        mPendingUp.insert(id);
++        queueRetryLocked();
++    }
+ }
+ 
+ void GameKeyMapper::flushLocked() {
+@@ -848,12 +1230,26 @@ void GameKeyMapper::flushLocked() {
+ void GameKeyMapper::resetStateLocked() {
+     cancelTimersLocked();
+     if (!mPointers.empty()) {
+-        injectLocked(AMOTION_EVENT_ACTION_CANCEL);
+-        mPointers.clear();
++        if (injectLocked(AMOTION_EVENT_ACTION_CANCEL)) {
++            mPointers.clear();
++            mPendingCancel = false;
++            mPendingUp.clear();
++            mDownTime = 0;
++        } else {
++            // The dispatcher refused the cancel, so the fingers are still down there. They stay
++            // down here as well, and the cancel is tried again: a forgotten cancel is a game
++            // that holds fingers it never gets the end of. The gesture's start time stays too:
++            // the gesture has not ended.
++            mPendingCancel = true;
++            mPendingUp.clear();
++        }
++    } else {
++        mDownTime = 0;
+     }
+-    mDownTime = 0;
+     mDirty = false;
+     mDown.clear();
++    mFired.clear();
++    mRapidRuns.clear();
+     mJoyDx[0] = 0.f;
+     mJoyDy[0] = 0.f;
+     mJoyDx[1] = 0.f;
+@@ -862,6 +1258,77 @@ void GameKeyMapper::resetStateLocked() {
+     mAimHeld = false;
+     mOffX = 0.f;
+     mOffY = 0.f;
++    mPovDown = false;
++    mPovKeyHeld = false;
++    mPovLocked = false;
++    mShootCount = 0;
++    mPovDx = 0.f;
++    mPovDy = 0.f;
++    if (mPendingCancel || !mPendingUp.empty()) {
++        queueRetryLocked();
++    }
++}
++
++/**
++ * Tries again the lifts the dispatcher refused.
++ *
++ * <p>The dispatcher refuses an event when its own view of the stream does not match the event.
++ * A refused lift leaves the finger down in the game, and the game stops answering: the touch
++ * it is holding never ends. So the lift is not forgotten -- it is tried again and again until
++ * it goes through, and the pointer stays in the map until it does.
++ */
++void GameKeyMapper::retryPendingLocked() {
++    mRetryQueued = false;
++    if (mPendingCancel) {
++        // The cancel releases every finger at once, so it is the better thing to retry: it
++        // takes the same pointer set as the lift did, and it ends the whole gesture.
++        if (injectLocked(AMOTION_EVENT_ACTION_CANCEL)) {
++            mPendingCancel = false;
++            mPendingUp.clear();
++            mPointers.clear();
++            mDownTime = 0;
++            mDirty = false;
++        }
++    } else {
++        for (auto it = mPendingUp.begin(); it != mPendingUp.end();) {
++            if (liftPointerLocked(*it)) {
++                it = mPendingUp.erase(it);
++            } else {
++                ++it;
++            }
++        }
++    }
++    if (!mPendingCancel && mPendingUp.empty()) {
++        mRetries = 0;
++        return;
++    }
++    if (++mRetries > MAX_RETRIES) {
++        LOG(ERROR) << "GameKeyMapper: giving up on a refused lift after " << mRetries
++                   << " tries; the dispatcher is still holding the finger";
++        // The mapper cannot lift it, so it stops pretending that it is holding it. The
++        // dispatcher's own state is reset when the device is.
++        mPendingCancel = false;
++        mPendingUp.clear();
++        mPointers.clear();
++        mDownTime = 0;
++        mDirty = false;
++        mRetries = 0;
++        return;
++    }
++    queueRetryLocked();
++}
++
++/** Queues one retry of the refused lifts, so the queue never grows. */
++void GameKeyMapper::queueRetryLocked() {
++    if (mRetryQueued) {
++        return;
++    }
++    mRetryQueued = true;
++    scheduleLocked(RETRY_MS, [this] {
++        std::lock_guard<std::mutex> injectLock(mInjectMutex);
++        std::lock_guard<std::mutex> lock(mMutex);
++        retryPendingLocked();
++    });
+ }
+ 
+ bool GameKeyMapper::injectLocked(int32_t action) {
+@@ -940,14 +1407,31 @@ void GameKeyMapper::cancelTimerLocked(uint64_t id) {
+ 
+ void GameKeyMapper::cancelTimersLocked() {
+     mTimers.clear();
++    // The queued retry is one of the timers, so it is gone with them. Whoever needs it again
++    // queues it again.
++    mRetryQueued = false;
+     mTimerSignal.notify_all();
+ }
+ 
+ void GameKeyMapper::timerLoop() {
+     std::unique_lock<std::mutex> lock(mMutex);
+     while (!mTimerQuit) {
++        // The wait has a predicate: the focus may change while this thread is busy, and the
++        // notification that comes with it would then be lost -- the thread would go to sleep
++        // without ever looking at the new focus, and a finger that was down would stay down
++        // in a game that is no longer in front. The flag is what the thread reads before it
++        // sleeps, so the change cannot be missed.
+         if (mTimers.empty()) {
+-            mTimerSignal.wait(lock);
++            // The wait has a predicate, because a notification that arrives while this thread
++            // is busy is lost, and two things are worth missing: a new timer and a new focused
++            // package. A new timer makes the list non-empty, and the focused package sets the
++            // flag before the notification goes out, so neither can be lost.
++            mTimerSignal.wait(lock, [this] {
++                return mTimerQuit || mFocusChanged.load() || !mTimers.empty();
++            });
++            // The game may have lost the focus while we slept, and a finger that was down
++            // then is still down now. Let go of it.
++            releaseIfNotFocusedLocked();
+             continue;
+         }
+         int64_t next = INT64_MAX;
+@@ -956,7 +1440,11 @@ void GameKeyMapper::timerLoop() {
+         }
+         const int64_t current = nowMs();
+         if (next > current) {
++            // No predicate here: any notification may mean an earlier timer was added, and the
++            // loop below has to see that at once. The wait is bounded, so a lost notification
++            // only delays the focus release until the next deadline.
+             mTimerSignal.wait_for(lock, std::chrono::milliseconds(next - current));
++            releaseIfNotFocusedLocked();
+             continue;
+         }
+         std::vector<Timer> expired;
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index cb947e611c7..2552a15e869 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -18,12 +18,14 @@
+ 
+ #include <input/Input.h>
+ 
++#include <atomic>
+ #include <condition_variable>
+ #include <cstdint>
+ #include <functional>
+ #include <map>
+ #include <memory>
+ #include <mutex>
++#include <set>
+ #include <string>
+ #include <thread>
+ #include <unordered_map>
+@@ -75,14 +77,24 @@ public:
+      * documents, and this keeps a parser out of the input stack.
+      *
+      * <pre>
+-     *   AOPCKEYMAP1 &lt;count&gt;
+-     *   &lt;code&gt; &lt;type&gt; &lt;x&gt; &lt;y&gt; &lt;r&gt; &lt;dx&gt; &lt;dy&gt; &lt;sens&gt; &lt;ms&gt; &lt;stick&gt;
++     *   AOPCKEYMAP3 &lt;count&gt;
++     *   &lt;code&gt; &lt;type&gt; &lt;x&gt; &lt;y&gt; &lt;r&gt; &lt;dx&gt; &lt;dy&gt; &lt;sensX&gt; &lt;ms&gt; &lt;stick&gt; &lt;sensY&gt; &lt;modifier&gt;
+      * </pre>
+      *
+      * <p>One binding per line. {@code x} and {@code y} are fractions of the screen, {@code r} the
+      * radius in the same fractions, {@code dx}/{@code dy} the direction of a joystick or the end
+-     * point of a swipe, {@code sens} the mouse sensitivity, {@code ms} the duration of a tap, a
+-     * rapid repeat or a swipe, and {@code stick} which of the two sticks a direction feeds.
++     * point of a swipe, {@code sensX}/{@code sensY} the mouse sensitivity per axis, {@code ms} the
++     * duration of a tap, a rapid repeat or a swipe, {@code stick} which of the two sticks a
++     * direction feeds, and {@code modifier} the keycode of the modifier that has to be held for
++     * the binding to fire -- zero for none.
++     *
++     * <p>The two sensitivities are the number of screen pixels the touch moves for every mouse
++     * pixel the mouse moves. They are split because a 16:9 desktop is not square: the same mouse
++     * movement covers more of the screen vertically than horizontally, so one value cannot serve
++     * both.
++     *
++     * <p>The same code may appear more than once: a key in several places at once fires all of
++     * them.
+      */
+     bool setKeyMap(const std::string& pkg, const std::string& spec);
+ 
+@@ -106,7 +118,6 @@ public:
+      * or while the desktop is in use.
+      */
+     void setEnabled(bool enabled);
+-    bool isEnabled() const;
+ 
+     /** Live counters for the manager's status line, as a JSON object. */
+     std::string stats() const;
+@@ -139,6 +150,10 @@ public:
+      * The package that owns the focused window. The mapper uses it to notice that the game is no
+      * longer in front: a desktop puts several windows on one display, and the resumed activity is
+      * not always the one the player is looking at.
++     *
++     * This is a leaf: it takes no other lock, and it is called from the dispatcher while the
++     * dispatcher holds its own. The state it implies -- releasing the fingers that are still
++     * down -- is done by the mapper itself, not here.
+      */
+     void setFocusedPackage(const std::string& pkg);
+ 
+@@ -153,28 +168,75 @@ private:
+         float y = 0.f;
+     };
+ 
++    /**
++     * One rapid repeat: the timer that is queued and the run it belongs to.
++     *
++     * <p>The run number is what tells an old chain of taps that it has been superseded. A key
++     * that is released and pressed again starts a new run, and the old chain stops at its next
++     * tick instead of tapping for ever.
++     */
++    struct RapidRun {
++        uint64_t timerId = 0;
++        uint64_t runId = 0;
++    };
++
+     // Configuration.
+     bool parseSpecLocked(const std::string& pkg, const std::string& spec, std::string* error);
+     void refreshLocked();
+     const Config* activeConfigLocked() const;
++    /**
++     * The package of the window that has the focus, or empty when nothing has it.
++     *
++     * The focus lock is a leaf and is held for the length of a string copy, so it cannot
++     * deadlock against the dispatcher, which takes it while holding its own lock.
++     */
++    std::string focusedPackage() const;
++    /**
++     * Lets go of everything when the game is no longer the window that has the focus.
++     *
++     * Without this a finger that was held down when the player switched away would stay
++     * down: the game would keep a touch it was never given the end of.
++     */
++    void releaseIfNotFocusedLocked();
+ 
+     // Event handling. All of these expect the lock to be held.
+-    void onKeyLocked(const Config& config, int32_t code, bool down);
+-    void onBindingLocked(const Binding& binding, bool down);
++    /**
++     * Acts on a key.
++     *
++     * <p>{@code metaState} is the event's modifier mask, or -1 when there is nothing to
++     * check: the on-screen control, where the user tapped the key itself.
++     */
++    bool onKeyLocked(const Config& config, int32_t code, bool down, int32_t metaState);
++    /** Whether a binding answers a press with this meta state. */
++    static bool bindingMatches(const Binding& binding, int32_t metaState);
++    /** Returns false when the dispatcher refused the press this binding made. */
++    bool onBindingLocked(const Config& config, const Binding& binding, bool down);
+     void onMouseMoveLocked(const Config& config, float dxPx, float dyPx);
++    void updatePovLocked(const Config& config);
++    void movePovLocked(const Binding& pov, float dxPx, float dyPx);
+     void handleJoystickAxesLocked(const Config& config, const MotionEvent& event);
+-    void tapLocked(const Binding& binding);
++    bool tapLocked(const Binding& binding);
+     void startRapidLocked(const Binding& binding);
+     void stopRapidLocked(const Binding& binding);
+-    void rapidStepLocked(const Binding& binding);
++    void rapidStepLocked(const Binding& binding, uint64_t runId);
++    bool isCurrentRapidRunLocked(int32_t code, uint64_t runId) const;
+     void swipeLocked(const Binding& binding);
+     void scheduleAimIdleLocked(const Binding& binding);
+     void updateJoystickLocked(const Config& config, const Binding& binding);
+ 
+     // Pointer bookkeeping.
+-    void pointerDownLocked(int32_t id, float x, float y);
++    bool pointerDownLocked(int32_t id, float x, float y);
+     void pointerSetLocked(int32_t id, float x, float y);
+     void pointerUpLocked(int32_t id);
++    /**
++     * Lifts one pointer. Returns false when the dispatcher refused the lift, in which case the
++     * pointer is still down and has to be lifted again.
++     */
++    bool liftPointerLocked(int32_t id);
++    /** Tries again the lifts the dispatcher refused. */
++    void retryPendingLocked();
++    /** Queues one retry of the refused lifts. */
++    void queueRetryLocked();
+     void flushLocked();
+     void resetStateLocked();
+     bool injectLocked(int32_t action);
+@@ -203,6 +265,15 @@ private:
+      */
+     mutable std::mutex mFocusMutex;
+     std::string mFocusedPackage;
++    /**
++     * Set when the focused package changes.
++     *
++     * <p>The timer thread is woken by a notification, and a notification that arrives while
++     * nobody is waiting is lost. The flag is set before the notification and read by the
++     * thread before it goes to sleep, so the change cannot be missed: a finger held down in a
++     * game that is no longer in front is a touch the game never gets the end of.
++     */
++    std::atomic<bool> mFocusChanged{false};
+ 
+     std::condition_variable mTimerSignal;
+     std::thread mTimerThread;
+@@ -218,11 +289,34 @@ private:
+ 
+     /** Keys that are currently held, so a repeat or a stray release cannot invert a stick. */
+     std::map<int32_t, bool> mDown;
++    /**
++     * Which bindings each held key actually fired, by their index in the key's list.
++     *
++     * <p>The release has to lift exactly the bindings the press activated. Deciding that on
++     * the release instead would be wrong twice over: a modifier let go of before the key would
++     * leave the finger down, and a modifier pressed after the key would unwind a stick that
++     * was never wound.
++     */
++    std::map<int32_t, std::vector<size_t>> mFired;
+     /** Live pointers, ordered by pointer id so a multi-touch gesture is reproducible. */
+     std::map<int32_t, Pointer> mPointers;
+     int64_t mDownTime = 0;
+     bool mDirty = false;
+ 
++    /**
++     * The pointers whose lift the dispatcher refused, and whether the whole gesture was refused.
++     *
++     * <p>A lift that is refused leaves a finger down in the dispatcher: the game sees a touch
++     * that never ends, and every touch after it is swallowed, so the screen stops responding.
++     * The pointer stays in {@link #mPointers} and is lifted again until the dispatcher takes it.
++     */
++    std::set<int32_t> mPendingUp;
++    bool mPendingCancel = false;
++    /** Whether a retry is already queued, so the queue never grows. */
++    bool mRetryQueued = false;
++    /** How many times a refused lift has been tried. */
++    int32_t mRetries = 0;
++
+     /** Joystick accumulators, one per stick. */
+     float mJoyDx[2] = {0.f, 0.f};
+     float mJoyDy[2] = {0.f, 0.f};
+@@ -232,11 +326,33 @@ private:
+     bool mAimHeld = false;
+     float mOffX = 0.f;
+     float mOffY = 0.f;
++
++    /** The POV: the touch that looks around. */
++    bool mPovDown = false;
++    /** The POV's own key is held. */
++    bool mPovKeyHeld = false;
++    /**
++     * Whether a lock binding is engaged.
++     *
++     * <p>A lock is a key that keeps the POV down without being held: the middle mouse button
++     * locks the view and locks it again to let it go. This is the shooting mode, and it
++     * is what a player wants when the game is played with one hand on the mouse.
++     */
++    bool mPovLocked = false;
++    /** How many shoot buttons are held; each of them holds the POV down as well. */
++    int32_t mShootCount = 0;
++    /** How far the POV has moved from its anchor, as a fraction of the screen. */
++    float mPovDx = 0.f;
++    float mPovDy = 0.f;
+     int64_t mLastMouseAt = 0;
+ 
+     std::vector<Timer> mTimers;
+     uint64_t mNextTimerId = 1;
+ 
++    /** The rapid repeat of each key that is tapping, by key code. */
++    std::map<int32_t, RapidRun> mRapidRuns;
++    uint64_t mNextRunId = 1;
++
+     /** The screen the fractions are relative to. */
+     int32_t mScreenW = 0;
+     int32_t mScreenH = 0;
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index c6d7d2e85c1..55f9e5d20c2 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -7668,15 +7668,22 @@ void InputDispatcher::onFocusChangedLocked(
+         // The game key mapper has to know which package is in front. The resumed activity is not
+         // the answer on a desktop, where several windows share one display and the one the player
+         // is looking at is the one that has focus.
+-        std::string focusedPackage;
++        //
++        // The package is only updated when the focus actually moved. A focus cycle without a new
++        // focus -- a window that gained the focus it already had, say -- says nothing about what
++        // is in front, and clearing the package there would disarm the mapper for no reason.
+         if (changes.newFocus) {
++            std::string focusedPackage;
+             const sp<WindowInfoHandle> handle =
+                     mWindowInfos.findWindowHandle(changes.newFocus, changes.displayId);
+             if (handle != nullptr) {
+                 focusedPackage = handle->getInfo()->packageName;
+             }
++            mGameKeyMapper->setFocusedPackage(focusedPackage);
++        } else if (changes.oldFocus) {
++            // The focus was lost and nothing took it: nobody is in front.
++            mGameKeyMapper->setFocusedPackage("");
+         }
+-        mGameKeyMapper->setFocusedPackage(focusedPackage);
+     }
+ }
+ 
+diff --git a/services/inputflinger/tests/Android.bp b/services/inputflinger/tests/Android.bp
+index 287fcf65492..fa6a1607545 100644
+--- a/services/inputflinger/tests/Android.bp
++++ b/services/inputflinger/tests/Android.bp
+@@ -44,6 +44,11 @@ cc_test {
+         "libinputreader_defaults",
+         "libinputreporter_defaults",
+     ],
++    include_dirs: [
++        // GameKeyMapper_test.cpp is the only test outside the dispatcher that reaches into the
++        // dispatcher itself, so it needs the dispatcher directory on the include path.
++        "frameworks/native/services/inputflinger/dispatcher",
++    ],
+     srcs: [
+         ":inputdispatcher_common_test_sources",
+         "AbsoluteTouchpadEventConverter_test.cpp",
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index fa41ddcb47b..2003e5b862c 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -16,30 +16,82 @@
+ 
+ #include "GameKeyMapper.h"
+ 
++#include <android/input.h>
+ #include <android/keycodes.h>
+ #include <input/Input.h>
+ #include <gtest/gtest.h>
+ 
++#include <chrono>
++#include <atomic>
++#include <thread>
++
++using namespace android;
+ using namespace android::inputdispatcher;
+ 
+ namespace {
+ 
+ constexpr int32_t KEY_MOUSE_LEFT = -3;
+ 
++/** The game the layout belongs to. It is also the window that has the focus. */
++constexpr const char* kGame = "com.example.game";
++
++/** Some other window on the same desktop. */
++constexpr const char* kOtherApp = "com.example.other";
++
+ /** A spec with one tap on W and one on the left mouse button. */
+ const char* kSpec =
+-        "AOPCKEYMAP1 2\n"
+-        "51 0 0.5 0.5 0.07 0 0 1 60 0\n"
+-        "-3 1 0.25 0.75 0.07 0 0 1 60 0\n";
++        "AOPCKEYMAP3 2\n"
++        "51 0 0.5 0.5 0.07 0 0 1 60 0 1 0\n"
++        "-3 1 0.25 0.75 0.07 0 0 1 60 0 1 0\n";
+ 
+-KeyEvent makeKey(int32_t keyCode, int32_t action) {
++/** A spec with one hold on W: the finger stays down while the key is held. */
++const char* kHoldSpec = "AOPCKEYMAP3 1\n51 1 0.5 0.5 0.07 0 0 1 60 0 1 0\n";
++
++/** A key event that says which modifiers were held while it happened. */
++KeyEvent makeKeyWithMeta(int32_t keyCode, int32_t action, int32_t metaState,
++                          int32_t repeatCount = 0) {
+     KeyEvent event;
+     event.initialize(1, /*deviceId=*/1, AINPUT_SOURCE_KEYBOARD, ui::LogicalDisplayId::DEFAULT,
+-                     /*hmac=*/{}, action, /*flags=*/0, keyCode, /*scanCode=*/0, /*metaState=*/0,
+-                     /*repeatCount=*/0, /*downTime=*/0, /*eventTime=*/0);
++                     /*hmac=*/{}, action, /*flags=*/0, keyCode, /*scanCode=*/0, /*metaState=*/metaState,
++                     /*repeatCount=*/repeatCount, /*downTime=*/0, /*eventTime=*/0);
+     return event;
+ }
+ 
++KeyEvent makeKey(int32_t keyCode, int32_t action) {
++    return makeKeyWithMeta(keyCode, action, /*metaState=*/0);
++}
++
++/**
++ * A mouse move, the way the mapper sees one: a relative move with no absolute position.
++ *
++ * <p>The mapper reads the raw delta out of the event it is given, so the test hands it one
++ * rather than going through the device.
++ */
++MotionEvent makeMouseMove(float dx, float dy) {
++    PointerProperties properties[1];
++    PointerCoords coords[1];
++    properties[0].id = 0;
++    properties[0].toolType = ToolType::MOUSE;
++    coords[0].clear();
++    coords[0].setAxisValue(AMOTION_EVENT_AXIS_RELATIVE_X, dx);
++    coords[0].setAxisValue(AMOTION_EVENT_AXIS_RELATIVE_Y, dy);
++    MotionEvent event;
++    event.initialize(InputEvent::nextId(), /*deviceId=*/1, AINPUT_SOURCE_MOUSE,
++                     ui::LogicalDisplayId::DEFAULT, /*hmac=*/{}, AMOTION_EVENT_ACTION_MOVE,
++                     /*actionButton=*/0, /*flags=*/{}, /*edgeFlags=*/0, /*metaState=*/0,
++                     /*buttonState=*/0, MotionClassification::NONE, /*transform=*/ui::Transform(),
++                     /*xPrecision=*/1.f, /*yPrecision=*/1.f, /*xCursorPosition=*/0.f,
++                     /*yCursorPosition=*/0.f, /*rawTransform=*/ui::Transform(), /*downTime=*/0,
++                     /*eventTime=*/0, /*pointerCount=*/1, properties, coords);
++    return event;
++}
++
++/** The pointer index an action names, which is the one that moved. */
++int32_t actionPointerIndex(const MotionEvent& event) {
++    return (event.getActionMasked() & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
++            AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
++}
++
+ } // namespace
+ 
+ /**
+@@ -52,52 +104,93 @@ class GameKeyMapperTest : public testing::Test {
+ protected:
+     void SetUp() override {
+         mMapper.setScreenSize(1920, 1080);
++        // The mapper only maps the app whose window has the focus, so the tests have to say
++        // which window that is. Without this the mapper is right and the test is wrong.
++        mMapper.setFocusedPackage(kGame);
+         mMapper.setInjector([this](const MotionEvent& event) {
+             mInjected.push_back(event);
++            // The dispatcher refuses an event when its own view of the stream does not match
++            // it. A test can ask for that: refuse the next lift, the next press, the next
++            // cancel.
++            if (mRefuseCount.load() > 0 &&
++                event.getActionMasked() == mRefuseAction.load()) {
++                mRefuseCount.fetch_sub(1);
++                return false;
++            }
+             return true;
+         });
+     }
+ 
+     GameKeyMapper mMapper;
+     std::vector<MotionEvent> mInjected;
++    /** The action the injector refuses, and how many times it still has to refuse it. */
++    std::atomic<int32_t> mRefuseAction{-1};
++    std::atomic<int32_t> mRefuseCount{0};
++
++    /** Refuses the next {@code count} events with this masked action. */
++    void refuseNext(int32_t action, int32_t count) {
++        mRefuseAction = action;
++        mRefuseCount = count;
++    }
++
++    /**
++     * Waits for the mapper to inject at least {@code count} events.
++     *
++     * <p>Some of the mapper's work does not finish with the event that caused it: a tap is a
++     * touch of its own length and comes up on a timer of its own.
++     */
++    void waitForInjections(size_t count) {
++        for (int i = 0; i < 200 && mInjected.size() < count; ++i) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(10));
++        }
++    }
+ };
+ 
+ TEST_F(GameKeyMapperTest, LayoutIsRead) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     const std::string stats = mMapper.stats();
+     EXPECT_NE(stats.find("\"armed\":\"com.example.game\""), std::string::npos) << stats;
+ }
+ 
+ TEST_F(GameKeyMapperTest, ABadLayoutIsRefused) {
+-    EXPECT_FALSE(mMapper.setKeyMap("com.example.game", "not a spec"));
+-    EXPECT_FALSE(mMapper.setKeyMap("com.example.game", "AOPCKEYMAP1 2\n51 0 0.5\n"));
+-    EXPECT_FALSE(mMapper.setKeyMap("com.example.game", "AOPCKEYMAP1 1\n51 99 0.5 0.5 0.1 0 0 1 60 0\n"));
+-    // A key the engine does not know leaves it with nothing to map.
+-    EXPECT_FALSE(mMapper.setKeyMap("com.example.game", "AOPCKEYMAP1 1\n0 0 0.5 0.5 0.1 0 0 1 60 0\n"));
++    EXPECT_FALSE(mMapper.setKeyMap(kGame, "not a spec"));
++    EXPECT_FALSE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 2\n51 0 0.5\n"));
++    EXPECT_FALSE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 99 0.5 0.5 0.1 0 0 1 60 0 1 0\n"));
++}
++
++TEST_F(GameKeyMapperTest, ALayoutWithNothingUsableInItIsNoMap) {
++    // A key the engine does not know is dropped rather than swallowed, and a layout with
++    // nothing left in it is "no map" rather than an error: the game is left with no layout
++    // to map, and the manager can arm nothing.
++    EXPECT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n0 0 0.5 0.5 0.1 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
+ }
+ 
+ TEST_F(GameKeyMapperTest, HomeIsNeverBound) {
+     // Home is the way out of the game: a layout that claims it is read, but the binding is
+     // dropped rather than swallowed.
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game",
+-                                  "AOPCKEYMAP1 1\n3 0 0.5 0.5 0.1 0 0 1 60 0\n"));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++                                  "AOPCKEYMAP3 1\n3 0 0.5 0.5 0.1 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
+     EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_HOME, AKEY_EVENT_ACTION_DOWN)));
+ }
+ 
+ TEST_F(GameKeyMapperTest, AnUnmappedKeyIsNotConsumed) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_SPACE, AKEY_EVENT_ACTION_DOWN)));
+     EXPECT_TRUE(mInjected.empty());
+ }
+ 
+ TEST_F(GameKeyMapperTest, AMappedKeyBecomesATouch) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+     ASSERT_EQ(1u, mInjected.size());
+@@ -105,23 +198,26 @@ TEST_F(GameKeyMapperTest, AMappedKeyBecomesATouch) {
+     EXPECT_EQ(AINPUT_SOURCE_TOUCHSCREEN, mInjected[0].getSource());
+     ASSERT_EQ(1u, mInjected[0].getPointerCount());
+     // The anchor is a fraction of the screen: 0.5 of 1920 by 0.5 of 1080.
+-    EXPECT_FLOAT_EQ(960.f, mInjected[0].getPointerCoords(0).getX());
+-    EXPECT_FLOAT_EQ(540.f, mInjected[0].getPointerCoords(0).getY());
++    EXPECT_FLOAT_EQ(960.f, mInjected[0].getX(0));
++    EXPECT_FLOAT_EQ(540.f, mInjected[0].getY(0));
+ }
+ 
+ TEST_F(GameKeyMapperTest, TheTouchIsReleasedAgain) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+     EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    // A tap is a touch of its own length, not one that lasts as long as the key is held: the
++    // finger comes up on a timer of its own, so the release does not have to wait for it.
++    waitForInjections(2);
+     ASSERT_EQ(2u, mInjected.size());
+     EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
+ }
+ 
+ TEST_F(GameKeyMapperTest, NothingIsMappedWhileTheMapperIsOff) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+     mMapper.setEnabled(false);
+ 
+     EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+@@ -129,19 +225,50 @@ TEST_F(GameKeyMapperTest, NothingIsMappedWhileTheMapperIsOff) {
+ }
+ 
+ TEST_F(GameKeyMapperTest, NothingIsMappedWithoutAnArmedPackage) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
+ 
+     // The layout is there, but no game asked for it.
+     EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
+     EXPECT_TRUE(mInjected.empty());
+ }
+ 
++TEST_F(GameKeyMapperTest, NothingIsMappedWhileAnotherWindowHasTheFocus) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The player switched to another window on the desktop. The mapper must not eat the
++    // keys of a window the player is not looking at.
++    mMapper.setFocusedPackage(kOtherApp);
++
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, AFingerIsReleasedWhenTheGameLosesTheFocus) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // The player switched away with the key held down. The finger has to come up, or the
++    // game keeps a touch that never ends.
++    mMapper.setFocusedPackage(kOtherApp);
++    waitForInjections(2);
++    ASSERT_EQ(2u, mInjected.size());
++    // The whole gesture is aborted the way the framework aborts one: with a cancel, not with an
++    // up. A cancel ends every finger at once, which is what "the game is no longer in front"
++    // means.
++    EXPECT_EQ(AMOTION_EVENT_ACTION_CANCEL, mInjected[1].getActionMasked());
++}
++
+ TEST_F(GameKeyMapperTest, TheCountersFollowTheInjections) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN));
+     mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP));
++    waitForInjections(2);
+ 
+     const std::string stats = mMapper.stats();
+     EXPECT_NE(stats.find("\"injected\":2"), std::string::npos) << stats;
+@@ -149,33 +276,407 @@ TEST_F(GameKeyMapperTest, TheCountersFollowTheInjections) {
+ }
+ 
+ TEST_F(GameKeyMapperTest, AnOnScreenButtonFiresTheSameWay) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     // The overlay presses a mapped key by its code.
+-    EXPECT_TRUE(mMapper.setBindingPressed("com.example.game", AKEYCODE_W, true));
+-    EXPECT_TRUE(mMapper.setBindingPressed("com.example.game", AKEYCODE_W, false));
++    EXPECT_TRUE(mMapper.setBindingPressed(kGame, AKEYCODE_W, true));
++    EXPECT_TRUE(mMapper.setBindingPressed(kGame, AKEYCODE_W, false));
++    waitForInjections(2);
+     EXPECT_EQ(2u, mInjected.size());
+ }
+ 
+ TEST_F(GameKeyMapperTest, AnOnScreenButtonOfAnotherGameIsRefused) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     // An overlay left behind by the previous game must not inject into this one.
+-    EXPECT_FALSE(mMapper.setBindingPressed("com.example.other", AKEYCODE_W, true));
++    EXPECT_FALSE(mMapper.setBindingPressed(kOtherApp, AKEYCODE_W, true));
+     EXPECT_TRUE(mInjected.empty());
+ }
+ 
+ TEST_F(GameKeyMapperTest, TheMouseButtonIsBound) {
+-    ASSERT_TRUE(mMapper.setKeyMap("com.example.game", kSpec));
+-    mMapper.setActivePackage("com.example.game");
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
+ 
+     // The mouse buttons are pseudo keys with negative codes.
+-    EXPECT_TRUE(mMapper.setBindingPressed("com.example.game", KEY_MOUSE_LEFT, true));
+-    EXPECT_TRUE(mMapper.setBindingPressed("com.example.game", KEY_MOUSE_LEFT, false));
++    EXPECT_TRUE(mMapper.setBindingPressed(kGame, KEY_MOUSE_LEFT, true));
++    EXPECT_TRUE(mMapper.setBindingPressed(kGame, KEY_MOUSE_LEFT, false));
+     ASSERT_EQ(2u, mInjected.size());
+     // The anchor of the second binding is 0.25 by 0.75 of the screen.
+-    EXPECT_FLOAT_EQ(480.f, mInjected[0].getPointerCoords(0).getX());
+-    EXPECT_FLOAT_EQ(810.f, mInjected[0].getPointerCoords(0).getY());
++    EXPECT_FLOAT_EQ(480.f, mInjected[0].getX(0));
++    EXPECT_FLOAT_EQ(810.f, mInjected[0].getY(0));
++}
++
++TEST_F(GameKeyMapperTest, ARapidKeyStopsWhenItIsReleased) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 3 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    // The repeat runs on a timer of its own, so give it a few ticks.
++    for (int i = 0; i < 200 && mInjected.size() < 4; ++i) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++    ASSERT_GE(mInjected.size(), 4u);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    // Let whatever was already in flight settle, then check that nothing more comes out. The
++    // repeat has to end with the key: a chain of taps that outlives the key is a finger that
++    // never comes up.
++    std::this_thread::sleep_for(std::chrono::milliseconds(200));
++    const size_t settled = mInjected.size();
++    std::this_thread::sleep_for(std::chrono::milliseconds(200));
++
++    EXPECT_EQ(settled, mInjected.size());
++    ASSERT_FALSE(mInjected.empty());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected.back().getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, TheAimFollowsTheMouse) {
++    // The left mouse button is bound as an aim control: while it is held, moving the mouse
++    // moves the finger.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n-3 5 0.5 0.5 0.1 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.setBindingPressed(kGame, KEY_MOUSE_LEFT, true));
++    ASSERT_EQ(1u, mInjected.size());
++    ASSERT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    ASSERT_FLOAT_EQ(960.f, mInjected[0].getX(0));
++
++    // 192 raw pixels on a 1920 wide screen is a tenth of the screen, which is as far as the
++    // anchor's radius of 0.1 lets the aim go.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    ASSERT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    EXPECT_FLOAT_EQ(540.f, mInjected[1].getY(0));
++}
++
++TEST_F(GameKeyMapperTest, TheAimHasASensitivityPerAxis) {
++    // The vertical is half the horizontal: a 16:9 screen is short, so the mouse has to travel
++    // further to cover the vertical, and one sensitivity for both would not do.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n-3 5 0.5 0.5 0.1 0 0 1 60 0 0.5 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.setBindingPressed(kGame, KEY_MOUSE_LEFT, true));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // 192 raw pixels across a 1920 wide screen is a tenth of the screen, and 108 down a 1080
++    // high one is a tenth too -- but the vertical sensitivity is half, so it is only a
++    // twentieth.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 108.f), 192.f, 108.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    ASSERT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    EXPECT_FLOAT_EQ(594.f, mInjected[1].getY(0));
++}
++
++TEST_F(GameKeyMapperTest, ThePovFollowsTheMouse) {
++    // The POV is the touch that looks around: its key holds it down and the mouse moves it.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    ASSERT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    ASSERT_FLOAT_EQ(960.f, mInjected[0].getX(0));
++
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    ASSERT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    // 192 raw pixels on a 1920 wide screen is a tenth of the screen.
++    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++}
++
++TEST_F(GameKeyMapperTest, ThePovGoesBackToTheMiddleWhenItReachesTheEdge) {
++    // The anchor is in the middle of the screen, so the pan area is the whole screen and the
++    // pan stops at the edge of it.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // 1000 raw pixels on a 1920 wide screen is more than half of it.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(1000.f, 0.f), 1000.f, 0.f));
++    ASSERT_GE(mInjected.size(), 3u);
++    // The finger lifted and came back at the anchor, so the pan never stops. The game reads
++    // a new touch as a new gesture, so the view does not jump when it does.
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[2].getActionMasked());
++    EXPECT_FLOAT_EQ(960.f, mInjected[2].getX(0));
++}
++
++TEST_F(GameKeyMapperTest, TheShootButtonHoldsTheViewDownSoTheMouseCanDrag) {
++    // The POV is the view and the shoot button is the fire. Holding the fire holds the view
++    // down as well, so the mouse can look around while the finger is on the trigger.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 2\n51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n-3 8 0.9 0.9 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    // The POV's key is not held: only the shoot button is.
++    ASSERT_TRUE(mMapper.onKey(makeKey(KEY_MOUSE_LEFT, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_POINTER_DOWN, mInjected[1].getActionMasked());
++    ASSERT_EQ(2u, mInjected[1].getPointerCount());
++
++    // The mouse moves the view while the fire is held.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 3u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[2].getActionMasked());
++    // The pointer array is sorted by id, and the view was declared first, so it is the first
++    // one: the view moved and the fire did not.
++    EXPECT_FLOAT_EQ(1152.f, mInjected[2].getX(0));
++    EXPECT_FLOAT_EQ(1728.f, mInjected[2].getX(1));
++}
++
++TEST_F(GameKeyMapperTest, ASecondPointerIsAnnouncedAtItsOwnPlace) {
++    // The tap has the smaller pointer id and the hold the larger one, so the tap goes down
++    // while the hold is already down.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 2\n33 0 0.25 0.25 0.05 0 0 1 60 0 1 0\n51 1 0.75 0.75 0.05 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    // The hold's finger. The tap is declared first, so it is the one with the smaller id.
++    ASSERT_EQ(2, mInjected[0].getPointerId(0));
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_E, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_GE(mInjected.size(), 2u);
++    ASSERT_EQ(AMOTION_EVENT_ACTION_POINTER_DOWN, mInjected[1].getActionMasked());
++    ASSERT_EQ(2u, mInjected[1].getPointerCount());
++    // The pointer array is sorted by id, so the tap is the first one.
++    EXPECT_EQ(1, mInjected[1].getPointerId(0));
++    EXPECT_EQ(2, mInjected[1].getPointerId(1));
++    // And the action has to name the pointer that moved, which is the tap.
++    EXPECT_EQ(0, actionPointerIndex(mInjected[1]));
++}
++
++TEST_F(GameKeyMapperTest, OneKeyInTwoPlacesFiresBoth) {
++    // A key can be in several places at once: one press fires every one of them. The engine
++    // keeps them all, so the same code appears twice in the layout.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 2\n"
++            "51 1 0.25 0.25 0.05 0 0 1 60 0 1 0\n"
++            "51 1 0.75 0.75 0.05 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(2u, mInjected.size());
++    // The second finger goes down as a pointer down, with both fingers in the event.
++    EXPECT_EQ(AMOTION_EVENT_ACTION_POINTER_DOWN, mInjected[1].getActionMasked());
++    ASSERT_EQ(2u, mInjected[1].getPointerCount());
++    // One at a quarter of the screen, the other at three quarters.
++    EXPECT_FLOAT_EQ(480.f, mInjected[1].getX(0));
++    EXPECT_FLOAT_EQ(1440.f, mInjected[1].getX(1));
++
++    // And the release lifts both of them: one event for the finger that leaves, and one for
++    // the last one, the way a real touch ends.
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    ASSERT_EQ(4u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_POINTER_UP, mInjected[2].getActionMasked());
++    EXPECT_EQ(2u, mInjected[2].getPointerCount());
++    EXPECT_EQ(0, actionPointerIndex(mInjected[2]));
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[3].getActionMasked());
++    ASSERT_EQ(1u, mInjected[3].getPointerCount());
++}
++
++TEST_F(GameKeyMapperTest, AModifierGatesTheBinding) {
++    // "shift + W" is one control: it fires while shift is held and not otherwise.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 0 0.5 0.5 0.07 0 0 1 60 0 1 59\n"));
++    mMapper.setActivePackage(kGame);
++
++    // Without shift the key is not ours, so the game has to see it.
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++
++    // With shift it fires.
++    EXPECT_TRUE(mMapper.onKey(
++            makeKeyWithMeta(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN, AMETA_SHIFT_ON)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, AKeyTheMapperDoesNotOwnBelongsToTheGame) {
++    // "shift + W" is the only binding of W, so a plain W is not ours: the game has to see it.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 0 0.5 0.5 0.07 0 0 1 60 0 1 59\n"));
++    mMapper.setActivePackage(kGame);
++
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The autorepeat of a key the mapper does not own belongs to the game as well: swallowing
++    // it would leave the player holding a key that does nothing.
++    EXPECT_FALSE(mMapper.onKey(makeKeyWithMeta(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN, /*metaState=*/0,
++                                                /*repeatCount=*/2)));
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, TheModifierPressedAfterTheKeyLeavesTheStickAlone) {
++    // A stick is wound by its direction keys. The modifier going down after the key must not
++    // unwind it, and letting go of the modifier must not unwind it either.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n32 4 0.5 0.5 0.1 1 0 1 60 0 1 59\n"));
++    mMapper.setActivePackage(kGame);
++
++    // The direction key without the modifier: not ours, so the stick stays centred.
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++
++    // With the modifier it winds the stick.
++    ASSERT_TRUE(mMapper.onKey(makeKeyWithMeta(AKEYCODE_D, AKEY_EVENT_ACTION_DOWN, AMETA_SHIFT_ON)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // Letting go of the modifier on its own leaves the stick where it is.
++    EXPECT_FALSE(mMapper.onKey(makeKey(AKEYCODE_SHIFT_LEFT, AKEY_EVENT_ACTION_UP)));
++    EXPECT_EQ(1u, mInjected.size());
++}
++
++TEST_F(GameKeyMapperTest, TheLockKeyKeepsTheViewDownWithNothingHeld) {
++    // The lock is the shooting mode: the middle mouse button turns the view on, and the next
++    // press turns it off again. Nothing has to be held down for the view to follow the mouse.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 2\n"
++            "51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n"
++            "-5 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    // Nothing is down yet, so the mouse does not move the view.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The lock turns the view on.
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++
++    // And the mouse moves it, with nothing held down.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++
++    // The next press of the lock turns the view off again.
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_UP)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(3u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, TheModifierIsReleasedEvenIfItGoesFirst) {
++    // The player lets go of shift before W. The finger still has to come up, or the game is
++    // left with a touch it never saw the end of.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 1 0.5 0.5 0.07 0 0 1 60 0 1 59\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(
++            makeKeyWithMeta(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN, AMETA_SHIFT_ON)));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++
++    // The release carries no shift: the binding that fired is the one that is lifted.
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, AModifiedKeyDoesNotFireThePlainOne) {
++    // Two bindings for W: one plain, one with shift. Holding shift picks the modified one,
++    // because "shift + W" is the action the player asked for.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 2\n"
++            "51 0 0.25 0.25 0.05 0 0 1 60 0 1 0\n"
++            "51 0 0.75 0.75 0.05 0 0 1 60 0 1 59\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(
++            makeKeyWithMeta(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN, AMETA_SHIFT_ON)));
++    ASSERT_EQ(1u, mInjected.size());
++    // The modified one, at three quarters: not the plain one at a quarter.
++    EXPECT_FLOAT_EQ(1440.f, mInjected[0].getX(0));
++}
++
++TEST_F(GameKeyMapperTest, ARefusedPressIsNotRemembered) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The dispatcher refuses the press. Nothing went down there, so nothing may stay down
++    // here: the two views of the stream have to agree, or every later event is refused as
++    // well and the mapper is dead for the rest of the game.
++    refuseNext(AMOTION_EVENT_ACTION_DOWN, 1);
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // The release has nothing to lift.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    EXPECT_EQ(1u, mInjected.size());
++
++    // The next press is the first finger again: a down, not a pointer down.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[1].getActionMasked());
++
++    // And the release is the last finger: an up, not a pointer up.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    ASSERT_EQ(3u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, ARefusedPressDoesNotLeaveAStaleStartTime) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    // The dispatcher refuses the press, so no finger is down anywhere.
++    refuseNext(AMOTION_EVENT_ACTION_DOWN, 1);
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // The release has nothing to lift: the press never reached the screen.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // The next press starts a new gesture, so it carries a later start time. A stale one would
++    // tell the dispatcher that the gesture began at the refused press, which never happened.
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_GT(mInjected[1].getDownTime(), mInjected[0].getDownTime());
++}
++
++TEST_F(GameKeyMapperTest, ARefusedLiftIsTriedAgain) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // The dispatcher refuses the lift. The finger is still down there, so the mapper has to
++    // keep it and try again: a forgotten lift is a finger that never comes up, and a game
++    // that holds a finger it never gets the end of stops answering.
++    refuseNext(AMOTION_EVENT_ACTION_UP, 1);
++    EXPECT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++
++    // The retry lifts it a moment later.
++    waitForInjections(3);
++    ASSERT_EQ(3u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
++}
++
++TEST_F(GameKeyMapperTest, ARefusedCancelIsTriedAgain) {
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kHoldSpec));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_EQ(1u, mInjected.size());
++
++    // The player switches away with the finger down. The cancel that ends the gesture is
++    // refused, so the finger is still down in the game and has to be cancelled again.
++    refuseNext(AMOTION_EVENT_ACTION_CANCEL, 1);
++    mMapper.setFocusedPackage(kOtherApp);
++
++    waitForInjections(3);
++    ASSERT_EQ(3u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_CANCEL, mInjected[1].getActionMasked());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_CANCEL, mInjected[2].getActionMasked());
+ }

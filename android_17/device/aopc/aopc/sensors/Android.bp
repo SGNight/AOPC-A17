@@ -1,0 +1,65 @@
+// The port's sensors HAL: android.hardware.sensors, AIDL, version 3.
+//
+// The service is the port's own (aopc_sensors.cpp says what it is and why);
+// what this file adds is the packaging: the binary goes to /vendor/bin/hw, its
+// init rc to /vendor/etc/init and its VINTF fragment to
+// /vendor/etc/vintf/manifest, which is how an AIDL HAL declares itself in
+// this tree (see device/aopc/aopc/manifest.xml for why the port's own
+// manifest.xml stays empty).
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+// The sources: what a sensor's value comes from, and what the port's own
+// sensors are made of. Kept apart from the service so that the same files
+// can be compiled for the host by tools/host-tests/sensors-model-test.sh --
+// the logic is worth testing without a device and without a build.
+cc_library_static {
+    name: "libaopc_sensors",
+    vendor: true,
+    srcs: [
+        "sensor_source.cpp",
+        "sensor_fusion.cpp",
+    ],
+    cflags: ["-Wall", "-Werror"],
+}
+
+// The HAL itself.
+//
+// The AIDL interface is the stable one the framework's matrix asks for
+// (android.hardware.sensors ISensors/default, version 2-3), so the service
+// implements version 3 and the VINTF fragment below says 3.
+//
+// libfmq carries the fast message queue the framework hands over, and with it
+// the EventFlag that wakes the framework when events are waiting.
+cc_binary {
+    name: "aopc_sensors",
+    vendor: true,
+    srcs: ["aopc_sensors.cpp"],
+
+    static_libs: [
+        "libaopc_sensors",
+        "libfmq",
+        "libbase",
+        // The fast message queue's descriptor shim builds native handles,
+        // and the native handle lives in libcutils: without it the link
+        // fails on native_handle_create. The upstream sensors HAL links
+        // the same library for the same reason.
+        "libcutils",
+        "libutils",
+        "android.hardware.sensors-V3-ndk",
+        "android.hardware.common-V2-ndk",
+        "android.hardware.common.fmq-V1-ndk",
+    ],
+    shared_libs: [
+        "libbinder_ndk",
+        "liblog",
+    ],
+
+    cflags: ["-Wall", "-Werror"],
+
+    relative_install_path: "hw",
+    init_rc: ["aopc_sensors.rc"],
+    vintf_fragments: ["aopc_sensors.xml"],
+}

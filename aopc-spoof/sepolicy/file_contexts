@@ -1,0 +1,53 @@
+# Bring-up helper scripts (aopc-screencap, aopc-debug-dump,
+# aopc-kmsg-file, aopc-logcat-file).
+#
+# On system_ext, labelled shell_exec, so init's services run them in the shell
+# domain -- init.te already carries domain_trans(init, shell_exec, shell), so no
+# transition rule is needed.
+#
+# They cannot live on /vendor. They run screencap, logcat and ip, and a vendor
+# domain may neither entrypoint from a coredomain nor execute system files:
+#
+#     neverallow coredomain { file_type -system_file_type ... }:file entrypoint;
+#     # Do not allow vendor components to execute files from system
+#     neverallow { domain -shell -ueventd ... } system_file:file execute;
+#
+# Nor can they sit on /system with the label declared in the device's vendor
+# sepolicy, which is where this entry started:
+#
+#     ERROR: Vendor's file_contexts must not label files in platform partitions.
+#     Violations: /system/bin/aopc_[a-z_]+\.sh
+#
+# system_ext is the partition a device may add platform components to, and this
+# file is its private policy (SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS). Both spellings
+# are matched because system_ext is folded into system/ on this product.
+# device/google/cuttlefish/.../system_ext/private/file_contexts labels its own
+# set_adb.sh the same way.
+/(system_ext|system/system_ext)/bin/aopc_[a-z_]+\.sh    u:object_r:shell_exec:s0
+
+
+# The runtime-tunable files under /data/aopc/ (guest cpuinfo, drirc config).
+# See aopc_runtime.te. Takes effect only after a restorecon pass, which
+# init.aopc.rc runs.
+/data/aopc(/.*)?    u:object_r:aopc_runtime_file:s0
+
+# The port's identity: the property table and the app list.  They get a type
+# of their own (aopc_identity_file, see aopc_runtime.te) so the policy can
+# name them: the zygote reads the table before it forks a listed package, the
+# seed writes both, and no app may read them.
+#
+# This rule has to come AFTER the one above, and it is the order that counts:
+# libselinux takes the LAST matching specification
+# (external/selinux/libselinux/src/label_file.c, lookup_all walks the specs
+# backwards and stops at the first match it finds), and the build does not
+# sort this file -- fc_sort runs on the vendor and odm file_contexts only
+# (system/sepolicy/Android.bp), so the order here is the order in the file.
+#
+# Without it the identity files were labelled aopc_runtime_file, the
+# appdomain's blanket read of that type covered them, and every
+# aopc_identity_file rule in the policy was dead code.
+#
+# The boundary that keeps the game out is still the mode, not this label: the
+# files are 0600 in a 0700 directory, because on this port every app runs in
+# the zygote's domain and the policy cannot tell the game from the zygote.
+/data/aopc/identity(/.*)?    u:object_r:aopc_identity_file:s0

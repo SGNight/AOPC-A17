@@ -1,0 +1,156 @@
+# The packages the port hides from the apps.
+#
+# The package manager answers an app's question about one of these packages
+# with "there is no such package": the anti-cheat carries the manager app's
+# package name in its own string table and asks whether that package is
+# installed, and the answer has to be the answer a phone gives.
+#
+# The framework reads this file when it starts, and it is the only reader.
+# The port's path policy hides /system/etc/aopc and everything under it from
+# the apps on the port's list -- the game among them -- so the name is
+# nowhere in the game's reach.
+#
+# One package name per line.  A line that starts with a # is a comment, and
+# an empty line is an empty line.
+#
+# The system, the shell and root keep their view of these packages, and so
+# does the package itself: the manager app still reads its own version.
+#
+# EMPTY, on the owner's decision (2026-12-18).  The manager app was the only
+# name on this list, and the owner asked for it to be VISIBLE -- in the app
+# drawer, like any other app.  The cost is the package channel: an app that
+# asks the package manager whether me.weishu.kernelsu is installed now gets
+# "yes, and here it is", and the anti-cheat's own string table carries that
+# name.  The path channel is untouched -- /data/data/me.weishu.kernelsu and
+# /data/user/0/me.weishu.kernelsu are still in the port's path policy, so a
+# root scanner still finds nothing at those paths.  Put the name back on a
+# line below to close the package channel again: the framework reads this
+# file once, when it starts, so the change needs a reboot.
+#
+# THE EMULATORS' OWN PACKAGES.
+#
+# The anti-cheat's table of seventy-five named emulator records carries three
+# package checks -- "is this package installed?" -- and the names are the
+# emulators' own: LeiDian's flysilkworm, TianTian's IME and Tencent's input
+# method.  A phone carries none of them.
+#
+# None of the three is installed here, so the checks fail on the port as it
+# is.  The list is the promise: a package named here is not there for any
+# app, so the port cannot have one by accident.  The framework reads this
+# file once, when it starts, so the change needs a reboot.
+com.android.flysilkworm
+com.tencent.tinput
+com.tiantian.ime
+#
+# THE BRAND TABLES' OWN PACKAGES.
+#
+# The anti-cheat's thirteen built-in brand tables are not all path tables: two
+# of them carry bare package names as rules, and a rule that names a package
+# fires when that package is installed.  Five names come out of them this way:
+# LeiDian's app store and its launcher, the Win11 bridge's three parts, and
+# TalkBack -- an ordinary AOSP package name, which is the one worth watching.
+#
+# None of the five is installed here, so the checks fail on the port as it is.
+# The list is the promise: a package named here is not there for any app, so
+# the port cannot have one by accident.  The framework reads this file once,
+# when it starts, so the change needs a reboot.
+com.android.ld.appstore
+com.ldmnq.launcher3
+com.google.android.accessibility.talkback
+com.microsoft.windows.systemapp
+com.microsoft.windows.userapp
+
+#
+# THE ANTI-CHEAT'S OWN PACKAGE SWEEP.
+#
+# The anti-cheat does not only ask the package manager about the emulators'
+# packages.  Its own code carries a sweep of its own: sub_226794 in
+# libanogs.so decodes fifty package names and asks whether each of them is
+# installed.  The names are the ones a phone does not have: the cheat tools
+# (Lucky Patcher, GameGuardian, the game accelerators, the auto-clickers),
+# the VPN and proxy apps (shadowsocksr, solovpn, transocks), the root
+# browsers (Root Explorer), and the app-hider's own package.
+#
+# The root vocabulary is in the same place: the anti-cheat's table carries
+# fourteen root packages as paths (/data/data/com.topjohnwu.magisk and the
+# rest) plus the port's own root manager, me.weishu.kernelsu.  The PATH
+# channel is closed for all of them -- /data/data/me.weishu.kernelsu is in
+# the port's path policy -- but the PACKAGE channel asks the package manager
+# about the name, and that is what this list answers.
+#
+# me.weishu.kernelsu is NOT on this list, on the owner's decision
+# (2026-12-18, above): the manager app is to be visible, in the drawer, like
+# any other app.  The cost is written down above and it is still the cost:
+# an app that asks the package manager about me.weishu.kernelsu gets "yes,
+# and here it is".  One line closes it again.
+#
+# None of the sixty-four names below is installed here, so the checks fail on
+# the port as it is.  The list is the promise: a package named here is not
+# there for any app, so the port cannot have one by accident -- and if the
+# owner ever installs a VPN or a game accelerator, the game does not see it.
+# The framework reads this file once, when it starts, so the change needs a
+# reboot.
+cc.rs.gc
+cn.com.opda.gamemaster
+cn.mc1.sq
+co.solovpn
+com.alephzain.framaroot
+com.app.hider.master.pro.cn
+com.bayviewtech.game.roach
+com.bige0.shadowsocksr
+com.cyjh.gundam
+com.cyjh.gundam.service.ScriptService.p
+com.cyjh.mobileanjian
+com.daofeng.zuhaowan
+com.diaobaosq
+com.dimonvideo.luckypatcher
+com.dr.nr
+com.fobwifi.transocks
+com.gmd.speedtime
+com.huang.hl
+com.huluxia.gametools
+com.ifengwoo.zyjdkj
+com.jbbl.handjingling
+com.jj.jiasu
+com.jym.mall
+com.keramidas.TitaniumBackup
+com.kingo.root
+com.kingroot.kinguser
+com.koushikdutta.superuser
+com.leifeng.gametools
+com.mf.guagua.ttfwks
+com.muzhiwan.gamehelper
+com.noshufou.android.su
+com.noshufou.android.su.elite
+com.paojiao.youxia
+com.ramdroid.appquarantine
+com.saitesoft.gamecheater
+com.scriptelf.oneclickplay
+com.smedialink.oneclickroot
+com.speed.chick
+com.speedsoftware.rootexplorer
+com.sticktoit
+com.tgp.autologin
+com.thirdparty.superuser
+com.topjohnwu.magisk
+com.tsy.tsy
+com.uhaozu.app
+com.uhaozu.autoapp
+com.wanhaoba520.app
+com.wuba.zhuanzhuan
+com.www.gamespeeder
+com.xh.kancn
+com.xiaojianjian.sw.app
+com.xiongmaoxia.gameassistant
+com.yellowes.su
+com.yx.youxia
+com.zachspong.temprootremovejb
+com.zdnewproject
+com.zhanghaodaren.m_wzz
+com.zhiqupk.root.global
+com.zx.a2_quickfox
+eu.chainfire.supersu
+net.aisence.Touchelper
+org.sbtools.gamespeed
+pj.ishuaji.cheat
+ui.robot.rotatedonate

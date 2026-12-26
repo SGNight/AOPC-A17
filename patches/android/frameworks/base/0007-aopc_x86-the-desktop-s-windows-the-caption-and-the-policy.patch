@@ -1,0 +1,530 @@
+From d4b1703d1162002788c130d2c1e9288511c17e50 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:46:58 +0530
+Subject: [PATCH] aopc_x86: the desktop's windows: the caption and the policy
+
+The macOS-style caption for a desktop-mode window, and the window policy
+that goes with it: per package, the portrait height, and a maximised
+window. The policy reads SystemProperties, so it imports them.
+
+--- aopc_x86: the macOS-style caption for desktop-mode windows
+
+The caption was two changes: the layout that replaced the Android app bar, and the fix that sizes its buttons from the dimens instead of hard-coding them.
+
+The caption on a floating window was a full Android app bar: 48dp tall,
+with the app icon, the app name, an expand chevron and three 44x40dp
+window buttons. On a 1920x1080 desktop screen that reads as a phone
+dialog, not as a window title bar.
+
+  * the header shrinks from 48dp to 36dp, and its contents from 40dp to
+    28dp, with the window buttons from 44x40dp to 36x28dp. The caption
+    surface height comes from desktop_view_default_large_header_height and
+    the strip inside it from the layout, so both have to move together or
+    the strip is clipped.
+
+  * the app icon and the expand chevron are gone. The name is what
+    identifies the window, and the chevron was a second way into a menu
+    that the name itself already opens. Both views stay in the layout --
+    the view holder resolves them by id and would throw without them.
+
+  * the icon is not restored in the fullscreen header either, so the two
+    headers keep the same height.
+
+The caption's window buttons were still 48dp boxes holding a 24dp glyph
+inside a 36dp strip, so they overflowed the caption and read as a phone
+toolbar rather than as a macOS title bar. The previous caption commit only
+changed desktop_mode_app_header.xml, and that change is dead:
+AppHeaderViewHolder.init overwrites width, height, padding and the ripple
+insets from LargeHeaderDimensions at inflation, and LargeHeaderDimensions
+reads desktop_mode_header_window_control_button_*_large.
+
+  * button box 48dp -> 32dp, padding 12dp -> 8dp (a 16dp glyph)
+  * ripple insets 8dp -> 6dp, so the ripple stays inside the smaller box
+  * trailing margin 8dp -> 4dp on all three buttons, and the trailing
+    padding with it
+  * the app name drops layout_weight=1 / width 0dp, so it sizes to its
+    text instead of pushing the buttons to the strip's right edge
+
+Measured on the device at 160dpi (1dp = 1px) before the change: minimize
+16x2, maximize 20x20, close 14x14, each inside a 24dp content box.
+
+Change-Id: Ieb4c9374060d8f41b9e3128d4403bca23f4406d5
+
+--- aopc_x86: the desktop's window policy: per package, portrait height, and a maximised window
+
+Three changes decide how a window is sized on this port: what a package is allowed to be, how tall a portrait window is, and what the maximise button does. They are one policy, so they are one patch here.
+
+Every resizeable app that declares no orientation was launched at the
+landscape ideal size (72% of the display, 1382x777 on the 1920x1080 panel),
+because that is what DesktopModeBoundsCalculator does for anything it has
+no orientation for. A file manager wants that. A game or a social feed does
+not: it comes up letterboxed or stretched, and it has no way to ask for
+anything else because its manifest declares nothing.
+
+Two lists, both reversible from the port layer:
+
+  * persist.aopc.portrait.apps (device.mk) gives a package a 9:16 window at
+    the ideal height, with the caption subtracted from the content height
+    the same way maximizeSizeGivenAspectRatio does it. Read once per
+    process, so a change needs `stop; start` rather than a rebuild.
+    ActivityClientController also refuses those packages'
+    fullscreen-enter requests: the desk root task sets
+    REQUEST_ALLOW_MODE_ENTER for every task (RootTaskDesksOrganizer), so
+    otherwise the app can expand itself straight back out of the portrait
+    window.
+  * config_desktopLaunchInFullscreenPackages (device overlay) gives a
+    package a fullscreen task with no caption, for games. That plumbing
+    already exists and the flag that gates it
+    (launch_games_in_fullscreen_by_allowlist) is ENABLED in trunk_staging.
+
+Unverified: the fullscreen-request refusal. Candy Crush does reach
+1920x1080 with fullscreenRequestAllowMode=ENTER, but no request is logged,
+so whether an app-initiated request is what expands it is still open. The
+refusal is the only per-package place to say no either way, and it is
+inert for an app that never asks.
+
+A portrait package gets a phone-shaped window: 9:16, at the height of the
+landscape ideal size. That height was the ideal size's, which is itself a
+share of the display height, so the portrait window was 72% of the display
+tall and 437x777 on this desktop -- a little small for a game that wants to
+be looked at.
+
+The height is now read from a property, persist.aopc.portrait.height_scale,
+as a percentage of the display height. Read per launch rather than once per
+process, so the size can be tried out on a live device with a setprop and a
+relaunch, without a rebuild. The default is the size the port shipped with.
+
+The caption's maximise button put the window at the display's whole bounds and
+the window manager shifted it down by the caption offset -- the height of the
+stock status bar -- so that the caption was not under it. The window ended up
+24 pixels below the bottom of the screen, and the shell compared the task's
+bounds with its own stable bounds to decide whether the task was maximised.
+Those two rectangles never matched, so the shell always thought the task was a
+window, the caption's button kept offering to maximise, and there was no way
+back to a freeform window.
+
+The cause is that the shell's stable bounds do not know about this port's
+taskbar. The stable insets know about the navigation bar only when
+config_showNavigationBar is true, and it is false here: the AOPC taskbar
+replaces the stock navigation bar, and it is a dynamic inset, which the stable
+insets deliberately leave out. So the stable bounds were the whole display.
+
+The desktop-mode window bounds are now the display's own insets: the stock
+status bar at the top, and nothing at the bottom. The taskbar is the one inset
+that has to stay out of it, because it is dynamic -- 88 pixels while the taskbar
+is visible, 0 once it auto-hides under a maximised window -- so a rectangle
+that included it changed under the user's feet. The maximised window stopped
+one taskbar-height short of the bottom of the screen, leaving a dead band with
+the taskbar's shadow in it, and the shell's rectangle stopped matching the
+task's bounds the moment the taskbar hid. That is what left the caption's
+button offering to maximise a window that was already maximised, and what gave
+the restore button nothing to restore.
+
+A maximised window now covers the whole display below the status bar, and the
+taskbar sits behind it -- or floats on top of it, if the taskbar's own setting
+says so. The window manager does not shift the request, because the request
+already starts at the stable area's top, so the bounds the shell asks for are
+the bounds the task ends up with: the caption's button becomes the restore
+button, and restoring goes back to the freeform window the user had.
+
+Change-Id: Icb85af0928c46b4250083148f0f282e773060f8d
+
+--- aopc: the window policy reads SystemProperties, so it imports it
+
+The port's own desktop window policy asks the system which packages stay
+portrait:
+
+    SystemProperties.get("persist.aopc.portrait.apps", "")
+
+At the old base the file imported android.os.SystemProperties, because
+upstream's own code in the file used it.  r2 moved that upstream use into
+DesktopModeLaunchBoundsUtils -- the file now has only the static import
+of the constant -- so upstream dropped the import along with its last
+use.
+
+The hand rebase kept the port's two uses and never brought the import
+back.  The file is in services.core, so javac answers "cannot find
+symbol: class SystemProperties" and the build stops in its first
+minutes.
+
+One line.
+
+Change-Id: I3d5e91b7a4c806f2e15d7b39a08c6f41e2b7d90
+---
+ core/res/res/values/dimens.xml                     |  4 +-
+ .../Shell/res/layout/desktop_mode_app_header.xml   | 10 +++--
+ .../res/layout/desktop_mode_fullscreen_header.xml  | 10 +++--
+ .../Shell/res/layout/maximize_menu_button.xml      | 12 +++---
+ libs/WindowManager/Shell/res/values/dimen.xml      | 27 ++++++++----
+ .../com/android/wm/shell/common/DisplayLayout.java | 40 ++++++++++++++++++
+ .../wm/shell/desktopmode/DesktopModeUtils.kt       | 13 +++++-
+ .../server/wm/ActivityClientController.java        |  8 ++++
+ .../server/wm/DesktopModeBoundsCalculator.java     | 48 ++++++++++++++++++++++
+ 9 files changed, 147 insertions(+), 25 deletions(-)
+diff --git a/core/res/res/values/dimens.xml b/core/res/res/values/dimens.xml
+index dbed471a6920a..00ab82fc69311 100644
+--- a/core/res/res/values/dimens.xml
++++ b/core/res/res/values/dimens.xml
+@@ -1170,7 +1170,9 @@
+     <dimen name="list_menu_item_icon_max_width">24dp</dimen>
+ 
+     <!-- Default height of desktop view's app header for desktop tasks on launch. -->
+-    <dimen name="desktop_view_default_header_height">48dp</dimen>
++    <!-- aopc_x86: 48dp -> 36dp. A macOS-style title bar is a thin strip; the stock 48dp
++         header is a full Android app bar. The caption layout was shrunk to match. -->
++    <dimen name="desktop_view_default_header_height">36dp</dimen>
+ 
+     <!-- The cascading offset in desktop mode. -->
+     <dimen name="desktop_mode_cascading_offset">60dp</dimen>
+diff --git a/libs/WindowManager/Shell/res/layout/desktop_mode_app_header.xml b/libs/WindowManager/Shell/res/layout/desktop_mode_app_header.xml
+index 558637c3f2bd8..374ccad9fe855 100644
+--- a/libs/WindowManager/Shell/res/layout/desktop_mode_app_header.xml
++++ b/libs/WindowManager/Shell/res/layout/desktop_mode_app_header.xml
+@@ -26,7 +26,7 @@
+     <LinearLayout
+         android:id="@+id/open_menu_button"
+         android:layout_width="wrap_content"
+-        android:layout_height="match_parent"
++        android:layout_height="28dp"
+         android:orientation="horizontal"
+         android:clickable="true"
+         android:focusable="true"
+@@ -41,7 +41,8 @@
+             android:layout_marginStart="4dp"
+             android:clickable="false"
+             android:focusable="false"
+-            android:scaleType="centerCrop"/>
++            android:scaleType="centerCrop"
++            android:visibility="gone"/>
+ 
+         <TextView
+             android:id="@+id/application_name"
+@@ -51,7 +52,7 @@
+             android:textSize="14sp"
+             android:fontFamily="@*android:string/config_headlineFontFamilyMedium"
+             android:lineHeight="20sp"
+-            android:layout_marginStart="8dp"
++            android:layout_marginStart="0dp"
+             android:singleLine="true"
+             android:ellipsize="end"
+             android:clickable="false"
+@@ -75,6 +76,7 @@
+             android:id="@+id/expand_menu_button"
+             android:layout_width="16dp"
+             android:layout_height="16dp"
++            android:visibility="gone"
+             android:src="@drawable/ic_baseline_expand_more_16"
+             android:background="@null"
+             android:scaleType="fitCenter"
+@@ -90,7 +92,7 @@
+     <View
+         android:id="@+id/caption_handle"
+         android:layout_width="wrap_content"
+-        android:layout_height="match_parent"
++        android:layout_height="28dp"
+         android:layout_weight="1"/>
+ 
+     <ImageButton
+diff --git a/libs/WindowManager/Shell/res/layout/desktop_mode_fullscreen_header.xml b/libs/WindowManager/Shell/res/layout/desktop_mode_fullscreen_header.xml
+index e459de01dce9d..1fa0c4f6932d3 100644
+--- a/libs/WindowManager/Shell/res/layout/desktop_mode_fullscreen_header.xml
++++ b/libs/WindowManager/Shell/res/layout/desktop_mode_fullscreen_header.xml
+@@ -28,7 +28,7 @@
+     <LinearLayout
+         android:id="@+id/open_menu_button"
+         android:layout_width="wrap_content"
+-        android:layout_height="match_parent"
++        android:layout_height="28dp"
+         android:orientation="horizontal"
+         android:clickable="true"
+         android:focusable="true"
+@@ -44,7 +44,8 @@
+             android:clickable="false"
+             android:focusable="false"
+             android:importantForAccessibility="no"
+-            android:scaleType="centerCrop"/>
++            android:scaleType="centerCrop"
++            android:visibility="gone"/>
+ 
+         <TextView
+             android:id="@+id/application_name"
+@@ -54,7 +55,7 @@
+             android:textSize="14sp"
+             android:fontFamily="@*android:string/config_headlineFontFamilyMedium"
+             android:lineHeight="20sp"
+-            android:layout_marginStart="8dp"
++            android:layout_marginStart="0dp"
+             android:singleLine="true"
+             android:ellipsize="end"
+             android:clickable="false"
+@@ -79,6 +80,7 @@
+             android:id="@+id/expand_menu_button"
+             android:layout_width="16dp"
+             android:layout_height="16dp"
++            android:visibility="gone"
+             android:src="@drawable/ic_baseline_expand_more_16"
+             android:background="@null"
+             android:scaleType="fitCenter"
+@@ -93,7 +95,7 @@
+     <View
+             android:id="@+id/caption_handle"
+             android:layout_width="wrap_content"
+-            android:layout_height="40dp"
++            android:layout_height="28dp"
+             android:layout_weight="1"
+             android:clickable="true"
+             android:importantForAccessibility="no"/>
+diff --git a/libs/WindowManager/Shell/res/layout/maximize_menu_button.xml b/libs/WindowManager/Shell/res/layout/maximize_menu_button.xml
+index 059e9e1a78953..ee7ccd11bbc72 100644
+--- a/libs/WindowManager/Shell/res/layout/maximize_menu_button.xml
++++ b/libs/WindowManager/Shell/res/layout/maximize_menu_button.xml
+@@ -21,17 +21,17 @@
+         android:id="@+id/stub_progress_bar_container"
+         android:inflatedId="@+id/inflatedProgressBarContainer"
+         android:layout="@layout/desktop_header_maximize_menu_button_progress_indicator_layout"
+-        android:layout_width="44dp"
+-        android:layout_height="40dp"
++        android:layout_width="36dp"
++        android:layout_height="28dp"
+         android:importantForAccessibility="noHideDescendants"
+         />
+ 
+     <ImageButton
+         android:id="@+id/maximize_window"
+-        android:layout_width="44dp"
+-        android:layout_height="40dp"
+-        android:paddingHorizontal="10dp"
+-        android:paddingVertical="8dp"
++        android:layout_width="36dp"
++        android:layout_height="28dp"
++        android:paddingHorizontal="6dp"
++        android:paddingVertical="2dp"
+         android:contentDescription="@string/maximize_button_text"
+         android:src="@drawable/decor_desktop_mode_maximize_button_dark"
+         android:scaleType="fitCenter" />
+diff --git a/libs/WindowManager/Shell/res/values/dimen.xml b/libs/WindowManager/Shell/res/values/dimen.xml
+index 8c25197812571..80e611521dcda 100644
+--- a/libs/WindowManager/Shell/res/values/dimen.xml
++++ b/libs/WindowManager/Shell/res/values/dimen.xml
+@@ -707,8 +707,9 @@
+ 
+     <!-- The corner radius of the header's window control buttons' drawable -->
+     <dimen name="desktop_mode_header_window_control_button_ripple_radius">16dp</dimen>
+-    <!-- The horizontal inset to apply to the header's window control buttons' ripple drawables. -->
+-    <dimen name="desktop_mode_header_window_control_button_ripple_inset">8dp</dimen>
++    <!-- The horizontal inset to apply to the header's window control buttons' ripple drawables.
++         aopc_x86: 8dp -> 6dp. The ripple has to stay inside the smaller 32dp button box. -->
++    <dimen name="desktop_mode_header_window_control_button_ripple_inset">6dp</dimen>
+ 
+     <!-- The stroke width of the focus ring for desktop mode caption buttons. -->
+     <dimen name="desktop_mode_button_focus_stroke_width">2dp</dimen>
+@@ -720,12 +721,22 @@
+     <!-- The margin added between app name and expand menu error image on the app header -->
+     <dimen name="desktop_mode_header_expand_menu_error_image_margin">8dp</dimen>
+ 
+-    <!-- The width and height of the header's window control buttons in an app header. -->
+-    <dimen name="desktop_mode_header_window_control_button_size">48dp</dimen>
+-     <!-- The padding of the window control buttons of the app header. -->
+-    <dimen name="desktop_mode_header_window_control_button_padding">12dp</dimen>
+-    <!-- The end margin of the window control buttons of the app header. -->
+-    <dimen name="desktop_mode_header_window_control_button_margin_end">8dp</dimen>
++    <!-- The width and height of the header's window control buttons in an app header.
++         aopc_x86: 48dp -> 32dp. The caption strip itself is 36dp tall
++         (desktop_view_default_header_height), so the stock 48dp button
++         overflowed it and the 24dp glyph read as a phone toolbar icon. The
++         layout XML's own 36x28dp is dead: AppHeaderViewHolder overwrites
++         width/height/padding from the header dimensions at inflation, which is
++         why the earlier XML-only "macOS-style caption" change never showed up. -->
++    <dimen name="desktop_mode_header_window_control_button_size">32dp</dimen>
++     <!-- The padding of the window control buttons of the app header.
++         aopc_x86: 12dp -> 8dp. 32dp box - 2*8dp = a 16dp glyph, which is the
++         macOS title-bar proportion on a 36dp strip. -->
++    <dimen name="desktop_mode_header_window_control_button_padding">8dp</dimen>
++    <!-- The end margin of the window control buttons of the app header.
++         aopc_x86: 8dp -> 4dp, so the trailing margin the caption puts on each of
++         the three window control buttons is the port's. -->
++    <dimen name="desktop_mode_header_window_control_button_margin_end">4dp</dimen>
+     <!-- The start margin of the open menu button in the app header. -->
+     <dimen name="desktop_mode_header_open_menu_button_margin_start">12dp</dimen>
+     <!-- The end margin of the open menu button in the app header. -->
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/common/DisplayLayout.java b/libs/WindowManager/Shell/src/com/android/wm/shell/common/DisplayLayout.java
+index 786fb371200ba..9d6f8a52e0dfd 100644
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/common/DisplayLayout.java
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/common/DisplayLayout.java
+@@ -394,6 +394,46 @@ public class DisplayLayout {
+         outBounds.inset(mStableInsets);
+     }
+ 
++    /**
++     * AOPC_x86: the bounds a desktop-mode window is maximised to.
++     *
++     * The stock stable bounds are the display inset by the *stable insets*, and those know
++     * about the navigation bar only when {@code config_showNavigationBar} is true. It is
++     * false on this port, because the AOPC taskbar replaces the stock navigation bar, and
++     * the taskbar is a dynamic inset that the stable insets deliberately leave out. So the
++     * stock stable bounds are the whole display.
++     *
++     * That is what a maximised freeform window was asked for, and the window manager
++     * shifts the requested bounds down by the caption offset -- the height of the stock
++     * status bar -- so the caption is not under it. The window therefore ended up below the
++     * bottom of the screen, and the shell could not match its own bounds against the task's
++     * bounds any more: {@code isTaskMaximized} was always false, the caption's button kept
++     * offering to maximise, and there was no way back to a window.
++     *
++     * These are the display's own insets instead: the stock status bar at the top and
++     * nothing at the bottom. The AOPC taskbar is the one inset that must not be here: it
++     * is a *dynamic* navigation-bar inset, 88 pixels while the taskbar is visible and 0
++     * once it auto-hides under a maximised window, so a rectangle that included it would
++     * change under the user's feet. The maximised window would stop one taskbar-height
++     * short of the bottom of the screen -- a dead band with the taskbar's shadow in it --
++     * and the shell's rectangle would stop matching the task's bounds the moment the
++     * taskbar hid, which is what left the caption's button offering to maximise a window
++     * that was already maximised and gave the restore button nothing to restore.
++     *
++     * A maximised window therefore covers the whole display below the status bar, and the
++     * taskbar sits behind it -- or floats on top of it, if the taskbar's own setting says
++     * so. The window manager does not have to shift the request, because the request
++     * already starts at the stable area's top, and the bounds the shell asks for are the
++     * bounds the task ends up with.
++     */
++    public void getDesktopModeWindowBounds(Rect outBounds) {
++        final Rect frame = mInsetsState.getDisplayFrame();
++        final Insets insets = mInsetsState.calculateInsets(frame, frame,
++                android.view.WindowInsets.Type.systemBars(), true /* ignoreVisibility */);
++        outBounds.set(frame.left + insets.left, frame.top + insets.top,
++                frame.right - insets.right, frame.bottom);
++    }
++
+     /** Predicts the calculated stable bounds when in Desktop Mode. */
+     public void getStableBoundsForDesktopMode(Rect outBounds) {
+         getStableBounds(outBounds);
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/DesktopModeUtils.kt b/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/DesktopModeUtils.kt
+index e8155982b2da0..99708df988d03 100644
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/DesktopModeUtils.kt
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/DesktopModeUtils.kt
+@@ -190,7 +190,12 @@ fun calculateInitialBounds(
+ fun calculateMaximizeBounds(displayLayout: DisplayLayout, taskInfo: RunningTaskInfo): Rect {
+     val stableBounds = Rect()
+     if (taskInfo.displayId == Display.DEFAULT_DISPLAY || Flags.hide3buttonNavOnExternalDisplay()) {
+-        displayLayout.getStableBounds(stableBounds)
++        // AOPC_x86: the display's own insets, not the shell's stable insets. The stable insets
++        // do not know about this port's taskbar (it is a dynamic navigation-bar inset and
++        // config_showNavigationBar is false here), so they are the whole display, and a window
++        // maximised to them was shifted down by the caption offset and ended up below the
++        // bottom of the screen. See DisplayLayout.getDesktopModeWindowBounds.
++        displayLayout.getDesktopModeWindowBounds(stableBounds)
+     } else {
+         displayLayout.getStableBoundsForDesktopMode(stableBounds)
+     }
+@@ -300,7 +305,11 @@ fun calculateAspectRatio(taskInfo: TaskInfo): Float {
+ fun isTaskMaximized(taskInfo: RunningTaskInfo, displayLayout: DisplayLayout): Boolean {
+     val stableBounds = Rect()
+     if (taskInfo.displayId == Display.DEFAULT_DISPLAY || Flags.hide3buttonNavOnExternalDisplay()) {
+-        displayLayout.getStableBounds(stableBounds)
++        // AOPC_x86: the same rectangle the maximise asks for, so that the two agree. The
++        // shell's stable insets are the whole display on this port, and a task maximised to
++        // them was shifted down by the caption offset, so it never equalled them and the
++        // caption's button had nothing to restore. See DisplayLayout.getDesktopModeWindowBounds.
++        displayLayout.getDesktopModeWindowBounds(stableBounds)
+     } else {
+         displayLayout.getStableBoundsForDesktopMode(stableBounds)
+     }
+diff --git a/services/core/java/com/android/server/wm/ActivityClientController.java b/services/core/java/com/android/server/wm/ActivityClientController.java
+index e7a6690e118ed..b9807a14f4adc 100644
+--- a/services/core/java/com/android/server/wm/ActivityClientController.java
++++ b/services/core/java/com/android/server/wm/ActivityClientController.java
+@@ -1345,6 +1345,14 @@ class ActivityClientController extends IActivityClientController.Stub {
+             // Requesting fullscreen enter but was already fullscreen, reject the request.
+             return RESULT_FAILED_ALREADY_FULLY_EXPANDED;
+         }
++        if (fullscreenRequest == FULLSCREEN_MODE_REQUEST_ENTER
++                && DesktopModeBoundsCalculator.isPortraitPackage(
++                        requesterActivity.mActivityComponent.getPackageName())) {
++            // AOPC: a portrait desktop window must stay portrait, so refuse to let the app
++            // expand itself. The desk root task allows enter requests for every task
++            // (RootTaskDesksOrganizer), so this is the only per-package place to say no.
++            return RESULT_FAILED_NOT_SUPPORTED;
++        }
+         if (fullscreenRequest == FULLSCREEN_MODE_REQUEST_EXIT
+                 && taskWindowingMode != WINDOWING_MODE_FULLSCREEN) {
+             // Requesting fullscreen exit but was not fullscreen, reject the request.
+diff --git a/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java b/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java
+index 2790a85101220..b23f9acd26892 100644
+--- a/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java
++++ b/services/core/java/com/android/server/wm/DesktopModeBoundsCalculator.java
+@@ -39,6 +39,7 @@ import android.content.Context;
+ import android.content.pm.ActivityInfo.WindowLayout;
+ import android.content.res.Configuration;
+ import android.graphics.Rect;
++import android.os.SystemProperties;
+ import android.util.Size;
+ import android.view.Gravity;
+ 
+@@ -47,6 +48,7 @@ import com.android.internal.policy.DesktopModeLaunchBoundsUtils;
+ import com.android.window.flags.Flags;
+ 
+ import java.util.ArrayList;
++import java.util.Arrays;
+ import java.util.List;
+ import java.util.function.Consumer;
+ 
+@@ -56,6 +58,38 @@ import java.util.function.Consumer;
+  */
+ public final class DesktopModeBoundsCalculator {
+ 
++    /**
++     * AOPC: packages that get a portrait window in desktop mode.
++     *
++     * Every resizeable app that declares no orientation is handed the landscape ideal size
++     * below, because a desktop window is assumed to be a document. Phone-first apps are not
++     * documents: a game or a social feed at 1382x777 comes up letterboxed or stretched, and the
++     * app has no way to ask for anything else because it never declared an orientation. A fixed
++     * portrait activity already reaches the portrait path through its aspect ratio; this is for
++     * the ones that declare nothing. Comma-separated package names, read once per process.
++     */
++    private static final List<String> PORTRAIT_PACKAGES = Arrays.asList(
++            SystemProperties.get("persist.aopc.portrait.apps", "").split(","));
++
++    /** Whether {@code packageName} is pinned to a portrait desktop window. */
++    static boolean isPortraitPackage(@Nullable String packageName) {
++        return packageName != null && PORTRAIT_PACKAGES.contains(packageName);
++    }
++
++    /**
++     * AOPC: how tall a portrait desktop window is, as a percentage of the display height.
++     *
++     * The default is the size the port shipped with: 72% of the display height, which is the
++     * same height the landscape ideal size uses, so a portrait window is the same height as a
++     * landscape one and only narrower.
++     *
++     * Read per launch rather than once per process, so that the size can be tried out on a
++     * live device -- {@code setprop persist.aopc.portrait.height_scale 78}, then relaunch the
++     * app -- without a rebuild. The port sets the shipped value in the device tree.
++     */
++    private static final int PORTRAIT_HEIGHT_SCALE_DEFAULT = 72;
++    private static final String PORTRAIT_HEIGHT_SCALE_PROP = "persist.aopc.portrait.height_scale";
++
+     /**
+      * Updates launch bounds for an activity with respect to its activity options, window layout,
+      * android manifest and task configuration.
+@@ -182,6 +216,20 @@ public final class DesktopModeBoundsCalculator {
+                 return DesktopModeLaunchBoundsUtils.centerInScreen(idealSize, screenBounds);
+             }
+         }
++        if (isPortraitPackage(activity.mActivityComponent.getPackageName())) {
++            // AOPC: phone-shaped window instead of the landscape ideal size. 9:16 from the
++            // window's height, which is a share of the display height (the caption is part of
++            // the task bounds, same as in maximizeSizeGivenAspectRatio), capped at the ideal
++            // width so a narrow panel still fits.
++            final int portraitHeight = (int) (screenBounds.height()
++                    * SystemProperties.getInt(PORTRAIT_HEIGHT_SCALE_PROP,
++                            PORTRAIT_HEIGHT_SCALE_DEFAULT) / 100f + 0.5f);
++            final int contentHeight = Math.max(0, portraitHeight - captionHeight);
++            final Size portraitSize = new Size(
++                    Math.min(idealSize.getWidth(), (int) (contentHeight * 9f / 16f + 0.5f)),
++                    contentHeight + captionHeight);
++            return DesktopModeLaunchBoundsUtils.centerInScreen(portraitSize, screenBounds);
++        }
+         final int stableBoundsOrientation =
+                 DesktopModeCompatUtils.computeConfigOrientation(stableBounds);
+         final float tdaWidth = stableBounds.width();

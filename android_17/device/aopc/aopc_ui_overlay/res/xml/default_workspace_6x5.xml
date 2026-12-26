@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2021 The Android Open Software Foundation
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<!--
+  The desktop starts empty.
+
+  There were four macOS-style widgets here (the calendar, the world clock, the reminders and
+  the weather), seeded so that they were on the wallpaper on a fresh install. They were the
+  only thing on the desktop, and they took the space the desktop did not have: the cards were
+  mostly empty (a calendar with one number in the middle of it, a reminders list with one
+  row), and the world clock could not even load.
+
+  An empty desktop is the better default on a desktop machine: the wallpaper is the wallpaper,
+  and the widgets are one long press away in the widget picker, where they can be put where
+  they are wanted instead of where a grid put them.
+
+  The picker is still reachable (long press the wallpaper). Nothing else changes: the
+  providers are still installed, and a widget added from the picker still works.
+
+  Note for the machine that already has them: a default workspace is only read when the
+  launcher creates its database. The widgets on an existing desktop stay until they are
+  removed from it, by hand or by clearing the launcher's data, which makes it read this
+  file again.
+-->
+<favorites xmlns:launcher="http://schemas.android.com/apk/res-auto/com.android.launcher3">
+
+    <!-- Hotseat (We use the screen as the position of the item in the hotseat) -->
+    <!-- Mail Calendar Gallery Store Internet Camera -->
+
+    <!-- Resolve camera intent if GoogleCamera is not available e.g. on emulator -->
+
+</favorites>

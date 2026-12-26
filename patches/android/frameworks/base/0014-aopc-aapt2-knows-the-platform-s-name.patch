@@ -1,0 +1,27 @@
+From 806e21543206d4d3132a88dbe170e48a479f75bc Mon Sep 17 00:00:00 2001
+From: AOPC Port <port@localhost>
+Date: Tue, 1 Dec 2026 21:50:06 +0530
+Subject: [PATCH] aopc: aapt2 knows the platform's name
+
+Change-Id: I8826e6f06944fbefe942e34a8b3fc109ee030b69
+---
+ tools/aapt2/SdkConstants.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/tools/aapt2/SdkConstants.cpp b/tools/aapt2/SdkConstants.cpp
+index 26b66d91a939f..1f08c6c4a7180 100644
+--- a/tools/aapt2/SdkConstants.cpp
++++ b/tools/aapt2/SdkConstants.cpp
+@@ -40,6 +40,12 @@ static constexpr StringPiece sDevelopmentSdkCodeNames[] = {
+     "VanillaIceCream"sv,
+     "Baklava"sv,
+     "CinnamonBun"sv,
++    // The port's own name for the platform it builds. A development platform hands its
++    // codename to aapt2 as the SDK version, and aapt2 resolves that name against this
++    // list: a name it does not know parses as 0, and every drawable that needs a
++    // modern SDK ("<adaptive-icon> elements require a sdk version of at least 26") is
++    // then rejected -- which is the framework's own resources failing to link.
++    "AOPC"sv,
+     "CANARY"sv,
+     "DEV"sv,
+ };

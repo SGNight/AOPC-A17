@@ -1,0 +1,30 @@
+# The bridge between the device's identity name and the port's own name.
+#
+# init's generic init.rc imports the device's rc by the name init knows the
+# device as:
+#
+#     import /vendor/etc/init/hw/init.${ro.hardware}.rc
+#
+# (system/core/rootdir/init.rc:10). ro.hardware is the *identity* name -- the
+# port reports the Galaxy Tab S9 Ultra's chip vendor, "qcom", so that
+# android.os.Build.HARDWARE is a name a phone has answered to
+# (tools/mkdisk.sh: HARDWARE_NAME) -- and the port's own device rc is named
+# after the port (init.aopc.rc, PRODUCT_DEVICE is aopc).
+#
+# So with the identity in place, init looks for init.qcom.rc and finds
+# nothing: the port's device rc is not loaded, and everything in it goes with
+# it -- the mount_all for /data, aopc_seed.sh, the keyguard service, the log
+# collectors, the GPU power script. Nothing says so on the screen: init logs
+# one INFO line and carries on.
+#
+# This file is that missing name. It imports the port's rc and nothing else.
+#
+# The same trap is on the fstab's side and is fixed on the command line
+# instead: libfstab names the fstab file after the suffix, and it asks for
+# "fstab_suffix" before "hardware", so the command line carries
+# androidboot.fstab_suffix=aopc (tools/mkdisk.sh: FSTAB_SUFFIX). Without it
+# the first stage mounts NOTHING and the kernel panics before init starts.
+#
+# One line, and it is the whole file: the device rc stays named after the
+# port, and the identity stays named after the device.
+import /vendor/etc/init/hw/init.aopc.rc

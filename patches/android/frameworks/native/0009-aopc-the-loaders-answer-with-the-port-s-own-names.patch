@@ -1,0 +1,808 @@
+From 078262ce57b433bf4534fcfbb5bd5d5c9928bd9b Mon Sep 17 00:00:00 2001
+From: aopc <aopc@local>
+Date: Fri, 4 Dec 2026 18:06:56 +0530
+Subject: [PATCH] aopc: the loaders answer with the port's own names
+
+The EGL loader reads the port's driver name, the Vulkan loader reads the
+port's HAL name, the loader exports the arm and ovr entry points, and a
+1.1 query is answered with the 1.0 data -- the loaders are the port's own,
+and they say so.
+
+--- aopc: the EGL loader reads the port's driver name
+
+ro.hardware.egl is the DEVICE's answer.  The device this image claims to be
+is a Qualcomm tablet, and a real one says "adreno" -- a real mobile device
+over USB says exactly that.  The loader, on the other hand, needs the name
+of the driver that is ON the device, and that one is Mesa's.
+
+So the two are different facts, and they are two properties.  The port's own
+name is vendor.aopc.egl_driver, and it is the first key the loader tries.
+
+The property is read only when it is set, so an image without it behaves
+exactly as it did before.  And the answer it gives is the same one the
+port already used: every GPU branch in aopc_select_egl.sh resolves to
+mesa.
+
+Change-Id: Idf960c1e1f58123895c076dcd875af9a3f64158a
+
+--- aopc: the Vulkan loader reads the port's HAL name
+
+ro.hardware.vulkan is the DEVICE's answer, and the device this image
+claims to be is a Qualcomm tablet, whose answer is "adreno".  The loader
+needs the name of the HAL that is ON the device, and that one is named by
+the port's own property: vendor.aopc.vulkan_hal, which
+aopc_select_egl.sh already publishes (intel on an Intel render GPU,
+nouveau on a nouveau one, and nothing at all on the others).
+
+The loop continues with the next key when a name names a library that is
+not there, so a property that is unset changes nothing: an image without
+it behaves exactly as it did before.
+
+Change-Id: I905e519fb4ed8388ee4ddf2849d6dc5ed73c4e1f
+
+--- opengl: the loader exports the arm and ovr entry points
+
+The four entry points the Mali profiles need are two halves: a row in the
+hook table (entries.in) and a declaration with the default visibility.
+Only the second one puts the name in the library's export table.
+
+The loader is built -fvisibility=hidden and the built library carries no
+version script, so the export list is decided by visibility alone. The
+four names are not in the Khronos header (GLES2/gl2ext.h), so nothing
+declared them with the default visibility, and the built library exported
+846 names where the sources name 850.
+
+That matters because the loader is what answers eglGetProcAddress() for a
+name the platform's library holds: findBuiltinWrapper() looks the name up
+in libGles2 with dlsym(). Without the export the lookup falls through to
+the driver, and the driver has none of the four either, so the answer is a
+NULL and a call through it is a jump to address zero.
+
+The declarations go in the loader (GLES2/gl2.cpp) and not in the public
+header: the header is the LLNDK surface, libGLESv2.map.txt is frozen
+against the prebuilt NDK ABI dumps, and declaring them there would
+advertise an API the NDK stub does not have.
+
+Change-Id: Ida3b120b36b85c61c6210ec1ac70f32f12ee2cbf
+
+--- aopc: the loader answers a 1.1 query with the 1.0 data
+
+A Vulkan 1.0 instance may not ask for a 1.1 command, and the driver
+refuses it: the instance's own api version is what the driver answers
+with, so vkGetInstanceProcAddr comes back empty for
+vkGetPhysicalDeviceProperties2 when the instance was created as 1.0.
+The loader was left holding a pointer it had never filled in and
+called it: the process died with SIGSEGV at address 0, inside the
+loader, on a call the application had every right to make, because the
+loader exports the entry point itself.
+
+The loader has two layers, and both of them had the same hole.
+
+The driver level (driver.cpp) checked the core entry point and then
+called the KHR one without checking it, and the KHR pointer was never
+fetched at all when the extension was not enabled -- so it was null by
+construction.  Every wrapper in the family now checks both pointers
+and falls back to the Vulkan 1.0 query, which every driver has to
+implement.  The driver table did not carry those seven 1.0 commands,
+so the generator's list of the commands the driver level needs names
+them now, and the two generated files are regenerated with it.
+
+The API level is where the application actually lands: the exported
+entry point calls the instance dispatch table's entry unconditionally,
+and that entry is filled from the driver's vkGetInstanceProcAddr -- so
+it was null for a 1.0 instance.  The dispatch table now gets the
+loader's own driver-level wrapper when the driver has no 1.1 entry
+point, and that wrapper answers with the 1.0 data.  That file is
+generated, so the generator carries the change: api_generator.py
+names the seven queries, and the generated files are regenerated with
+it.
+
+Measured on the port (2026-12-04): the same call, in the port's own
+test app, killed the process with SIGSEGV at address 0 and now
+answers with the device's 1.0 properties.
+
+Change-Id: Ideb314038a8412324014d682dcffb69e2dcc9a47
+---
+ opengl/libs/EGL/Loader.cpp         |  21 ++-
+ opengl/libs/GLES2/gl2.cpp          |  23 +++
+ opengl/libs/GLES2/gl2ext_api.in    |  12 ++
+ opengl/libs/entries.in             |   4 +
+ vulkan/libvulkan/api_gen.cpp       |  21 +++
+ vulkan/libvulkan/driver.cpp        | 306 +++++++++++++++++++++++++++++++++----
+ vulkan/libvulkan/driver_gen.cpp    |   6 +
+ vulkan/libvulkan/driver_gen.h      |   6 +
+ vulkan/scripts/api_generator.py    |  30 +++-
+ vulkan/scripts/driver_generator.py |  11 ++
+ 10 files changed, 406 insertions(+), 34 deletions(-)
+diff --git a/opengl/libs/EGL/Loader.cpp b/opengl/libs/EGL/Loader.cpp
+index 145d14c86a9..a5a304799b7 100644
+--- a/opengl/libs/EGL/Loader.cpp
++++ b/opengl/libs/EGL/Loader.cpp
+@@ -70,9 +70,21 @@ namespace android {
+ static const char* PERSIST_DRIVER_SUFFIX_PROPERTY = "persist.graphics.egl";
+ static const char* RO_DRIVER_SUFFIX_PROPERTY = "ro.hardware.egl";
+ static const char* RO_BOARD_PLATFORM_PROPERTY = "ro.board.platform";
++/**
++ * The port's own driver name.
++ *
++ * ro.hardware.egl is the DEVICE's answer, and the device this image claims to be is a
++ * Qualcomm tablet, whose answer is "adreno" -- a real mobile device over USB says
++ * exactly that.  The loader needs the name of the driver that is ON the device, and that
++ * one is Mesa's, so the two are different facts and they are different properties.
++ *
++ * It is read only when it is set, so an image without it behaves exactly as it did before.
++ */
++static const char* PORT_DRIVER_SUFFIX_PROPERTY = "vendor.aopc.egl_driver";
+ static const char* ANGLE_SUFFIX_VALUE = "angle";
+ 
+-static const char* HAL_SUBNAME_KEY_PROPERTIES[3] = {
++static const char* HAL_SUBNAME_KEY_PROPERTIES[4] = {
++        PORT_DRIVER_SUFFIX_PROPERTY,
+         PERSIST_DRIVER_SUFFIX_PROPERTY,
+         RO_DRIVER_SUFFIX_PROPERTY,
+         RO_BOARD_PLATFORM_PROPERTY,
+@@ -281,7 +293,12 @@ void* Loader::open(egl_connection_t* cnx) {
+     ATRACE_CALL();
+     const nsecs_t openTime = systemTime();
+ 
+-    const std::string nativeDriverSuffix = base::GetProperty(RO_DRIVER_SUFFIX_PROPERTY, "");
++    // The port's own driver name first: ro.hardware.egl is the DEVICE's answer, and
++    // the driver that is on the device is named by the port's own property.
++    std::string nativeDriverSuffix = base::GetProperty(PORT_DRIVER_SUFFIX_PROPERTY, "");
++    if (nativeDriverSuffix.empty()) {
++        nativeDriverSuffix = base::GetProperty(RO_DRIVER_SUFFIX_PROPERTY, "");
++    }
+     if (cnx->dso && should_unload_system_driver(cnx, nativeDriverSuffix)) {
+         unload_system_driver(cnx);
+     }
+diff --git a/opengl/libs/GLES2/gl2.cpp b/opengl/libs/GLES2/gl2.cpp
+index 5bd5c141b69..5101547cd3e 100644
+--- a/opengl/libs/GLES2/gl2.cpp
++++ b/opengl/libs/GLES2/gl2.cpp
+@@ -244,6 +244,29 @@ using namespace android;
+ extern "C" {
+ #pragma GCC diagnostic ignored "-Wunused-parameter"
+ #include "gl2_api.in"
++
++/*
++ * The four entry points the port's Mali profiles need: the two
++ * GL_ARM_shader_framebuffer_fetch ones and the two "named" GL_OVR_multiview
++ * ones.
++ *
++ * A body in gl2ext_api.in is not an export on its own.  The loader is built
++ * with -fvisibility=hidden, and a definition only leaves the library's
++ * export table when something has declared it with the default visibility.
++ * Every other entry point gets that from the Khronos header (GLES2/gl2ext.h);
++ * these four are not in it, so they are declared here.
++ *
++ * It matters because the loader is what answers eglGetProcAddress() for a
++ * name the platform's library holds (findBuiltinWrapper() looks the name up
++ * in libGles2 with dlsym()).  Without the export the lookup falls through
++ * to the driver, the driver does not have these names either, and the answer
++ * is a NULL -- a call through it is a jump to address zero.
++ */
++GL_APICALL void GL_APIENTRY glShaderFramebufferFetchARM(GLenum target);
++GL_APICALL void GL_APIENTRY glShaderFramebufferFetchDepthStencilARM(GLenum target);
++GL_APICALL void GL_APIENTRY glNamedFramebufferTextureMultiviewOVR(GLuint framebuffer, GLenum attachment, GLuint texture, GLint level, GLint baseViewIndex, GLsizei numViews);
++GL_APICALL void GL_APIENTRY glNamedFramebufferTextureMultisampleMultiviewOVR(GLuint framebuffer, GLenum attachment, GLuint texture, GLint level, GLsizei samples, GLint baseViewIndex, GLsizei numViews);
++
+ #include "gl2ext_api.in"
+ #pragma GCC diagnostic warning "-Wunused-parameter"
+ }
+diff --git a/opengl/libs/GLES2/gl2ext_api.in b/opengl/libs/GLES2/gl2ext_api.in
+index dc99e09ef33..d352bd5e35e 100644
+--- a/opengl/libs/GLES2/gl2ext_api.in
++++ b/opengl/libs/GLES2/gl2ext_api.in
+@@ -1393,6 +1393,18 @@ void API_ENTRY(glFramebufferTextureMultiviewOVR)(GLenum target, GLenum attachmen
+ void API_ENTRY(glFramebufferTextureMultisampleMultiviewOVR)(GLenum target, GLenum attachment, GLuint texture, GLint level, GLsizei samples, GLint baseViewIndex, GLsizei numViews) {
+     CALL_GL_API(glFramebufferTextureMultisampleMultiviewOVR, target, attachment, texture, level, samples, baseViewIndex, numViews);
+ }
++void API_ENTRY(glShaderFramebufferFetchARM)(GLenum target) {
++    CALL_GL_API(glShaderFramebufferFetchARM, target);
++}
++void API_ENTRY(glShaderFramebufferFetchDepthStencilARM)(GLenum target) {
++    CALL_GL_API(glShaderFramebufferFetchDepthStencilARM, target);
++}
++void API_ENTRY(glNamedFramebufferTextureMultiviewOVR)(GLuint framebuffer, GLenum attachment, GLuint texture, GLint level, GLint baseViewIndex, GLsizei numViews) {
++    CALL_GL_API(glNamedFramebufferTextureMultiviewOVR, framebuffer, attachment, texture, level, baseViewIndex, numViews);
++}
++void API_ENTRY(glNamedFramebufferTextureMultisampleMultiviewOVR)(GLuint framebuffer, GLenum attachment, GLuint texture, GLint level, GLsizei samples, GLint baseViewIndex, GLsizei numViews) {
++    CALL_GL_API(glNamedFramebufferTextureMultisampleMultiviewOVR, framebuffer, attachment, texture, level, samples, baseViewIndex, numViews);
++}
+ void API_ENTRY(glAlphaFuncQCOM)(GLenum func, GLclampf ref) {
+     CALL_GL_API(glAlphaFuncQCOM, func, ref);
+ }
+diff --git a/opengl/libs/entries.in b/opengl/libs/entries.in
+index 4c1eefc0c76..c42b4f493af 100644
+--- a/opengl/libs/entries.in
++++ b/opengl/libs/entries.in
+@@ -613,6 +613,8 @@ GL_ENTRY(void, glMultiTexCoord4xOES, GLenum texture, GLfixed s, GLfixed t, GLfix
+ GL_ENTRY(void, glNamedBufferStorageExternalEXT, GLuint buffer, GLintptr offset, GLsizeiptr size, GLeglClientBufferEXT clientBuffer, GLbitfield flags)
+ GL_ENTRY(void, glNamedBufferStorageMemEXT, GLuint buffer, GLsizeiptr size, GLuint memory, GLuint64 offset)
+ GL_ENTRY(void, glNamedFramebufferSampleLocationsfvNV, GLuint framebuffer, GLuint start, GLsizei count, const GLfloat *v)
++GL_ENTRY(void, glNamedFramebufferTextureMultisampleMultiviewOVR, GLuint framebuffer, GLenum attachment, GLuint texture, GLint level, GLsizei samples, GLint baseViewIndex, GLsizei numViews)
++GL_ENTRY(void, glNamedFramebufferTextureMultiviewOVR, GLuint framebuffer, GLenum attachment, GLuint texture, GLint level, GLint baseViewIndex, GLsizei numViews)
+ GL_ENTRY(void, glNormal3f, GLfloat nx, GLfloat ny, GLfloat nz)
+ GL_ENTRY(void, glNormal3x, GLfixed nx, GLfixed ny, GLfixed nz)
+ GL_ENTRY(void, glNormal3xOES, GLfixed nx, GLfixed ny, GLfixed nz)
+@@ -820,6 +822,8 @@ GL_ENTRY(void, glSemaphoreParameterui64vEXT, GLuint semaphore, GLenum pname, con
+ GL_ENTRY(void, glSetFenceNV, GLuint fence, GLenum condition)
+ GL_ENTRY(void, glShadeModel, GLenum mode)
+ GL_ENTRY(void, glShaderBinary, GLsizei count, const GLuint *shaders, GLenum binaryformat, const void *binary, GLsizei length)
++GL_ENTRY(void, glShaderFramebufferFetchARM, GLenum target)
++GL_ENTRY(void, glShaderFramebufferFetchDepthStencilARM, GLenum target)
+ GL_ENTRY(void, glShaderSource, GLuint shader, GLsizei count, const GLchar *const*string, const GLint *length)
+ GL_ENTRY(void, glSignalSemaphoreEXT, GLuint semaphore, GLuint numBufferBarriers, const GLuint *buffers, GLuint numTextureBarriers, const GLuint *textures, const GLenum *dstLayouts)
+ GL_ENTRY(void, glSignalVkFenceNV, GLuint64 vkFence)
+diff --git a/vulkan/libvulkan/api_gen.cpp b/vulkan/libvulkan/api_gen.cpp
+index e9daeff6147..0607671747a 100644
+--- a/vulkan/libvulkan/api_gen.cpp
++++ b/vulkan/libvulkan/api_gen.cpp
+@@ -171,12 +171,33 @@ bool InitDispatchTable(
+     INIT_PROC_EXT(KHR_surface, true, instance, GetPhysicalDeviceSurfaceFormatsKHR);
+     INIT_PROC_EXT(KHR_surface, true, instance, GetPhysicalDeviceSurfacePresentModesKHR);
+     INIT_PROC(false, instance, GetPhysicalDeviceFeatures2);
++    if (!data.dispatch.GetPhysicalDeviceFeatures2) {
++        data.dispatch.GetPhysicalDeviceFeatures2 = driver::GetPhysicalDeviceFeatures2;
++    }
+     INIT_PROC(false, instance, GetPhysicalDeviceProperties2);
++    if (!data.dispatch.GetPhysicalDeviceProperties2) {
++        data.dispatch.GetPhysicalDeviceProperties2 = driver::GetPhysicalDeviceProperties2;
++    }
+     INIT_PROC(false, instance, GetPhysicalDeviceFormatProperties2);
++    if (!data.dispatch.GetPhysicalDeviceFormatProperties2) {
++        data.dispatch.GetPhysicalDeviceFormatProperties2 = driver::GetPhysicalDeviceFormatProperties2;
++    }
+     INIT_PROC(false, instance, GetPhysicalDeviceImageFormatProperties2);
++    if (!data.dispatch.GetPhysicalDeviceImageFormatProperties2) {
++        data.dispatch.GetPhysicalDeviceImageFormatProperties2 = driver::GetPhysicalDeviceImageFormatProperties2;
++    }
+     INIT_PROC(false, instance, GetPhysicalDeviceQueueFamilyProperties2);
++    if (!data.dispatch.GetPhysicalDeviceQueueFamilyProperties2) {
++        data.dispatch.GetPhysicalDeviceQueueFamilyProperties2 = driver::GetPhysicalDeviceQueueFamilyProperties2;
++    }
+     INIT_PROC(false, instance, GetPhysicalDeviceMemoryProperties2);
++    if (!data.dispatch.GetPhysicalDeviceMemoryProperties2) {
++        data.dispatch.GetPhysicalDeviceMemoryProperties2 = driver::GetPhysicalDeviceMemoryProperties2;
++    }
+     INIT_PROC(false, instance, GetPhysicalDeviceSparseImageFormatProperties2);
++    if (!data.dispatch.GetPhysicalDeviceSparseImageFormatProperties2) {
++        data.dispatch.GetPhysicalDeviceSparseImageFormatProperties2 = driver::GetPhysicalDeviceSparseImageFormatProperties2;
++    }
+     INIT_PROC(false, instance, GetPhysicalDeviceExternalBufferProperties);
+     INIT_PROC(false, instance, GetPhysicalDeviceExternalSemaphoreProperties);
+     INIT_PROC(false, instance, GetPhysicalDeviceExternalFenceProperties);
+diff --git a/vulkan/libvulkan/driver.cpp b/vulkan/libvulkan/driver.cpp
+index 4d3b92c1dd7..de621203931 100644
+--- a/vulkan/libvulkan/driver.cpp
++++ b/vulkan/libvulkan/driver.cpp
+@@ -138,7 +138,16 @@ class CreateInfoWrapper {
+ 
+ Hal Hal::hal_;
+ 
+-const std::array<const char*, 2> HAL_SUBNAME_KEY_PROPERTIES = {{
++const std::array<const char*, 3> HAL_SUBNAME_KEY_PROPERTIES = {{
++    // The port's own HAL name comes first.  ro.hardware.vulkan is the DEVICE's answer --
++    // a Qualcomm tablet says "adreno", and a real mobile device over USB says exactly
++    // that -- while the HAL that is on the device is named by the port's own property.
++    // The two are different facts, so they are different properties.
++    //
++    // The loop below continues with the next key when a name names a library that is not
++    // there, so a property that is unset changes nothing: an image without it behaves
++    // exactly as it did before.
++    "vendor.aopc.vulkan_hal",
+     "ro.hardware.vulkan",
+     "ro.board.platform",
+ }};
+@@ -1058,6 +1067,14 @@ void QueryPresentationProperties(
+         // if we have the GPDP2 extension. Otherwise, no presentation
+         // properties supported.
+         driver.GetPhysicalDeviceProperties2KHR(physicalDevice, &properties);
++    } else if (driver.GetPhysicalDeviceProperties) {
++        // A Vulkan 1.0 driver: the presentation properties are not part of
++        // the 1.0 answer, so there are none of them.
++        memset(presentation_properties, 0, sizeof(*presentation_properties));
++        presentation_properties->sType =
++            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENTATION_PROPERTIES_ANDROID;
++        driver.GetPhysicalDeviceProperties(physicalDevice,
++                                           &properties.properties);
+     }
+ }
+ 
+@@ -1832,8 +1849,18 @@ void GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
+ 
+     if (driver.GetPhysicalDeviceFeatures2) {
+         driver.GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
+-    } else {
++    } else if (driver.GetPhysicalDeviceFeatures2KHR) {
+         driver.GetPhysicalDeviceFeatures2KHR(physicalDevice, pFeatures);
++    } else if (driver.GetPhysicalDeviceFeatures) {
++        // A Vulkan 1.0 driver has no 1.1 entry point, and a 1.0 instance is
++        // not allowed to ask for one.  The 1.0 query answers the same
++        // question, and its answer is the whole of the payload.
++        VkPhysicalDeviceFeatures features = {};
++        driver.GetPhysicalDeviceFeatures(physicalDevice, &features);
++        pFeatures->features = features;
++    } else {
++        ALOGE("no vkGetPhysicalDeviceFeatures2 in the driver");
++        pFeatures->features = {};
+     }
+ 
+     PopulateLoaderImplementedFeatures(physicalDevice, pFeatures);
+@@ -1845,7 +1872,16 @@ void GetPhysicalDeviceFeatures2KHR(VkPhysicalDevice physicalDevice,
+ 
+     const auto& driver = GetData(physicalDevice).driver;
+ 
+-    driver.GetPhysicalDeviceFeatures2KHR(physicalDevice, pFeatures);
++    if (driver.GetPhysicalDeviceFeatures2KHR) {
++        driver.GetPhysicalDeviceFeatures2KHR(physicalDevice, pFeatures);
++    } else if (driver.GetPhysicalDeviceFeatures) {
++        VkPhysicalDeviceFeatures features = {};
++        driver.GetPhysicalDeviceFeatures(physicalDevice, &features);
++        pFeatures->features = features;
++    } else {
++        ALOGE("no vkGetPhysicalDeviceFeatures2KHR in the driver");
++        pFeatures->features = {};
++    }
+ 
+     PopulateLoaderImplementedFeatures(physicalDevice, pFeatures);
+ }
+@@ -1858,10 +1894,18 @@ void GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
+ 
+     if (driver.GetPhysicalDeviceProperties2) {
+         driver.GetPhysicalDeviceProperties2(physicalDevice, pProperties);
+-        return;
++    } else if (driver.GetPhysicalDeviceProperties2KHR) {
++        driver.GetPhysicalDeviceProperties2KHR(physicalDevice, pProperties);
++    } else if (driver.GetPhysicalDeviceProperties) {
++        // A Vulkan 1.0 driver has no 1.1 entry point, and a 1.0 instance is
++        // not allowed to ask for one.  The 1.0 query answers the same
++        // question.
++        driver.GetPhysicalDeviceProperties(physicalDevice,
++                                           &pProperties->properties);
++    } else {
++        ALOGE("no vkGetPhysicalDeviceProperties2 in the driver");
++        pProperties->properties = {};
+     }
+-
+-    driver.GetPhysicalDeviceProperties2KHR(physicalDevice, pProperties);
+ }
+ 
+ void GetPhysicalDeviceProperties2KHR(VkPhysicalDevice physicalDevice,
+@@ -1870,7 +1914,15 @@ void GetPhysicalDeviceProperties2KHR(VkPhysicalDevice physicalDevice,
+ 
+     const auto& driver = GetData(physicalDevice).driver;
+ 
+-    driver.GetPhysicalDeviceProperties2KHR(physicalDevice, pProperties);
++    if (driver.GetPhysicalDeviceProperties2KHR) {
++        driver.GetPhysicalDeviceProperties2KHR(physicalDevice, pProperties);
++    } else if (driver.GetPhysicalDeviceProperties) {
++        driver.GetPhysicalDeviceProperties(physicalDevice,
++                                           &pProperties->properties);
++    } else {
++        ALOGE("no vkGetPhysicalDeviceProperties2KHR in the driver");
++        pProperties->properties = {};
++    }
+ }
+ 
+ void GetPhysicalDeviceFormatProperties2(
+@@ -1884,11 +1936,21 @@ void GetPhysicalDeviceFormatProperties2(
+     if (driver.GetPhysicalDeviceFormatProperties2) {
+         driver.GetPhysicalDeviceFormatProperties2(physicalDevice, format,
+                                                   pFormatProperties);
+-        return;
++    } else if (driver.GetPhysicalDeviceFormatProperties2KHR) {
++        driver.GetPhysicalDeviceFormatProperties2KHR(physicalDevice, format,
++                                                     pFormatProperties);
++    } else if (driver.GetPhysicalDeviceFormatProperties) {
++        // A Vulkan 1.0 driver has no 1.1 entry point, and a 1.0 instance is
++        // not allowed to ask for one.  The 1.0 query answers the same
++        // question.
++        VkFormatProperties formatProperties = {};
++        driver.GetPhysicalDeviceFormatProperties(physicalDevice, format,
++                                                 &formatProperties);
++        pFormatProperties->formatProperties = formatProperties;
++    } else {
++        ALOGE("no vkGetPhysicalDeviceFormatProperties2 in the driver");
++        pFormatProperties->formatProperties = {};
+     }
+-
+-    driver.GetPhysicalDeviceFormatProperties2KHR(physicalDevice, format,
+-                                                 pFormatProperties);
+ }
+ 
+ void GetPhysicalDeviceFormatProperties2KHR(
+@@ -1899,8 +1961,18 @@ void GetPhysicalDeviceFormatProperties2KHR(
+ 
+     const auto& driver = GetData(physicalDevice).driver;
+ 
+-    driver.GetPhysicalDeviceFormatProperties2KHR(physicalDevice, format,
+-                                                 pFormatProperties);
++    if (driver.GetPhysicalDeviceFormatProperties2KHR) {
++        driver.GetPhysicalDeviceFormatProperties2KHR(physicalDevice, format,
++                                                     pFormatProperties);
++    } else if (driver.GetPhysicalDeviceFormatProperties) {
++        VkFormatProperties formatProperties = {};
++        driver.GetPhysicalDeviceFormatProperties(physicalDevice, format,
++                                                 &formatProperties);
++        pFormatProperties->formatProperties = formatProperties;
++    } else {
++        ALOGE("no vkGetPhysicalDeviceFormatProperties2KHR in the driver");
++        pFormatProperties->formatProperties = {};
++    }
+ }
+ 
+ VkResult GetPhysicalDeviceImageFormatProperties2(
+@@ -1916,8 +1988,29 @@ VkResult GetPhysicalDeviceImageFormatProperties2(
+             physicalDevice, pImageFormatInfo, pImageFormatProperties);
+     }
+ 
+-    return driver.GetPhysicalDeviceImageFormatProperties2KHR(
+-        physicalDevice, pImageFormatInfo, pImageFormatProperties);
++    if (driver.GetPhysicalDeviceImageFormatProperties2KHR) {
++        return driver.GetPhysicalDeviceImageFormatProperties2KHR(
++            physicalDevice, pImageFormatInfo, pImageFormatProperties);
++    }
++
++    if (driver.GetPhysicalDeviceImageFormatProperties) {
++        // A Vulkan 1.0 driver has no 1.1 entry point, and a 1.0 instance is
++        // not allowed to ask for one.  The 1.0 query takes the same question
++        // without the pNext chain -- and it takes it as arguments, the way
++        // the current headers have it.
++        VkImageFormatProperties properties = {};
++        VkResult result = driver.GetPhysicalDeviceImageFormatProperties(
++            physicalDevice, pImageFormatInfo->format, pImageFormatInfo->type,
++            pImageFormatInfo->tiling, pImageFormatInfo->usage,
++            pImageFormatInfo->flags, &properties);
++        if (result == VK_SUCCESS) {
++            pImageFormatProperties->imageFormatProperties = properties;
++        }
++        return result;
++    }
++
++    ALOGE("no vkGetPhysicalDeviceImageFormatProperties2 in the driver");
++    return VK_ERROR_EXTENSION_NOT_PRESENT;
+ }
+ 
+ VkResult GetPhysicalDeviceImageFormatProperties2KHR(
+@@ -1928,8 +2021,25 @@ VkResult GetPhysicalDeviceImageFormatProperties2KHR(
+ 
+     const auto& driver = GetData(physicalDevice).driver;
+ 
+-    return driver.GetPhysicalDeviceImageFormatProperties2KHR(
+-        physicalDevice, pImageFormatInfo, pImageFormatProperties);
++    if (driver.GetPhysicalDeviceImageFormatProperties2KHR) {
++        return driver.GetPhysicalDeviceImageFormatProperties2KHR(
++            physicalDevice, pImageFormatInfo, pImageFormatProperties);
++    }
++
++    if (driver.GetPhysicalDeviceImageFormatProperties) {
++        VkImageFormatProperties properties = {};
++        VkResult result = driver.GetPhysicalDeviceImageFormatProperties(
++            physicalDevice, pImageFormatInfo->format, pImageFormatInfo->type,
++            pImageFormatInfo->tiling, pImageFormatInfo->usage,
++            pImageFormatInfo->flags, &properties);
++        if (result == VK_SUCCESS) {
++            pImageFormatProperties->imageFormatProperties = properties;
++        }
++        return result;
++    }
++
++    ALOGE("no vkGetPhysicalDeviceImageFormatProperties2KHR in the driver");
++    return VK_ERROR_EXTENSION_NOT_PRESENT;
+ }
+ 
+ void GetPhysicalDeviceQueueFamilyProperties2(
+@@ -1946,8 +2056,36 @@ void GetPhysicalDeviceQueueFamilyProperties2(
+         return;
+     }
+ 
+-    driver.GetPhysicalDeviceQueueFamilyProperties2KHR(
+-        physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
++    if (driver.GetPhysicalDeviceQueueFamilyProperties2KHR) {
++        driver.GetPhysicalDeviceQueueFamilyProperties2KHR(
++            physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
++        return;
++    }
++
++    if (driver.GetPhysicalDeviceQueueFamilyProperties) {
++        // A Vulkan 1.0 driver has no 1.1 entry point, and a 1.0 instance is
++        // not allowed to ask for one.  The 1.0 query answers the same
++        // question, and its answer is the whole of the payload.
++        uint32_t count = 0;
++        driver.GetPhysicalDeviceQueueFamilyProperties(physicalDevice, &count,
++                                                      nullptr);
++        std::vector<VkQueueFamilyProperties> properties(count);
++        driver.GetPhysicalDeviceQueueFamilyProperties(physicalDevice, &count,
++                                                      properties.data());
++        if (!pQueueFamilyProperties) {
++            *pQueueFamilyPropertyCount = count;
++            return;
++        }
++        uint32_t written = std::min(count, *pQueueFamilyPropertyCount);
++        for (uint32_t i = 0; i < written; i++) {
++            pQueueFamilyProperties[i].queueFamilyProperties = properties[i];
++        }
++        *pQueueFamilyPropertyCount = written;
++        return;
++    }
++
++    ALOGE("no vkGetPhysicalDeviceQueueFamilyProperties2 in the driver");
++    *pQueueFamilyPropertyCount = 0;
+ }
+ 
+ void GetPhysicalDeviceQueueFamilyProperties2KHR(
+@@ -1958,8 +2096,33 @@ void GetPhysicalDeviceQueueFamilyProperties2KHR(
+ 
+     const auto& driver = GetData(physicalDevice).driver;
+ 
+-    driver.GetPhysicalDeviceQueueFamilyProperties2KHR(
+-        physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
++    if (driver.GetPhysicalDeviceQueueFamilyProperties2KHR) {
++        driver.GetPhysicalDeviceQueueFamilyProperties2KHR(
++            physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
++        return;
++    }
++
++    if (driver.GetPhysicalDeviceQueueFamilyProperties) {
++        uint32_t count = 0;
++        driver.GetPhysicalDeviceQueueFamilyProperties(physicalDevice, &count,
++                                                      nullptr);
++        std::vector<VkQueueFamilyProperties> properties(count);
++        driver.GetPhysicalDeviceQueueFamilyProperties(physicalDevice, &count,
++                                                      properties.data());
++        if (!pQueueFamilyProperties) {
++            *pQueueFamilyPropertyCount = count;
++            return;
++        }
++        uint32_t written = std::min(count, *pQueueFamilyPropertyCount);
++        for (uint32_t i = 0; i < written; i++) {
++            pQueueFamilyProperties[i].queueFamilyProperties = properties[i];
++        }
++        *pQueueFamilyPropertyCount = written;
++        return;
++    }
++
++    ALOGE("no vkGetPhysicalDeviceQueueFamilyProperties2KHR in the driver");
++    *pQueueFamilyPropertyCount = 0;
+ }
+ 
+ void GetPhysicalDeviceMemoryProperties2(
+@@ -1972,11 +2135,21 @@ void GetPhysicalDeviceMemoryProperties2(
+     if (driver.GetPhysicalDeviceMemoryProperties2) {
+         driver.GetPhysicalDeviceMemoryProperties2(physicalDevice,
+                                                   pMemoryProperties);
+-        return;
++    } else if (driver.GetPhysicalDeviceMemoryProperties2KHR) {
++        driver.GetPhysicalDeviceMemoryProperties2KHR(physicalDevice,
++                                                     pMemoryProperties);
++    } else if (driver.GetPhysicalDeviceMemoryProperties) {
++        // A Vulkan 1.0 driver has no 1.1 entry point, and a 1.0 instance is
++        // not allowed to ask for one.  The 1.0 query answers the same
++        // question.
++        VkPhysicalDeviceMemoryProperties memoryProperties = {};
++        driver.GetPhysicalDeviceMemoryProperties(physicalDevice,
++                                                 &memoryProperties);
++        pMemoryProperties->memoryProperties = memoryProperties;
++    } else {
++        ALOGE("no vkGetPhysicalDeviceMemoryProperties2 in the driver");
++        pMemoryProperties->memoryProperties = {};
+     }
+-
+-    driver.GetPhysicalDeviceMemoryProperties2KHR(physicalDevice,
+-                                                 pMemoryProperties);
+ }
+ 
+ void GetPhysicalDeviceMemoryProperties2KHR(
+@@ -1986,8 +2159,18 @@ void GetPhysicalDeviceMemoryProperties2KHR(
+ 
+     const auto& driver = GetData(physicalDevice).driver;
+ 
+-    driver.GetPhysicalDeviceMemoryProperties2KHR(physicalDevice,
+-                                                 pMemoryProperties);
++    if (driver.GetPhysicalDeviceMemoryProperties2KHR) {
++        driver.GetPhysicalDeviceMemoryProperties2KHR(physicalDevice,
++                                                     pMemoryProperties);
++    } else if (driver.GetPhysicalDeviceMemoryProperties) {
++        VkPhysicalDeviceMemoryProperties memoryProperties = {};
++        driver.GetPhysicalDeviceMemoryProperties(physicalDevice,
++                                                 &memoryProperties);
++        pMemoryProperties->memoryProperties = memoryProperties;
++    } else {
++        ALOGE("no vkGetPhysicalDeviceMemoryProperties2KHR in the driver");
++        pMemoryProperties->memoryProperties = {};
++    }
+ }
+ 
+ void GetPhysicalDeviceSparseImageFormatProperties2(
+@@ -2005,8 +2188,40 @@ void GetPhysicalDeviceSparseImageFormatProperties2(
+         return;
+     }
+ 
+-    driver.GetPhysicalDeviceSparseImageFormatProperties2KHR(
+-        physicalDevice, pFormatInfo, pPropertyCount, pProperties);
++    if (driver.GetPhysicalDeviceSparseImageFormatProperties2KHR) {
++        driver.GetPhysicalDeviceSparseImageFormatProperties2KHR(
++            physicalDevice, pFormatInfo, pPropertyCount, pProperties);
++        return;
++    }
++
++    if (driver.GetPhysicalDeviceSparseImageFormatProperties) {
++        // A Vulkan 1.0 driver has no 1.1 entry point, and a 1.0 instance is
++        // not allowed to ask for one.  The 1.0 query answers the same
++        // question, and it has no per-property flags to answer.
++        uint32_t count = 0;
++        driver.GetPhysicalDeviceSparseImageFormatProperties(
++            physicalDevice, pFormatInfo->format, pFormatInfo->type,
++            pFormatInfo->samples, pFormatInfo->usage, pFormatInfo->tiling, &count,
++            nullptr);
++        std::vector<VkSparseImageFormatProperties> properties(count);
++        driver.GetPhysicalDeviceSparseImageFormatProperties(
++            physicalDevice, pFormatInfo->format, pFormatInfo->type,
++            pFormatInfo->samples, pFormatInfo->usage, pFormatInfo->tiling, &count,
++            properties.data());
++        if (!pProperties) {
++            *pPropertyCount = count;
++            return;
++        }
++        uint32_t written = std::min(count, *pPropertyCount);
++        for (uint32_t i = 0; i < written; i++) {
++            pProperties[i].properties = properties[i];
++        }
++        *pPropertyCount = written;
++        return;
++    }
++
++    ALOGE("no vkGetPhysicalDeviceSparseImageFormatProperties2 in the driver");
++    *pPropertyCount = 0;
+ }
+ 
+ void GetPhysicalDeviceSparseImageFormatProperties2KHR(
+@@ -2018,8 +2233,37 @@ void GetPhysicalDeviceSparseImageFormatProperties2KHR(
+ 
+     const auto& driver = GetData(physicalDevice).driver;
+ 
+-    driver.GetPhysicalDeviceSparseImageFormatProperties2KHR(
+-        physicalDevice, pFormatInfo, pPropertyCount, pProperties);
++    if (driver.GetPhysicalDeviceSparseImageFormatProperties2KHR) {
++        driver.GetPhysicalDeviceSparseImageFormatProperties2KHR(
++            physicalDevice, pFormatInfo, pPropertyCount, pProperties);
++        return;
++    }
++
++    if (driver.GetPhysicalDeviceSparseImageFormatProperties) {
++        uint32_t count = 0;
++        driver.GetPhysicalDeviceSparseImageFormatProperties(
++            physicalDevice, pFormatInfo->format, pFormatInfo->type,
++            pFormatInfo->samples, pFormatInfo->usage, pFormatInfo->tiling, &count,
++            nullptr);
++        std::vector<VkSparseImageFormatProperties> properties(count);
++        driver.GetPhysicalDeviceSparseImageFormatProperties(
++            physicalDevice, pFormatInfo->format, pFormatInfo->type,
++            pFormatInfo->samples, pFormatInfo->usage, pFormatInfo->tiling, &count,
++            properties.data());
++        if (!pProperties) {
++            *pPropertyCount = count;
++            return;
++        }
++        uint32_t written = std::min(count, *pPropertyCount);
++        for (uint32_t i = 0; i < written; i++) {
++            pProperties[i].properties = properties[i];
++        }
++        *pPropertyCount = written;
++        return;
++    }
++
++    ALOGE("no vkGetPhysicalDeviceSparseImageFormatProperties2KHR in the driver");
++    *pPropertyCount = 0;
+ }
+ 
+ void GetPhysicalDeviceExternalBufferProperties(
+diff --git a/vulkan/libvulkan/driver_gen.cpp b/vulkan/libvulkan/driver_gen.cpp
+index 0a55675ec02..6935155e25b 100644
+--- a/vulkan/libvulkan/driver_gen.cpp
++++ b/vulkan/libvulkan/driver_gen.cpp
+@@ -926,8 +926,14 @@ bool InitDriverTable(VkInstance instance,
+     INIT_PROC(true, instance, EnumeratePhysicalDevices);
+     INIT_PROC(true, instance, GetInstanceProcAddr);
+     INIT_PROC(true, instance, GetPhysicalDeviceProperties);
++    INIT_PROC(true, instance, GetPhysicalDeviceQueueFamilyProperties);
++    INIT_PROC(true, instance, GetPhysicalDeviceMemoryProperties);
++    INIT_PROC(true, instance, GetPhysicalDeviceFeatures);
++    INIT_PROC(true, instance, GetPhysicalDeviceFormatProperties);
++    INIT_PROC(true, instance, GetPhysicalDeviceImageFormatProperties);
+     INIT_PROC(true, instance, CreateDevice);
+     INIT_PROC(true, instance, EnumerateDeviceExtensionProperties);
++    INIT_PROC(true, instance, GetPhysicalDeviceSparseImageFormatProperties);
+     INIT_PROC_EXT(EXT_debug_report, true, instance, CreateDebugReportCallbackEXT);
+     INIT_PROC_EXT(EXT_debug_report, true, instance, DestroyDebugReportCallbackEXT);
+     INIT_PROC_EXT(EXT_debug_report, true, instance, DebugReportMessageEXT);
+diff --git a/vulkan/libvulkan/driver_gen.h b/vulkan/libvulkan/driver_gen.h
+index e00f546b008..176fb18fbea 100644
+--- a/vulkan/libvulkan/driver_gen.h
++++ b/vulkan/libvulkan/driver_gen.h
+@@ -94,8 +94,14 @@ struct InstanceDriverTable {
+     PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices;
+     PFN_vkGetInstanceProcAddr GetInstanceProcAddr;
+     PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties;
++    PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties;
++    PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
++    PFN_vkGetPhysicalDeviceFeatures GetPhysicalDeviceFeatures;
++    PFN_vkGetPhysicalDeviceFormatProperties GetPhysicalDeviceFormatProperties;
++    PFN_vkGetPhysicalDeviceImageFormatProperties GetPhysicalDeviceImageFormatProperties;
+     PFN_vkCreateDevice CreateDevice;
+     PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties;
++    PFN_vkGetPhysicalDeviceSparseImageFormatProperties GetPhysicalDeviceSparseImageFormatProperties;
+     PFN_vkCreateDebugReportCallbackEXT CreateDebugReportCallbackEXT;
+     PFN_vkDestroyDebugReportCallbackEXT DestroyDebugReportCallbackEXT;
+     PFN_vkDebugReportMessageEXT DebugReportMessageEXT;
+diff --git a/vulkan/scripts/api_generator.py b/vulkan/scripts/api_generator.py
+index 001af208a81..7a3b69276ec 100644
+--- a/vulkan/scripts/api_generator.py
++++ b/vulkan/scripts/api_generator.py
+@@ -29,6 +29,29 @@ _INTERCEPTED_COMMANDS = [
+     'vkEnumerateDeviceLayerProperties',
+ ]
+ 
++# The Vulkan 1.1 queries that a Vulkan 1.0 instance may not ask for.
++#
++# A driver answers vkGetInstanceProcAddr according to the instance's own api
++# version, so a 1.0 instance never gets a 1.1 entry point and the dispatch
++# table's entry is never filled in.  The exported entry point calls that
++# entry unconditionally, and the process dies with SIGSEGV at address 0 -- on
++# a call the application had every right to make, because the loader exports
++# the entry point itself.
++#
++# The loader's own driver-level wrappers answer the question with the Vulkan
++# 1.0 data when the driver has no 1.1 entry point (see driver.cpp), so the
++# dispatch table gets that wrapper instead of a null pointer.
++_FALLBACK_TO_1_0 = {
++    'vkGetPhysicalDeviceFeatures2': 'GetPhysicalDeviceFeatures2',
++    'vkGetPhysicalDeviceProperties2': 'GetPhysicalDeviceProperties2',
++    'vkGetPhysicalDeviceFormatProperties2': 'GetPhysicalDeviceFormatProperties2',
++    'vkGetPhysicalDeviceImageFormatProperties2': 'GetPhysicalDeviceImageFormatProperties2',
++    'vkGetPhysicalDeviceQueueFamilyProperties2': 'GetPhysicalDeviceQueueFamilyProperties2',
++    'vkGetPhysicalDeviceMemoryProperties2': 'GetPhysicalDeviceMemoryProperties2',
++    'vkGetPhysicalDeviceSparseImageFormatProperties2':
++        'GetPhysicalDeviceSparseImageFormatProperties2',
++}
++
+ 
+ def gen_h():
+   """Generates the api_gen.h file.
+@@ -338,7 +361,12 @@ bool InitDispatchTable(
+     for cmd in gencom.command_list:
+       if gencom.is_instance_dispatch_table_entry(cmd):
+         gencom.init_proc(cmd, f)
+-
++        if cmd in _FALLBACK_TO_1_0:
++          base = gencom.base_name(cmd)
++          f.write('    if (!data.dispatch.' + base + ') {\n')
++          f.write('        data.dispatch.' + base + ' = driver::' +
++                  _FALLBACK_TO_1_0[cmd] + ';\n')
++          f.write('    }\n')
+     f.write("""\
+     // clang-format on
+ 
+diff --git a/vulkan/scripts/driver_generator.py b/vulkan/scripts/driver_generator.py
+index 05e7375d791..82952ca6e3f 100644
+--- a/vulkan/scripts/driver_generator.py
++++ b/vulkan/scripts/driver_generator.py
+@@ -89,6 +89,17 @@ _NEEDED_COMMANDS = [
+ 
+     'vkGetPhysicalDeviceProperties',
+ 
++    # The Vulkan 1.0 queries.  A driver is right to refuse a 1.1 command for a
++    # 1.0 instance, and the loader is then left holding a pointer it never
++    # filled in.  The 1.0 command answers the same question, so the loader
++    # keeps it and answers with that.
++    'vkGetPhysicalDeviceFeatures',
++    'vkGetPhysicalDeviceFormatProperties',
++    'vkGetPhysicalDeviceImageFormatProperties',
++    'vkGetPhysicalDeviceQueueFamilyProperties',
++    'vkGetPhysicalDeviceMemoryProperties',
++    'vkGetPhysicalDeviceSparseImageFormatProperties',
++
+     # VK_KHR_swapchain v69 requirement
+     'vkBindImageMemory2',
+     'vkBindImageMemory2KHR',

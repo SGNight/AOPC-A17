@@ -1,0 +1,70 @@
+From 9217b8d35a4e707ace01194596aa8a94d4f1d6ff Mon Sep 17 00:00:00 2001
+From: AOPC Port <port@aosp-pc.local>
+Date: Tue, 27 Oct 2026 19:55:59 +0530
+Subject: [PATCH] zink: survive a missing validation layer instead of crashing
+
+ZINK_DEBUG_VALIDATION asks for a validation layer. When the layer is not
+installed, zink_create_instance() bailed out with goto fail, which calls
+zink_destroy_screen(). At that point the Vulkan instance exists but the
+instance dispatch table has not been loaded yet, so screen->vk.DestroyInstance
+is still NULL. The teardown called through that slot and the process died
+with a SIGSEGV at address 0, taking the whole app with it.
+
+Two changes:
+
+- A missing validation layer is no longer fatal. Log it and carry on
+  without validation.
+- The teardown never calls through an unloaded slot. If the dispatch table
+  is missing, the loader's own vkDestroyInstance is used, so the instance
+  is destroyed rather than leaked.
+Rebased onto Mesa 26.3.3: upstream did not touch zink_screen.c between 26.3.1
+and 26.3.3, so the change itself is untouched; the hunk positions the patch
+recorded were stale and are refreshed here (1681 to 1734, and 3498 to 3560).
+
+---
+ src/gallium/drivers/zink/zink_screen.c | 26 +++++++++++++++++++++++---
+ 1 file changed, 23 insertions(+), 3 deletions(-)
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index d05df40..cb33b1a 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1734,8 +1734,24 @@ zink_destroy_screen(struct pipe_screen *pscreen)
+    }
+ 
+    simple_mtx_lock(&instance_lock);
+-   if (screen->instance && --instance_refcount == 0)
+-      VKSCR(DestroyInstance)(instance, NULL);
++   if (screen->instance && --instance_refcount == 0) {
++      /* The instance dispatch table is not loaded yet if screen creation
++       * failed before vk_instance_uncompacted_dispatch_table_load(), which
++       * happens when ZINK_DEBUG_VALIDATION asks for a validation layer that
++       * is not installed. The slot is NULL then and calling through it kills
++       * the process with a SIGSEGV at address 0.
++       *
++       * The loader still knows how to tear the instance down, so ask it
++       * instead of leaking the instance.
++       */
++      PFN_vkDestroyInstance destroy_instance = screen->vk.DestroyInstance;
++      if (!destroy_instance && screen->vk_GetInstanceProcAddr)
++         destroy_instance = (PFN_vkDestroyInstance)screen->vk_GetInstanceProcAddr(instance, "vkDestroyInstance");
++      if (destroy_instance)
++         destroy_instance(instance, NULL);
++      else
++         mesa_loge("ZINK: vkDestroyInstance is unavailable, leaking the Vulkan instance");
++   }
+    simple_mtx_unlock(&instance_lock);
+ 
+    util_idalloc_mt_fini(&screen->buffer_ids);
+@@ -3560,7 +3576,11 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+           !screen->instance_info->have_layer_LUNARG_standard_validation) {
+          if (!screen->driver_name_is_inferred)
+             mesa_loge("Failed to load validation layer");
+-         goto fail;
++         /* Keep going without validation. Bailing out here left the Vulkan
++          * instance alive with no dispatch table loaded, so the teardown path
++          * called through a NULL vkDestroyInstance and killed the process.
++          * A missing layer is not worth a black screen.
++          */
+       }
+    }
+ 

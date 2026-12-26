@@ -1,0 +1,405 @@
+From fb1900e000b0f1c14f8e5463fad675b008178ab7 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:53:52 +0530
+Subject: [PATCH] aopc_x86: the artifacts of an app install are named after its
+ own ABI
+
+An arm64 app's install directory on this port carries two names that
+disagree:
+
+    /data/app/~~<hash>/com.rovio.baba-<hash>/lib/arm64
+    /data/app/~~<hash>/com.rovio.baba-<hash>/oat/x86_64/base.odex
+
+The first one is Android's own: NativeLibraryHelper names the native
+library directory of an app after the ISA string of the app's ABI, so
+"arm64-v8a" becomes "arm64". The second one is the name ART gives the
+directory of the app's dexopt artifacts, and it is the ISA the code was
+compiled for -- which on this port is x86_64, because the arm64 code is
+translated on the cpu.
+
+So the app is told the name of the cpu in the one place where the name of
+its own ABI is written down, next to the directory that says "arm64".
+An app that reads its own install directory reads "x86_64" and learns
+what the port is.
+
+The name is built in one place: OatFileAssistant::DexLocationToOdexFilename
+turns a dex location into "<install dir>/oat/<isa>/<base>.odex", and both
+ends of the artifacts use it -- artd asks for it to hand dex2oat its
+--oat-location, and the runtime asks for it to find the file it wrote.
+One change therefore keeps the two ends together.
+
+There are two directories an app can see, and they answer differently.
+
+The install directory on the data partition: Android names the app's
+native library directory after the ISA string of the app's ABI, and that
+directory sits next to the dex files, so it says which ABI the app was
+installed for. Both ends read it -- artd writes where the runtime looks.
+
+The app's own data directory, where the files of an anonymous dex live:
+only the runtime writes them, and the runtime is the app's own process,
+so the ISA the framework named the app at the fork is the answer. That
+ISA is now kept: the runtime takes it from the fork and holds it, because
+the runtime is the only place that knows it.
+
+Only an app install and an app's own data directory are renamed. The
+frameworks, the preinstalled apps and the apexes live in the image, and
+the artifacts that came with the image keep the name of the ISA they were
+built for -- the image's own /system/priv-app/<pkg>/oat/x86_64 is what the
+runtime looks for, and a system app with an arm64 lib directory of its own
+must not move.
+
+The native library directory exists before artd builds the oat path, so
+the two ends read the same name: on the port, com.axlebolt.standoff2's
+lib/arm64 was created at 10:24:06.723 and its oat directory at
+10:24:06.745.
+
+The rule is one function, OatFileAssistant::SelectIsaDirName: it takes the
+two answers and the directory, and picks the one that fits. The answers
+come from the only places that have them -- the runtime for the ISA of
+the app, the file system for the ISA directory of the install -- and they
+are gathered by the caller, so the rule itself is a plain function of its
+arguments and is covered by a unit test.
+
+Change-Id: I3d7c0a4b8e64f12c9d5a7b3e8f0a2c6d1b4e7f35
+---
+ runtime/oat/oat_file_assistant.cc      |  99 +++++++++++++++++++++-
+ runtime/oat/oat_file_assistant.h       |  19 +++++
+ runtime/oat/oat_file_assistant_test.cc | 113 +++++++++++++++++++++++++
+ runtime/runtime.cc                     |   4 +
+ runtime/runtime.h                      |  13 +++
+ 5 files changed, 246 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/oat/oat_file_assistant.cc b/runtime/oat/oat_file_assistant.cc
+index fad6be0aa64..b684133945f 100644
+--- a/runtime/oat/oat_file_assistant.cc
++++ b/runtime/oat/oat_file_assistant.cc
+@@ -66,6 +66,68 @@ using ::android::base::StringPrintf;
+ 
+ static constexpr const char* kAnonymousDexPrefix = "Anonymous-DexFile@";
+ 
++// The ISA strings of the ABIs an app can be installed for. Android
++// extracts the libraries of the app's primary ABI only, so an install has
++// one such directory; the order is the order the ABIs are preferred in.
++static constexpr const char* kAppIsaDirNames[] = {"arm64", "x86_64", "arm", "x86"};
++
++// Returns the name of the ISA directory that sits next to the dex files of
++// an app install, or an empty string when there is none.
++static std::string FindLibIsaDirName(const std::string& dir) {
++  std::string lib_dir = dir + "lib";
++  if (!OS::DirectoryExists(lib_dir.c_str())) {
++    return "";
++  }
++  for (const char* isa_dir_name : kAppIsaDirNames) {
++    if (OS::DirectoryExists((lib_dir + "/" + isa_dir_name).c_str())) {
++      return isa_dir_name;
++    }
++  }
++  return "";
++}
++
++// Returns the name of the directory the artifacts of the app that owns
++// `location` are stored in, or an empty string when the name is the one the
++// ISA of the code would give.
++//
++// The port runs arm64 code on an x86_64 cpu, so the ISA the code is compiled
++// for is not the ABI the app was written for, and the name of the directory
++// is the one place where the app's own ABI is written down. It therefore
++// follows the ABI and not the ISA.
++//
++// The app's own ABI is written down in two places only, and each of them
++// answers for one directory. The runtime holds the ISA the framework named
++// the app with, and Android writes the ISA of the app's ABI next to the dex
++// files of an install. The two ends of the artifacts read the same one:
++// artd writes the artifacts of an install and has no runtime, the runtime
++// writes the files of an anonymous dex and has no install.
++static std::string GetAppIsaDirName(const std::string& location) {
++  size_t pos = location.rfind('/');
++  if (pos == std::string::npos) {
++    return "";
++  }
++  std::string dir = location.substr(0, pos + 1);
++
++  std::string error_msg;
++  std::string data_dir = GetAndroidDataSafe(&error_msg);
++  if (data_dir.empty()) {
++    return "";
++  }
++
++  // The ISA the framework named the app with. The runtime is the app's own
++  // process, so it is the only place that knows it.
++  std::string app_isa_string;
++  Runtime* runtime = Runtime::Current();
++  if (runtime != nullptr) {
++    app_isa_string = runtime->GetAppIsaString();
++  }
++
++  return OatFileAssistant::SelectIsaDirName(location,
++                                             data_dir,
++                                             app_isa_string,
++                                             FindLibIsaDirName(dir));
++}
++
+ std::ostream& operator<<(std::ostream& stream, const OatFileAssistant::OatStatus status) {
+   switch (status) {
+     case OatFileAssistant::kOatCannotOpen:
+@@ -601,6 +663,36 @@ bool OatFileAssistant::IsAnonymousVdexBasename(const std::string& basename) {
+   return true;
+ }
+ 
++std::string OatFileAssistant::SelectIsaDirName(const std::string& location,
++                                               const std::string& data_dir,
++                                               const std::string& app_isa_string,
++                                               const std::string& lib_isa_dir_name) {
++  size_t pos = location.rfind('/');
++  if (pos == std::string::npos) {
++    return "";
++  }
++  std::string dir = location.substr(0, pos + 1);
++
++  // The app's own data directory, where the files of an anonymous dex live:
++  // the runtime is the app's own process, so the ISA the framework named the
++  // app with is the answer.
++  if (dir.starts_with(data_dir + "/user/") || dir.starts_with(data_dir + "/user_de/")) {
++    return app_isa_string;
++  }
++
++  // An app install on the data partition, where the artifacts of the install
++  // live: the ISA directory Android wrote next to the dex files says which
++  // ABI the app was installed for, and both ends of the artifacts read it.
++  if (dir.starts_with(data_dir + "/app/")) {
++    return lib_isa_dir_name;
++  }
++
++  // The frameworks, the preinstalled apps and the apexes live in the image,
++  // and the artifacts that came with the image keep the name of the ISA they
++  // were built for.
++  return "";
++}
++
+ bool OatFileAssistant::DexLocationToOdexFilename(const std::string& location,
+                                                  InstructionSet isa,
+                                                  std::string* odex_filename,
+@@ -636,8 +728,11 @@ bool OatFileAssistant::DexLocationToOdexFilename(const std::string& location,
+   // Add the oat directory.
+   dir += "oat";
+ 
+-  // Add the isa directory
+-  dir += "/" + std::string(GetInstructionSetString(isa));
++  // Add the isa directory. The artifacts of an app install are named
++  // after the app's own ABI, so that the guest's ABI is what the app sees;
++  // the code inside them is still the code of the ISA above.
++  std::string isa_dir_name = GetAppIsaDirName(location);
++  dir += "/" + (isa_dir_name.empty() ? std::string(GetInstructionSetString(isa)) : isa_dir_name);
+ 
+   // Get the base part of the file without the extension.
+   std::string file = location.substr(pos + 1);
+diff --git a/runtime/oat/oat_file_assistant.h b/runtime/oat/oat_file_assistant.h
+index f3b44f82275..03f4c34c90c 100644
+--- a/runtime/oat/oat_file_assistant.h
++++ b/runtime/oat/oat_file_assistant.h
+@@ -360,6 +360,25 @@ class OatFileAssistant {
+ 
+   OatStatus GetBestStatus() { return GetBestInfo().Status(); }
+ 
++  // Returns the name of the ISA directory the artifacts of the app that owns
++  // `location` belong in, or an empty string when they keep the name of the
++  // ISA of the code.
++  //
++  // The name follows the app's own ABI, and the app's own ABI is written
++  // down in two places only, each of which answers for one directory:
++  //  - `lib_isa_dir_name`, the ISA directory Android writes next to the dex
++  //    files of an app install, which is where the artifacts of the install
++  //    live;
++  //  - `app_isa_string`, the ISA the framework named the app with, which is
++  //    where the files of an anonymous dex live, in the app's own data
++  //    directory.
++  //
++  // `data_dir` is the root of the data partition.
++  EXPORT static std::string SelectIsaDirName(const std::string& location,
++                                             const std::string& data_dir,
++                                             const std::string& app_isa_string,
++                                             const std::string& lib_isa_dir_name);
++
+   // Constructs the odex file name for the given dex location.
+   // Returns true on success, in which case odex_filename is set to the odex
+   // file name.
+diff --git a/runtime/oat/oat_file_assistant_test.cc b/runtime/oat/oat_file_assistant_test.cc
+index f18d7be28a4..c594b5ba113 100644
+--- a/runtime/oat/oat_file_assistant_test.cc
++++ b/runtime/oat/oat_file_assistant_test.cc
+@@ -20,6 +20,8 @@
+ #include <flag_macros.h>
+ #include <gtest/gtest.h>
+ #include <sys/param.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ 
+ #include <functional>
+ #include <iterator>
+@@ -1649,6 +1651,117 @@ TEST(OatFileAssistantUtilsTest, DexLocationToOdexFilename) {
+   EXPECT_EQ("/foo/bar/oat/arm/baz_noext.odex", odex_file);
+ }
+ 
++// The artifacts of an app are named after the app's own ABI, and the answer
++// comes from the only place that knows it: the ISA directory Android writes
++// next to the dex files of an install, and the ISA the framework named the
++// app with.
++TEST(OatFileAssistantUtilsTest, SelectIsaDirName) {
++  // An app install on the data partition: the ISA directory next to the dex
++  // files says which ABI the app was installed for.
++  EXPECT_EQ("arm64",
++            OatFileAssistant::SelectIsaDirName("/data/app/com.example.arm64/base.apk",
++                                                "/data",
++                                                /*app_isa_string=*/"",
++                                                /*lib_isa_dir_name=*/"arm64"));
++  EXPECT_EQ("x86_64",
++            OatFileAssistant::SelectIsaDirName("/data/app/com.example.x86_64/base.apk",
++                                                "/data",
++                                                /*app_isa_string=*/"",
++                                                /*lib_isa_dir_name=*/"x86_64"));
++  // An app without a native library has no ABI of its own, so its artifacts
++  // keep the name of the ISA of the code.
++  EXPECT_EQ("",
++            OatFileAssistant::SelectIsaDirName("/data/app/com.example.java/base.apk",
++                                                "/data",
++                                                /*app_isa_string=*/"",
++                                                /*lib_isa_dir_name=*/""));
++
++  // The app's own data directory, where the files of an anonymous dex live:
++  // the ISA the framework named the app with.
++  EXPECT_EQ("arm64",
++            OatFileAssistant::SelectIsaDirName("/data/user/0/com.example/Anonymous-DexFile@1.jar",
++                                                "/data",
++                                                /*app_isa_string=*/"arm64",
++                                                /*lib_isa_dir_name=*/""));
++  EXPECT_EQ("arm64",
++            OatFileAssistant::SelectIsaDirName("/data/user_de/0/com.example/Anonymous-DexFile@1.jar",
++                                                "/data",
++                                                /*app_isa_string=*/"arm64",
++                                                /*lib_isa_dir_name=*/""));
++  EXPECT_EQ("",
++            OatFileAssistant::SelectIsaDirName("/data/user/0/com.example/Anonymous-DexFile@1.jar",
++                                                "/data",
++                                                /*app_isa_string=*/"",
++                                                /*lib_isa_dir_name=*/""));
++
++  // The image keeps the name of the ISA its artifacts were built for.
++  EXPECT_EQ("",
++            OatFileAssistant::SelectIsaDirName("/system/priv-app/com.example/oat/base.odex",
++                                                "/data",
++                                                /*app_isa_string=*/"arm64",
++                                                /*lib_isa_dir_name=*/"arm64"));
++}
++
++// The artifacts of an app install are named after the ABI the app was
++// installed for, and the ABI is the ISA directory Android wrote next to the
++// dex files of the install.
++TEST_F(OatFileAssistantBaseTest, DexLocationToOdexFilenameAppIsa) {
++  std::string app_root = android_data_ + "/app";
++  ASSERT_EQ(0, mkdir(app_root.c_str(), 0700));
++
++  // Creates the install directory of an app, with the given native library
++  // directory, and returns it.
++  auto make_install = [this, &app_root](const std::string& name, const std::string& isa_dir) {
++    std::string install_dir = app_root + "/" + name;
++    EXPECT_EQ(0, mkdir(install_dir.c_str(), 0700));
++    if (!isa_dir.empty()) {
++      EXPECT_EQ(0, mkdir((install_dir + "/lib").c_str(), 0700));
++      EXPECT_EQ(0, mkdir((install_dir + "/lib/" + isa_dir).c_str(), 0700));
++    }
++    return install_dir;
++  };
++
++  std::string arm64_install = make_install("com.example.arm64", "arm64");
++  std::string x86_64_install = make_install("com.example.x86_64", "x86_64");
++  std::string java_install = make_install("com.example.java", "");
++
++  std::string error_msg;
++  std::string odex_file;
++
++  EXPECT_TRUE(OatFileAssistant::DexLocationToOdexFilename(arm64_install + "/base.apk",
++                                                           InstructionSet::kX86_64,
++                                                           &odex_file,
++                                                           &error_msg))
++      << error_msg;
++  EXPECT_EQ(arm64_install + "/oat/arm64/base.odex", odex_file);
++
++  EXPECT_TRUE(OatFileAssistant::DexLocationToOdexFilename(x86_64_install + "/base.apk",
++                                                           InstructionSet::kX86_64,
++                                                           &odex_file,
++                                                           &error_msg))
++      << error_msg;
++  EXPECT_EQ(x86_64_install + "/oat/x86_64/base.odex", odex_file);
++
++  // An app without a native library has no ABI of its own, so its artifacts
++  // keep the name of the ISA of the code.
++  EXPECT_TRUE(OatFileAssistant::DexLocationToOdexFilename(java_install + "/base.apk",
++                                                           InstructionSet::kX86_64,
++                                                           &odex_file,
++                                                           &error_msg))
++      << error_msg;
++  EXPECT_EQ(java_install + "/oat/x86_64/base.odex", odex_file);
++
++  // The data directory of the test has to be empty when the test ends.
++  EXPECT_EQ(0, rmdir((arm64_install + "/lib/arm64").c_str()));
++  EXPECT_EQ(0, rmdir((arm64_install + "/lib").c_str()));
++  EXPECT_EQ(0, rmdir(arm64_install.c_str()));
++  EXPECT_EQ(0, rmdir((x86_64_install + "/lib/x86_64").c_str()));
++  EXPECT_EQ(0, rmdir((x86_64_install + "/lib").c_str()));
++  EXPECT_EQ(0, rmdir(x86_64_install.c_str()));
++  EXPECT_EQ(0, rmdir(java_install.c_str()));
++  EXPECT_EQ(0, rmdir(app_root.c_str()));
++}
++
+ // Verify the dexopt status values from dalvik.system.DexFile
+ // match the OatFileAssistant::DexOptStatus values.
+ TEST_F(OatFileAssistantBaseTest, DexOptStatusValues) {
+diff --git a/runtime/runtime.cc b/runtime/runtime.cc
+index 0a422f1bdf9..dde4d6737f9 100644
+--- a/runtime/runtime.cc
++++ b/runtime/runtime.cc
+@@ -1283,6 +1283,10 @@ void Runtime::InitNonZygoteOrPostFork(
+     NativeBridgeAction action,
+     const char* isa,
+     bool profile_system_server) {
++  // The ISA the framework named the app at the fork: the ISA of the app's
++  // own code, which is not the runtime's ISA when the native bridge
++  // translates the app.
++  app_isa_string_ = isa != nullptr ? isa : "";
+   if (is_native_bridge_loaded_) {
+     switch (action) {
+       case NativeBridgeAction::kUnload:
+diff --git a/runtime/runtime.h b/runtime/runtime.h
+index fe5cfa06a92..91aaf3752ec 100644
+--- a/runtime/runtime.h
++++ b/runtime/runtime.h
+@@ -570,6 +570,15 @@ class Runtime {
+     return instruction_set_;
+   }
+ 
++  // The ISA string of the app this process runs, as the framework named it
++  // when it forked the process: the ISA of the app's own code, which is not
++  // the runtime's ISA when the app is translated by the native bridge. Empty
++  // in the zygote, in a host process, and for an app the framework did not
++  // name an ISA for.
++  const std::string& GetAppIsaString() const {
++    return app_isa_string_;
++  }
++
+   EXPORT void SetInstructionSet(InstructionSet instruction_set);
+   void ClearInstructionSet();
+ 
+@@ -1293,6 +1302,10 @@ class Runtime {
+ 
+   InstructionSet instruction_set_;
+ 
++  // The ISA string of the app this process runs, as the framework named it
++  // when it forked the process. See GetAppIsaString().
++  std::string app_isa_string_;
++
+   CompilerCallbacks* compiler_callbacks_;
+   bool is_zygote_;
+   bool is_primary_zygote_;
+-- 
+2.56.1
+

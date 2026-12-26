@@ -1,0 +1,101 @@
+From 59b610fd68fe975bb3aa4d52d609b008b23b20cc Mon Sep 17 00:00:00 2001
+From: aopc <port@localhost>
+Date: Sat, 21 Nov 2026 18:44:06 +0530
+Subject: [PATCH] zink: apply the dma-buf plane offset when binding a
+ single-plane import
+
+A non-DISJOINT dma-buf import can start partway into the shared buffer.
+That is the case for every non-first plane of a YUV buffer that the GL
+frontend has lowered into separate single-plane R8 images: dri2 imports
+each plane as its own resource whose data begins at whandle->offset.
+
+zink only captured that offset on the modifier (is_aux) and DISJOINT
+paths. The plain single-plane path bound the VkImage at obj->offset,
+which is 0 for a dedicated import, so every chroma plane bound at the
+start of the buffer and sampled the LUMA plane as chroma.
+
+Observed on an RTX 3070 Ti (zink on NVK) playing a 1920x1080 YV12 video:
+the picture came out green and magenta while all RGB content was
+correct. Solving the YUV->RGB matrix backwards from the recorded frame
+gives U == V in every region -- the fingerprint of two planes reading the
+same memory. Native GL drivers (radeonsi, iris) import planes themselves
+and never hit this, which is why the same image played video correctly
+on the AMD and Intel machines.
+
+Add the whandle offset at the non-DISJOINT bind. Non-import allocations
+have no whandle, and the luma plane's offset is 0, so nothing else
+changes.
+
+But NOT on the DRM_FORMAT_MODIFIER_EXT path. There the plane offset is
+already carried by the image itself: setup_image_pnext() puts
+whandle->offset into the VkSubresourceLayout of the explicit modifier
+create info, and Vulkan requires memoryOffset to be 0 for an image
+created that way (VUID-VkBindImageMemoryInfo-memoryOffset-09189).
+Adding the offset at the bind as well applies it twice, so the driver
+reads the plane from past the end of the buffer and the chroma comes
+back as noise.
+
+That is the Intel case: on an Intel TGL (zink on ANV) the same 768x400
+YV12 video is created with
+VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, because the gralloc buffer
+carries a DRM format modifier. With the offset applied twice the
+picture was full of colour noise; with it applied once (here, in the
+plane layout) the picture is grey and correct.
+
+Rebased onto Mesa 26.2.5. Upstream extracted the bind out of create_image()
+into a new bind_image_memory() helper, so the fix moves to the
+non-DISJOINT branch there. Upstream has not fixed this itself: the bind
+still uses obj->offset alone.
+
+Rebased onto Mesa 26.3.1: upstream now takes the bo lock around the
+bind and splits the call across two lines, so the hunk moved. The change
+itself is the same.
+---
+ src/gallium/drivers/zink/zink_resource.c | 31 +++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 0de19b3..782a32e 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1584,11 +1584,40 @@ bind_image_memory(struct zink_screen *screen, struct zink_resource_object *obj,
+          return roc_fail_and_cleanup_all;
+       }
+    } else {
++      /* A non-DISJOINT dma-buf import can still start partway into the shared
++       * buffer. That happens for every non-first plane of a YUV buffer that the
++       * GL frontend lowered into separate single-plane R8 images: each plane is
++       * imported as its own image whose data begins at whandle->offset. Only the
++       * modifier (is_aux) and DISJOINT paths applied that offset; this plain
++       * single-plane path bound at obj->offset alone, which for a fresh import is
++       * 0. So both chroma planes bound at the start of the buffer and sampled the
++       * LUMA plane as chroma. Measured on the RTX 3070 Ti (zink on NVK): decoded
++       * video came out green/magenta with U == V everywhere -- the signature of
++       * two planes reading the same memory -- while RGB was correct. Native GL
++       * drivers (radeonsi/iris) import planes themselves and never hit this, so
++       * it was NVIDIA-only. Add the plane offset here. Non-import allocations
++       * have no whandle (offset stays obj->offset) and the luma plane's offset is
++       * 0, so nothing else changes.
++       *
++       * EXCEPT on the DRM_FORMAT_MODIFIER_EXT path: there the plane offset is
++       * already part of the image's own VkSubresourceLayout (setup_image_pnext()
++       * puts whandle->offset into plane_layouts[0].offset), and Vulkan requires
++       * memoryOffset to be 0 for such an image. Adding the offset again here
++       * applies it twice: the driver then reads the plane from beyond the end
++       * of the buffer and the chroma comes out as noise. Measured on an Intel
++       * TGL (zink on ANV) with a 768x400 YV12 video: the picture was grey and
++       * correct with the offset applied once, and full of colour noise with it
++       * applied twice.
++       */
++      VkDeviceSize bind_offset = obj->offset;
++      if (alloc_info->whandle &&
++          ici->tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
++         bind_offset += alloc_info->whandle->offset;
+       if (!(templ->flags & PIPE_RESOURCE_FLAG_SPARSE)) {
+          assert(!alloc_info->need_dedicated || obj->offset == 0);
+          zink_bo_lock_mem(obj->bo);
+          VkResult res = VKSCR(BindImageMemory)(screen->dev, obj->image,
+-                                               zink_bo_get_mem(obj->bo), obj->offset);
++                                               zink_bo_get_mem(obj->bo), bind_offset);
+          zink_bo_unlock_mem(obj->bo);
+          if (res != VK_SUCCESS) {
+             mesa_loge("ZINK: vkBindImageMemory failed");

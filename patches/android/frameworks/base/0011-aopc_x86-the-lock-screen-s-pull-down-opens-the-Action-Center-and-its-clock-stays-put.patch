@@ -1,0 +1,396 @@
+From 88baa31dede2c1a6f16ec39f24fa6264482b0ded Mon Sep 17 00:00:00 2001
+From: Camoufox <camoufox@local>
+Date: Sat, 31 Oct 2026 10:19:52 +0530
+Subject: [PATCH] aopc_x86: the lock screen's pull-down opens the Action
+ Center, and its clock stays put
+
+Two changes to the lock screen's upper half: what its pull-down opens, and where its clock sits when a notification arrives.
+
+The stock split shade is the wrong thing to open on the lock screen here. It
+renders broken on this display -- its quick-settings header is clipped off the
+top of the screen, the brightness slider sits at y=6 -- and it is a phone-shaped
+panel on a desktop. Every other stock request to expand the shade already goes
+to AOPCUI's Action Center instead (see the aopc-no-stock-status-bar-or-shade
+patch and ShadeInteractorSceneContainerImpl.expandNotificationsShade).
+
+The lock screen's pull-down was the one path that escaped that routing, and it
+escaped it for a structural reason: it is a Compose Scene user action, and a
+user action result can only change the scene. The shade scene was never asked
+for; the scene was simply moved, so the request never reached the shade
+interactor where the routing lives.
+
+So the pull-down now aims at a new overlay that renders nothing. The overlay is
+the gesture's landing place: showing it does not change the scene, so the
+keyguard stays exactly where it was and the stock shade never appears. The
+port's shade interactor watches for the overlay and opens the Action Center
+window, and takes the overlay down again when the window is closed, so the next
+pull-down has something to open.
+
+The overlay is not modal: a modal overlay hides the scene it is drawn over,
+which would hide the keyguard.
+
+Upstream puts the clock in the left column and the notifications in the
+right one as soon as anything is posted, so the clock jumped left the
+moment the first notification arrived and stayed there. On this port the
+lock screen's notifications are drawn by the shell instead -- the aopc-ui
+lock screen notification column, 30% of the screen wide on the right -- so
+the clock keeps the middle.
+
+The media carousel still needs the two-column layout, and it already asks
+for it: it is what makes the clock SMALL, and the SMALL case is the branch
+above.
+
+The clock and the date sit on the wallpaper, with the wallpaper's own
+colour, the way the stock keyguard draws them. They used to sit on a pale
+sage card with the widget accent: the card was there to make a fixed green
+readable, but the wallpaper already colours the clock for its own
+background, and a pale card in the middle of the lock screen is a hole in
+the design.
+
+Change-Id: Ied2a1e3a5ff49bb87ecf85a7c2a84c79265d040c
+---
+ .../scene/ui/composable/SceneContainer.kt     |  8 ++-
+ .../LockscreenUpperRegionViewModel.kt         | 14 ++++-
+ .../LockscreenUserActionsViewModel.kt         | 24 ++++---
+ .../scene/SceneContainerFrameworkModule.kt    | 14 +++++
+ .../systemui/scene/shared/model/Overlays.kt   | 13 ++++
+ .../scene/ui/compose/ActionCenterOverlay.kt   | 63 +++++++++++++++++++
+ .../ShadeInteractorSceneContainerImpl.kt      | 45 +++++++++++++
+ .../shade/ui/viewmodel/ShadeUserActions.kt    | 23 +++++++
+ 8 files changed, 194 insertions(+), 10 deletions(-)
+ create mode 100644 packages/SystemUI/src/com/android/systemui/scene/ui/compose/ActionCenterOverlay.kt
+
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt b/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt
+index 21a1a8b2bde87..45e5f82bd6cb8 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt
+@@ -451,7 +451,13 @@ private fun InternalSceneContainer(
+                     // The bouncer overlay is special and not rendered here, so avoid adding
+                     // the fullscreen clickable which modals typically introduce. This avoids
+                     // issues with accessibility touch exploration while on the bouncer.
+-                    isModal = overlayKey != Overlays.Bouncer,
++                    //
++                    // aopc_x86: the Action Center overlay is not modal either. It renders
++                    // nothing and only carries the lock screen's pull-down, so the keyguard
++                    // has to stay visible behind it -- a modal overlay would hide the scene
++                    // it is drawn over.
++                    isModal =
++                        overlayKey != Overlays.Bouncer && overlayKey != Overlays.ActionCenter,
+                 ) {
+                     // Activate the overlay.
+                     LaunchedEffect(overlay) { overlay.activate() }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUpperRegionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUpperRegionViewModel.kt
+index 19dcfa825ffe2..0aa37dbf03e36 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUpperRegionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUpperRegionViewModel.kt
+@@ -141,8 +141,18 @@ constructor(
+         get() =
+             when {
+                 clockSize.choice == ClockSize.SMALL -> Decision(true, "clockSize == SMALL")
+-                !isDozing && (isNotificationStackActive || keyguardMediaViewModel.isMediaVisible) ->
+-                    Decision(true, "!isDozing && (isNotificationStackActive || isMediaVisible)")
++                // aopc_x86: a posted notification no longer moves the clock.
++                //
++                // Upstream puts the clock in the left column and the notifications in
++                // the right one as soon as anything is posted, so the clock jumped left
++                // the moment the first notification arrived and stayed there. On this
++                // port the lock screen's notifications are drawn by the shell instead
++                // (the aopc-ui lock screen notification column), in a column of 30% of
++                // the screen on the right, so the clock keeps the middle.
++                //
++                // The media carousel still needs the two-column layout, and it already
++                // asks for it: it is what makes the clock SMALL, and the SMALL case is
++                // the branch above.
+                 isDozing && isHeadsUpNotificationActive ->
+                     Decision(true, "isDozing && isHeadsUpNotificationActive")
+                 isDozing && isPromotedNotificationActive ->
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt
+index b0f0de922a12d..02c9e636327f1 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenUserActionsViewModel.kt
+@@ -16,6 +16,7 @@
+ 
+ package com.android.systemui.keyguard.ui.viewmodel
+ 
++import com.aopc.systemui.actioncenter.StockShadePolicy
+ import com.android.compose.animation.scene.Swipe
+ import com.android.compose.animation.scene.UserAction
+ import com.android.compose.animation.scene.UserActionResult
+@@ -28,6 +29,7 @@ import com.android.systemui.scene.ui.viewmodel.UserActionsViewModel
+ import com.android.systemui.shade.domain.interactor.ShadeInteractor
+ import com.android.systemui.shade.domain.interactor.ShadeModeInteractor
+ import com.android.systemui.shade.shared.model.ShadeMode
++import com.android.systemui.shade.ui.viewmodel.actionCenterActions
+ import com.android.systemui.shade.ui.viewmodel.dualShadeActions
+ import com.android.systemui.shade.ui.viewmodel.singleShadeActions
+ import com.android.systemui.shade.ui.viewmodel.splitShadeActions
+@@ -88,13 +90,21 @@ constructor(
+                                 )
+                             }
+ 
+-                            addAll(
+-                                when (shadeMode) {
+-                                    ShadeMode.Single -> singleShadeActions()
+-                                    ShadeMode.Split -> splitShadeActions()
+-                                    ShadeMode.Dual -> dualShadeActions()
+-                                }
+-                            )
++                            // aopc_x86: on this port the Action Center is the notification
++                            // surface, and the stock split shade renders broken on the lock
++                            // screen -- its quick-settings header is clipped off the top of
++                            // the display. The pull-down opens the Action Center instead.
++                            if (StockShadePolicy.enabled) {
++                                addAll(
++                                    when (shadeMode) {
++                                        ShadeMode.Single -> singleShadeActions()
++                                        ShadeMode.Split -> splitShadeActions()
++                                        ShadeMode.Dual -> dualShadeActions()
++                                    }
++                                )
++                            } else {
++                                addAll(actionCenterActions())
++                            }
+                         }
+                         .associate { it }
+                 }
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/SceneContainerFrameworkModule.kt b/packages/SystemUI/src/com/android/systemui/scene/SceneContainerFrameworkModule.kt
+index 165d03e66a0fa..b48e16d503c6e 100644
+--- a/packages/SystemUI/src/com/android/systemui/scene/SceneContainerFrameworkModule.kt
++++ b/packages/SystemUI/src/com/android/systemui/scene/SceneContainerFrameworkModule.kt
+@@ -34,7 +34,9 @@ import com.android.systemui.scene.domain.startable.StatusBarStartable
+ import com.android.systemui.scene.shared.model.Overlays
+ import com.android.systemui.scene.shared.model.SceneContainerConfig
+ import com.android.systemui.scene.shared.model.Scenes
++import com.android.systemui.scene.ui.composable.Overlay
+ import com.android.systemui.scene.ui.composable.SceneContainerTransitions
++import com.android.systemui.scene.ui.compose.ActionCenterOverlay
+ import com.android.systemui.shade.shared.flag.DualShadeFlag
+ import com.android.systemui.statusbar.quickactions.StatusBarQuickActionChips
+ import dagger.Binds
+@@ -42,6 +44,7 @@ import dagger.Module
+ import dagger.Provides
+ import dagger.multibindings.ClassKey
+ import dagger.multibindings.IntoMap
++import dagger.multibindings.IntoSet
+ 
+ /** Scene framework Dagger module suitable for AOSP. */
+ @Module(
+@@ -93,6 +96,14 @@ interface SceneContainerFrameworkModule {
+         impl: WindowRootViewVisibilityInteractor
+     ): CoreStartable
+ 
++    /**
++     * aopc_x86: the Action Center overlay, so the lock screen's pull-down has a target that
++     * does not change the scene.
++     */
++    @Binds
++    @IntoSet
++    fun actionCenterOverlay(overlay: ActionCenterOverlay): Overlay
++
+     companion object {
+ 
+         private fun determineInitialScene(lockPatternUtils: LockPatternUtils): SceneKey {
+@@ -156,6 +167,9 @@ interface SceneContainerFrameworkModule {
+                         Overlays.QuickSettingsShade.takeIf { DualShadeFlag.isEnabled },
+                         Overlays.QuickAction.takeIf { StatusBarQuickActionChips.isEnabled },
+                         Overlays.Bouncer,
++                        // aopc_x86: the lock screen's pull-down lands here instead of on the
++                        // stock shade scene, and the port opens the Action Center from it.
++                        Overlays.ActionCenter,
+                     ),
+                 navigationDistances =
+                     buildMap {
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/shared/model/Overlays.kt b/packages/SystemUI/src/com/android/systemui/scene/shared/model/Overlays.kt
+index 3135747ccadd2..265a0c9043045 100644
+--- a/packages/SystemUI/src/com/android/systemui/scene/shared/model/Overlays.kt
++++ b/packages/SystemUI/src/com/android/systemui/scene/shared/model/Overlays.kt
+@@ -25,6 +25,19 @@ import com.android.systemui.plugins.keyguard.ui.composable.elements.LockscreenMo
+  * PLEASE KEEP THE KEYS SORTED ALPHABETICALLY.
+  */
+ object Overlays {
++    /**
++     * aopc_x86: the Action Center overlay.
++     *
++     * It carries no content of its own: the Action Center is a window, not a piece of the
++     * scene container. The overlay exists so the lock screen's pull-down has a target that
++     * does not change the scene -- showing it is what tells the port to open that window.
++     *
++     * The stock split shade is the wrong thing to open on the lock screen here: it renders
++     * broken on this display (its quick-settings header is clipped off the top), and the
++     * port has already routed every other stock expand request to the Action Center.
++     */
++    @JvmField val ActionCenter = OverlayKey("action_center")
++
+     /**
+      * The bouncer is the overlay that displays authentication challenges like PIN, password, or
+      * pattern.
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/ui/compose/ActionCenterOverlay.kt b/packages/SystemUI/src/com/android/systemui/scene/ui/compose/ActionCenterOverlay.kt
+new file mode 100644
+index 0000000000000..e4a770eb8548c
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/scene/ui/compose/ActionCenterOverlay.kt
+@@ -0,0 +1,63 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.systemui.scene.ui.compose
++
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import com.android.compose.animation.scene.ContentScope
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.scene.shared.model.Overlays
++import com.android.systemui.scene.ui.composable.Overlay
++import javax.inject.Inject
++import kotlinx.coroutines.awaitCancellation
++
++/**
++ * aopc_x86: the overlay that stands in for the stock shade on the lock screen.
++ *
++ * The lock screen's pull-down is a scene user action, and every user action result changes
++ * the scene -- there is no result that says "do something else instead". So the pull-down is
++ * aimed at this overlay instead of the stock shade scene: the overlay renders nothing, the
++ * keyguard stays exactly where it was, and the port's shade interactor opens the Action
++ * Center window when it sees the overlay come up.
++ *
++ * The overlay is deliberately empty rather than a copy of the Action Center's content: the
++ * Action Center is a window with its own lifecycle, its own insets and its own dismiss
++ * handling, and rendering it twice would mean two copies of that state.
++ */
++@SysUISingleton
++class ActionCenterOverlay @Inject constructor() : Overlay {
++
++    override val key = Overlays.ActionCenter
++
++    override val alwaysCompose: Boolean = false
++
++    override suspend fun activate(): Nothing {
++        awaitCancellation()
++    }
++
++    @Composable
++    override fun ContentScope.Content(modifier: Modifier) {
++        // Nothing to draw. The overlay is the gesture's landing place, not a surface.
++        //
++        // Full size, because the scene framework lays overlays out against the whole
++        // container, but with nothing in it: a Box with no pointer input of its own does
++        // not swallow touches, so the keyguard underneath keeps working.
++        Box(modifier.fillMaxSize())
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt b/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
+index 1d94a946c4fcf..850e1aca9c5f5 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/domain/interactor/ShadeInteractorSceneContainerImpl.kt
+@@ -51,10 +51,12 @@ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.drop
+ import kotlinx.coroutines.flow.flatMapLatest
+ import kotlinx.coroutines.flow.flowOf
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.stateIn
++import kotlinx.coroutines.launch
+ 
+ /** ShadeInteractor implementation for Scene Container. */
+ @OptIn(ExperimentalCoroutinesApi::class)
+@@ -70,6 +72,49 @@ constructor(
+ ) : BaseShadeInteractor {
+     init {
+         SceneContainerFlag.unsafeAssertInNewMode()
++        observeActionCenterOverlay()
++    }
++
++    /**
++     * aopc_x86: open the Action Center when the lock screen's pull-down puts the Action
++     * Center overlay up, and take the overlay down again when the window goes away.
++     *
++     * The overlay carries no content: it is the gesture's landing place, because every
++     * scene user action has to change the scene and the Action Center is a window, not a
++     * piece of the scene container. The window it stands for is opened here, on the
++     * SystemUI side of the scene framework, because that is where the scene's state can be
++     * watched.
++     */
++    private fun observeActionCenterOverlay() {
++        scope.launch {
++            sceneInteractor.transitionStateFlow
++                .flatMapLatest { state -> state.currentOverlays() }
++                .map { overlays -> Overlays.ActionCenter in overlays }
++                .distinctUntilChanged()
++                .collect { overlayUp ->
++                    if (overlayUp && routeToAopcActionCenter) {
++                        ActionCenterBridge.show()
++                    }
++                }
++        }
++        scope.launch {
++            ActionCenterBridge.isShowing
++                // The first value is the current one, not a change: the Action Center is
++                // not showing when the system starts, and there is no overlay to take
++                // down then.
++                .drop(1)
++                .distinctUntilChanged()
++                .collect { showing ->
++                    if (!showing) {
++                        // The user closed the Action Center. Take the overlay down with
++                        // it, or the next pull-down would have nothing to open.
++                        sceneInteractor.hideOverlay(
++                            overlay = Overlays.ActionCenter,
++                            loggingReason = "the Action Center was closed",
++                        )
++                    }
++                }
++        }
+     }
+ 
+     override val shadeExpansionFlow: StateFlow<Float> =
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeUserActions.kt b/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeUserActions.kt
+index 72b4eee0731d3..7b8ab3ed22cae 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeUserActions.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/ui/viewmodel/ShadeUserActions.kt
+@@ -55,6 +55,29 @@ fun singleShadeActions(
+         .toTypedArray()
+ }
+ 
++/**
++ * aopc_x86: the actions that open the port's Action Center instead of the stock shade.
++ *
++ * The lock screen's pull-down cannot open a window directly: every user action result
++ * changes the scene, and the Action Center is not part of the scene container. So the
++ * pull-down is aimed at the Action Center overlay, which renders nothing, and the port's
++ * shade interactor opens the window when it sees the overlay come up.
++ *
++ * The stock split shade is the wrong thing to open here: on this display it renders
++ * broken -- its quick-settings header is clipped off the top of the screen -- and the port
++ * has already routed every other stock expand request to the Action Center.
++ */
++fun actionCenterActions(): Array<Pair<UserAction, UserActionResult>> {
++    val result = UserActionResult.ShowOverlay(Overlays.ActionCenter)
++    return arrayOf(
++        // Swiping down, not from the edge.
++        Swipe.Down to result,
++        Swipe.Down(pointerCount = 2) to result,
++        swipeDownFromTopEdge() to result,
++        swipeDownFromTopEdge(pointerCount = 2) to result,
++    )
++}
++
+ /** Returns collection of [UserAction] to [UserActionResult] pairs for opening the split shade. */
+ fun splitShadeActions(): Array<Pair<UserAction, UserActionResult>> {
+     return arrayOf(

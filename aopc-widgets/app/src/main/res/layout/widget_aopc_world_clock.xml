@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The world clock's body: one city at a time, sliding to the next.
+
+  An AdapterViewFlipper rather than a row of four: the widget is a third of the width it
+  was, and four cities side by side in that width meant four clipped pills. One city
+  fills the card, and the flipper slides to the next one on its own.
+
+  The cities come from a RemoteViewsService (WorldClockService): a flipper is a
+  collection widget, and a collection widget in a RemoteViews is filled by an adapter
+  over a service, not by addView().
+-->
+<AdapterViewFlipper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/aopc_widget_clock_flipper"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:autoStart="true"
+    android:flipInterval="12000"
+    android:inAnimation="@anim/aopc_widget_slide_in"
+    android:outAnimation="@anim/aopc_widget_slide_out" />

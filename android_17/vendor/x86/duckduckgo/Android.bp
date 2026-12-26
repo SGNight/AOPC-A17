@@ -1,0 +1,50 @@
+// DuckDuckGo (com.duckduckgo.mobile.android) -- private search browser.
+// Bundled because the device's browser slot is otherwise empty, and
+// this is the one browser on the image that needs no Google account and
+// no Play dependency at all. (What it does with the network is DDG's
+// business, not this recipe's -- App Protection can pull APKs from other
+// stores, so do not read this as a promise about traffic.)
+//
+// PROVENANCE. Fetched, not committed: tools/fetch-apps.sh pulls the F-Droid
+// build below into DuckDuckGo.apk and hard-fails unless it hashes to the sha256
+// listed here. That script holds the canonical pin.
+//
+//   source       https://f-droid.org/repo/com.duckduckgo.mobile.android_52953000.apk
+//   version      5.295.3 (versionCode 52953000), targetSdk 36
+//   sha256       f8ad6fe5e2785f6965c2806ddeb66309d59df053ab75ce3cf7e96c10cae90727
+//   JNI          36 entries across arm64-v8a, armeabi-v7a, x86, x86_64
+//
+// F-Droid and not GitHub: GitHub publishes only an arm64 Play build, so this
+// is the sole source carrying x86_64 code. Universal is deliberate -- lib/x86_64
+// is present, but so are three ARM ABIs that run through the Houdini bridge.
+// Stripping to x86_64 would mean re-signing, which breaks F-Droid's hash chain
+// for no gain on this device.
+//
+// USER APP, NOT A SYSTEM APP (changed 2026-11-14). It used to be an
+// android_app_import in product/app -- a system app, so not uninstallable.
+// It is now preload data that aopc_preload.sh pm-installs at boot, and the
+// user can uninstall it like any other app.
+//
+// prebuilt_etc copies the file byte for byte, so the F-Droid release's own
+// signature survives and the browser keeps updating itself from F-Droid's
+// index. The old system install had to repack the archive to re-sign it.
+//
+// THE DEFAULT BROWSER ROLE IS UNAFFECTED: /product/etc/preferred-apps/pc.xml
+// names this component, and AOSP's preferred-apps reader (services/core/.../
+// pm/Settings.java, readDefaultPreferredActivitiesLPw) applies it to whatever
+// package holds the component -- it does not require a system app.
+//
+// The location permissions this app holds come from the same AOSP rule that
+// grants them to the default browser (DefaultPermissionGrantPolicy, the
+// "Browser" case). That rule reaches a non-system browser only when the
+// browser is known to the resolver, so aopc_preload.sh grants
+// ACCESS_COARSE_LOCATION and ACCESS_FINE_LOCATION explicitly as well.
+//
+// No privapp allowlist: nothing here is signature|privileged.
+prebuilt_etc {
+    name: "DuckDuckGo.preload",
+    src: "DuckDuckGo.apk",
+    filename: "DuckDuckGo.apk",
+    soc_specific: true,
+    sub_dir: "preload",
+}

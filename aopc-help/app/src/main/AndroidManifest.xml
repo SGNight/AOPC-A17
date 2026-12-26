@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.aopc.help"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <!--
+      No permission at all.
+
+      Every page of the guide is text that travels inside the APK, so the app asks
+      for nothing: it does not read the device, it does not use the network, and it
+      does not draw over other apps. A help app that asked for a permission would ask
+      the user for trust before it could show a word of it.
+    -->
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.AopcHelp">
+
+        <!-- The front door. The activity's label is the launcher's entry, so it is the
+             app's short name: the launcher says "AOPC Help". -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

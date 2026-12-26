@@ -1,0 +1,450 @@
+From 086fb0dc1ad2a06f20c645417ecc6f0696c23bf8 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 02:06:24 +0530
+Subject: [PATCH] aopc: the gamepad's axes drive the stick they are bound to
+
+The gamepad's axes drive the stick they are bound to, and the analog stick
+is not fired by a press, so the switch says so.
+
+--- aopc: the gamepad's axes drive the stick they are bound to
+
+A gamepad's axes were readable and not usable.  The engine read an axis
+binding and compared it with a threshold, so an axis was a key that
+happened to be a number, and a stick was four of those keys -- which is
+a stick a player feels the edges of.
+
+Panda's own joystick is not four keys.  It is one touch that follows the
+stick, and the axes are read as a pair with a radius-shaped dead zone
+around the centre: a light push is a light push, and a stick pushed
+diagonally has to travel further to leave the zone than one pushed
+straight.
+
+So a binding can now be an analog stick: it names the two axes, the one
+across and the one up, and the dead zone around the centre.  The two are
+read together, because the dead zone is a radius and a radius needs both
+of them.  The vector they make is the stick's direction, with its own
+strength, and it is added to the direction keys' own -- so a stick that is
+driven by the keys still behaves exactly as it did, and a stick driven by
+the axes moves as far as the player pushes.
+
+The touch follows the stick and does not slide to it.  The slide smooths a
+jump from one arm of a digital stick to the next, and every axis report
+would restart it: the touch would spend its whole life a slide behind the
+stick, which is the one thing a stick must not do.
+
+And the axes' own vector goes with the layout.  A stick that the old
+layout was pushing must not keep its direction under the new one, and an
+idle pad reports nothing that would correct it.
+
+The wire grows two fields: the second axis and the dead zone.  The older
+versions are still read, so a layout written by an older app still works,
+and a layout with no dead zone of its own gets Panda's.
+
+The hat comes with it: it is two axes like any other, and it was not in
+the catalogue at all -- the picker offered six axes and a pad has more
+than that.
+
+Change-Id: If3b5ae47c157b640c75073cb32fd9974d04c602e
+
+--- aopc: the analog stick is not fired by a press, so the switch says so
+
+The gamepad's axes brought a new binding type, and the switch that fires
+a binding did not name it -- so the tree did not compile, and the image
+that carries the engine did not get built.
+
+The type is never reached by that switch: an analog stick is driven by
+the axes, and the axis path reads the pair, works out the push and moves
+the touch itself.  A key event has nothing to do there, so the case says
+exactly that and does nothing.
+
+Change-Id: Id688fdc1b5fa488f5689983184a6422935651095
+---
+ services/inputflinger/dispatcher/GameKeyMapper.cpp | 204 ++++++++++++++++++++-
+ services/inputflinger/dispatcher/GameKeyMapper.h   |  18 ++
+ 2 files changed, 214 insertions(+), 8 deletions(-)
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index 758584ffd47..b3d4129a39d 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -83,6 +83,24 @@ constexpr int32_t RECOIL_TICK_MS = 10;
+ constexpr float PRECISION_SCALE = 0.5f;
+ /** How far a gamepad axis must travel before it counts as pressed. */
+ constexpr float AXIS_THRESHOLD = 0.5f;
++/**
++ * The dead zone of an analog stick: how far the axes have to leave the centre before the
++ * stick moves at all.
++ *
++ * <p>It is Panda's own number. Panda's dead zone is a radius, not a pair of squares: a
++ * stick that is pushed diagonally has to travel further to leave the zone than one pushed
++ * straight, which is what a radius does and what a pair of squares does not.
++ */
++constexpr float AXIS_DEADZONE_DEFAULT = 0.18f;
++/**
++ * The outer edge of an analog stick's travel: the radius at which the stick is pushed all
++ * the way over.
++ *
++ * <p>It is Panda's own number, and it is the outside of the curve: between the dead zone
++ * and this the stick's push grows linearly, so a small push is a small push and the
++ * player is not fighting a stick that snaps to full speed.
++ */
++constexpr float AXIS_OUTER_DEFAULT = 1.0f;
+ /** How long to wait before trying again a lift the dispatcher refused. */
+ constexpr int32_t RETRY_MS = 20;
+ /** How many times a refused lift is tried before the mapper gives up on it. */
+@@ -130,6 +148,14 @@ constexpr const char* SPEC_MAGIC_LEGACY = "AOPCKEYMAP3";
+  * versions are read the way they were.
+  */
+ constexpr const char* SPEC_MAGIC_TIMELINE = "AOPCKEYMAP6";
++/**
++ * The version that carries the analog stick.
++ *
++ * <p>Two fields more than the version before: the second axis of the stick, and the dead
++ * zone around the centre. The record is twenty-one fields. The older versions are read the
++ * way they were, so a layout written by an older app still works.
++ */
++constexpr const char* SPEC_MAGIC_ANALOG = "AOPCKEYMAP7";
+ 
+ /**
+  * What a timeline's step does: a press, a lift and a move.
+@@ -311,6 +337,18 @@ enum class BindingType : int32_t {
+      * player can put the crosshair where it wants it.
+      */
+     Precision = 14,
++    /**
++     * The analog stick: a stick whose direction comes from a gamepad's axes.
++     *
++     * <p>It is a stick and not a key: the touch lands where the stick is drawn and the
++     * axes say how far from the centre it lands, so a light push is a light push. The
++     * binding names the two axes -- the one across and the one up -- and the dead zone
++     * around the centre.
++     *
++     * <p>It is Panda's own: Panda's joystick is one touch that follows the stick, and the
++     * axes are read as a pair with a radius-shaped dead zone around the centre.
++     */
++    AxisStick = 15,
+ };
+ 
+ struct GameKeyMapper::Binding {
+@@ -347,6 +385,26 @@ struct GameKeyMapper::Binding {
+     /** Gamepad axis bindings only: which axis, and which way past the threshold counts. */
+     int32_t axis = 0;
+     bool axisPositive = true;
++    /**
++     * The second axis of an analog stick, as the wire carries it: the packed axis
++     * code, and zero for none.
++     *
++     * <p>It is packed the same way the first axis is, in the code: the axis index and
++     * the sign in one number.
++     */
++    int32_t axisYCode = 0;
++    /** The second axis of an analog stick: which axis, and which way counts. */
++    int32_t axisY = 0;
++    bool axisYPositive = true;
++    /**
++     * The dead zone of an analog stick: the radius the axes have to leave before the
++     * stick moves at all.
++     *
++     * <p>It is the player's, and it is a radius and not a pair of squares: a stick
++     * pushed diagonally has to travel further to leave the zone than one pushed
++     * straight.
++     */
++    float deadzone = AXIS_DEADZONE_DEFAULT;
+     /**
+      * The control this binding belongs to, from the layout.
+      *
+@@ -418,6 +476,15 @@ struct GameKeyMapper::Config {
+     std::map<int32_t, std::deque<Binding>> byCode;
+     /** The gamepad axis bindings, in declaration order. The edge state is indexed the same way. */
+     std::vector<const Binding*> axes;
++    /**
++     * The analog sticks: the bindings whose direction comes from a pair of axes.
++     *
++     * <p>They are apart from the axis bindings above because the two are read
++     * differently: an axis binding is a threshold and fires on and off, and an analog
++     * stick is a pair of axes read together, because the dead zone around the centre
++     * is a radius and a radius needs both of them.
++     */
++    std::vector<const Binding*> axisSticks;
+     /**
+      * The anchor of a stick: where its keys are drawn, so a stick is centred where it was
+      * drawn.
+@@ -636,6 +703,11 @@ bool GameKeyMapper::setKeyMap(const std::string& pkg, const std::string& spec) {
+                      << ", keeping the previous one";
+         return false;
+     }
++    // The axes' own vector goes with the layout: a stick that the old layout was
++    // pushing must not keep its direction under the new one, and an idle pad reports
++    // nothing that would correct it.
++    mJoyAxis[0] = {0.f, 0.f};
++    mJoyAxis[1] = {0.f, 0.f};
+     refreshLocked();
+     return true;
+ }
+@@ -912,6 +984,9 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+     } else if (tokens[0] == SPEC_MAGIC_TIMELINE) {
+         fieldsPerRecord = 19;
+         hasTimelines = true;
++    } else if (tokens[0] == SPEC_MAGIC_ANALOG) {
++        fieldsPerRecord = 21;
++        hasTimelines = true;
+     } else if (tokens[0] == SPEC_MAGIC_LEGACY) {
+         fieldsPerRecord = 12;
+     } else {
+@@ -1009,8 +1084,19 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+                 return false;
+             }
+         }
++        if (fieldsPerRecord == 21) {
++            // The analog stick's own two fields: the second axis, packed the way the
++            // first one is, and the dead zone around the centre. A malformed field is
++            // refused here rather than clamped, the way the pan rectangle's edges are.
++            if (!parseInt(tokens[index + 19], &binding.axisYCode) ||
++                    !parseFloat(tokens[index + 20], &binding.deadzone)) {
++                *error = StringPrintf("binding %d has a malformed field", i);
++                return false;
++            }
++            binding.deadzone = clampf(binding.deadzone, 0.f, 0.99f);
++        }
+         index += fieldsPerRecord;
+-        if (type < 0 || type > static_cast<int32_t>(BindingType::Precision)) {
++        if (type < 0 || type > static_cast<int32_t>(BindingType::AxisStick)) {
+             *error = StringPrintf("binding %d has an unknown type %d", i, type);
+             return false;
+         }
+@@ -1048,9 +1134,24 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             binding.axis = packed >> 1;
+             binding.axisPositive = (packed & 1) == 0;
+         }
+-        if (binding.type == BindingType::Joystick) {
++        if (binding.type == BindingType::AxisStick) {
++            // An analog stick names two axes: the one across, in the code, and the one
++            // up, in the record's own field. Both are packed the same way.
++            //
++            // A stick with one axis is not a stick: it can only go one way, and a
++            // control that can only go one way is a key. It is dropped, exactly as a
++            // binding the engine cannot use is dropped.
++            if (binding.axisYCode == 0 || binding.code > KEY_AXIS_BASE) {
++                continue;
++            }
++            const int32_t packedY = KEY_AXIS_BASE - binding.axisYCode;
++            binding.axisY = packedY >> 1;
++            binding.axisYPositive = (packedY & 1) == 0;
++        }
++        if (binding.type == BindingType::Joystick || binding.type == BindingType::AxisStick) {
+             // One pointer per stick: the direction keys share the id it allocated, so a four-key
+-            // WASD stick costs one of the pointer slots, not four.
++            // WASD stick costs one of the pointer slots, not four. An analog stick is the
++            // same thing driven by axes, and it shares the pointer of the stick it is.
+             if (config->stickPointerId[binding.stick] == 0) {
+                 if (nextPointerId > MAX_POINTERS) {
+                     continue; // out of pointer ids
+@@ -1064,7 +1165,7 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+             }
+             binding.pointerId = nextPointerId++;
+         }
+-        if (binding.type == BindingType::Joystick) {
++        if (binding.type == BindingType::Joystick || binding.type == BindingType::AxisStick) {
+             ++config->stickCount[binding.stick];
+             if (config->stickCount[binding.stick] == 1) {
+                 // The stick is one control, and it has one place and one throw. They are the
+@@ -1083,7 +1184,10 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+                 config->stickRadius[binding.stick] = binding.r;
+             }
+         }
+-        const bool isAxis = binding.code <= KEY_AXIS_BASE;
++        // An analog stick's code is an axis and not a key, so it is not an axis binding
++        // either: it is read as a pair of axes and not as a threshold.
++        const bool isAxis = binding.code <= KEY_AXIS_BASE &&
++                binding.type != BindingType::AxisStick;
+         // A code can have more than one binding: the same key in several places fires all of
+         // them. The deque keeps the pointers below valid as the layout grows.
+         config->byCode[binding.code].push_back(binding);
+@@ -1106,6 +1210,9 @@ bool GameKeyMapper::parseSpecLocked(const std::string& pkg, const std::string& s
+         if (isAxis) {
+             config->axes.push_back(&config->byCode.find(binding.code)->second.back());
+         }
++        if (binding.type == BindingType::AxisStick) {
++            config->axisSticks.push_back(&config->byCode.find(binding.code)->second.back());
++        }
+         if (binding.controlId != 0) {
+             // The control is the group of bindings that share an id. The app draws them as
+             // one thing, and the id is the only thing the two sides agree on.
+@@ -1732,6 +1839,11 @@ bool GameKeyMapper::onBindingLocked(const Config& config, const Binding& binding
+             }
+             updateJoystickLocked(config, binding);
+             break;
++        case BindingType::AxisStick:
++            // An analog stick is not fired by a press. The axes drive it: the axis path
++            // reads the pair, works out the push and moves the touch, so a key event
++            // has nothing to do here.
++            break;
+         case BindingType::Aim:
+             if (down) {
+                 mAimKeyCodes.insert(binding.code);
+@@ -1870,7 +1982,17 @@ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& bi
+         dy += held.second.second;
+     }
+     const float len = std::hypot(dx, dy);
+-    if (len < 0.01f) {
++    if (len > 0.01f) {
++        // The keys that are down give the direction; the strength of the push is the
++        // stick's own, so only the direction is kept. An analog stick is added on top
++        // of that, and it brings its own strength: a light push is a light push.
++        dx /= len;
++        dy /= len;
++    }
++    dx += mJoyAxis[stick].first;
++    dy += mJoyAxis[stick].second;
++    const float total = std::hypot(dx, dy);
++    if (total < 0.01f) {
+         // No direction key is down: the stick lets go of the screen. A finger that stayed
+         // down would keep the character running with nothing held.
+         //
+@@ -1902,8 +2024,12 @@ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& bi
+     // slower than it walked straight ahead, which is the one thing a stick must not do.
+     // Panda puts the diagonal on the circle with the rest of the directions, and so does
+     // the port now: a direction is a direction, and it is as strong as any other.
+-    const float ox = (dx / len) * reach;
+-    const float oy = (dy / len) * reach;
++    // The touch reaches the rim when the stick is pushed all the way over, and less
++    // than the rim when it is not. The keys alone push it all the way, as they always
++    // did; the axes alone push it as far as the player pushed.
++    const float scale = total > 1.f ? 1.f / total : 1.f;
++    const float ox = dx * scale * reach;
++    const float oy = dy * scale * reach;
+     // The radius is a fraction of the screen's **short side**, and the offsets have to be
+     // turned into pixels over the short side and back into the fractions the pointer
+     // takes.
+@@ -1932,6 +2058,16 @@ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& bi
+     const float x = mScreenW > 0 ? px / static_cast<float>(mScreenW) : centreX;
+     const float y = mScreenH > 0 ? py / static_cast<float>(mScreenH) : centreY;
+     // The touch travels there. It does not appear there.
++    if (binding.type == BindingType::AxisStick) {
++        // An analog stick does not slide: it follows.
++        //
++        // The slide smooths a jump from one arm of a digital stick to the next. An
++        // analog stick has no jump to smooth -- the pad's own movement is already
++        // smooth -- and a slide is restarted by every axis report, so the touch
++        // would spend its whole life a slide behind the stick.
++        moveStickLocked(binding.pointerId, centreX, centreY, x, y);
++        return;
++    }
+     slideStickLocked(binding.pointerId, centreX, centreY, x, y, radius * shortSide);
+ }
+ 
+@@ -1942,6 +2078,25 @@ float GameKeyMapper::smootherstep(float t) {
+     return t * t * t * (t * (t * 6.f - 15.f) + 10.f);
+ }
+ 
++/**
++ * Moves a stick's touch to where the stick is.
++ *
++ * <p>The touch goes down at the stick's centre, where the player's thumb is, and it
++ * moves with the stick from there. It is the analog stick's own way: a digital stick
++ * slides to its arm instead, because a key press jumps.
++ */
++void GameKeyMapper::moveStickLocked(int32_t pointerId, float centreX, float centreY, float x,
++                                    float y) {
++    if (mPointers.find(pointerId) == mPointers.end()) {
++        if (!pointerDownLocked(pointerId, centreX, centreY)) {
++            return; // the dispatcher refused the press: there is nothing to move
++        }
++    }
++    pointerSetLocked(pointerId, x, y);
++    // And the new position has to be flushed out, or the game keeps the last one.
++    flushLocked();
++}
++
+ void GameKeyMapper::slideStickLocked(int32_t pointerId, float centreX, float centreY, float toX,
+                                      float toY, float radiusPx) {
+     // Where the touch is now. A touch that is already down is where the last slide left
+@@ -2517,6 +2672,37 @@ void GameKeyMapper::handleJoystickAxesLocked(const Config& config, const MotionE
+         mAxisState[i] = on ? 1.f : 0.f;
+         onBindingLocked(config, *binding, on);
+     }
++    for (const Binding* binding : config.axisSticks) {
++        // The two axes are read together, because the dead zone around the centre is
++        // a radius and a radius needs both of them: a stick pushed diagonally has to
++        // travel further to leave the zone than one pushed straight.
++        const float rawX = event.getAxisValue(binding->axis, /*pointerIndex=*/0);
++        const float rawY = event.getAxisValue(binding->axisY, /*pointerIndex=*/0);
++        const float ax = binding->axisPositive ? rawX : -rawX;
++        const float ay = binding->axisYPositive ? rawY : -rawY;
++        if (!std::isfinite(ax) || !std::isfinite(ay)) {
++            // A pad that reports a number that is not a number is not to be trusted:
++            // the stick lets go rather than jumping to the side.
++            mJoyAxis[binding->stick] = {0.f, 0.f};
++            updateJoystickLocked(config, *binding);
++            continue;
++        }
++        const float len = std::hypot(ax, ay);
++        float dx = 0.f;
++        float dy = 0.f;
++        if (len > binding->deadzone) {
++            // Panda's curve: the push grows linearly from the edge of the dead zone to
++            // the stick's full travel, and the direction is the direction the player
++            // pushed.
++            const float outer = AXIS_OUTER_DEFAULT;
++            const float span = std::max(0.01f, outer - binding->deadzone);
++            const float mag = std::clamp((len - binding->deadzone) / span, 0.f, 1.f);
++            dx = (ax / len) * mag;
++            dy = (ay / len) * mag;
++        }
++        mJoyAxis[binding->stick] = {dx, dy};
++        updateJoystickLocked(config, *binding);
++    }
+ }
+ 
+ // -------------------------------------------------------------------------------------------
+@@ -2671,6 +2857,8 @@ void GameKeyMapper::resetStateLocked() {
+     mTimelineRuns.clear();
+     mJoyHeld[0].clear();
+     mJoyHeld[1].clear();
++    mJoyAxis[0] = {0.f, 0.f};
++    mJoyAxis[1] = {0.f, 0.f};
+     // The slides in flight go with them: a step that arrives after the reset would put a
+     // finger down on a stick that is not there any more.
+     mStickSlideRun.clear();
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index bcb65d8e4ab..3463bd64edf 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -112,6 +112,12 @@ public:
+      * {@code AOPCKEYMAP4} (fifteen fields) and the twelve-field {@code AOPCKEYMAP3}. A v3
+      * layout carries no control ids, so it has no controls.
+      *
++     * <p>{@code AOPCKEYMAP7} is twenty-one fields: the nineteen of v6 and two more, the
++     * second axis of an analog stick and the dead zone around its centre. A binding of
++     * the analog kind names its first axis in the code -- packed the way the axis codes
++     * are -- and its second one in the twentieth field, and the twenty-first is the
++     * radius the axes have to leave before the stick moves at all.
++     *
+      * <p>The two sensitivities are the number of screen pixels the touch moves for every mouse
+      * pixel the mouse moves. They are split because a 16:9 desktop is not square: the same mouse
+      * movement covers more of the screen vertically than horizontally, so one value cannot serve
+@@ -573,6 +579,7 @@ private:
+      * @param toY where the touch is going, as a fraction of the screen
+      * @param radiusPx the stick's radius, in pixels
+      */
++    void moveStickLocked(int32_t pointerId, float centreX, float centreY, float x, float y);
+     void slideStickLocked(int32_t pointerId, float centreX, float centreY, float toX, float toY,
+                           float radiusPx);
+ 
+@@ -807,6 +814,17 @@ private:
+      * is gone from it.
+      */
+     std::map<int32_t, std::pair<float, float>> mJoyHeld[2];
++    /**
++     * The direction each stick is being pushed to by the gamepad's axes, one pair per
++     * stick.
++     *
++     * <p>It is a pair and not a flag because an analog stick's strength is the thing: a
++     * light push is a light push, and a flag would say only that the stick is pushed.
++     * <p>It is the axes' own vector, with the dead zone already taken off it, so the
++     * stick's arithmetic is the same as it is for the keys: the direction keys give a
++     * direction and the axes give a direction and a strength, and the two add up.
++     */
++    std::pair<float, float> mJoyAxis[2] = {{0.f, 0.f}, {0.f, 0.f}};
+     /**
+      * The slide in flight for each pointer: the run it belongs to.
+      *

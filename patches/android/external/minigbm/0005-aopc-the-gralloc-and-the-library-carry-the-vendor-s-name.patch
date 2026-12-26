@@ -1,0 +1,141 @@
+From 5dded2006ea1e43a02744dcc190026ad77e7778e Mon Sep 17 00:00:00 2001
+From: AOPC Port <port@local>
+Date: Sun, 20 Dec 2026 11:27:39 +0530
+Subject: [PATCH] aopc: the gralloc and the library carry the vendor's name
+
+The app loads its own gralloc by name, and the name it asks for is the
+vendor's -- so the app's own load is not the PC's library, and the
+library answers to the vendor's name as well.
+
+--- aopc: a gralloc under the vendor's name, so the app's own load is not the PC's
+
+The port's graphics stack is minigbm's, and an app finds the gralloc by
+NAME: hw_get_module() tries gralloc.<ro.hardware.gralloc> first, so an
+app that reads ro.hardware.gralloc=minigbm loads
+/vendor/lib64/hw/gralloc.minigbm.so into its own process -- and the name
+is in that process's maps, where the anti-cheat looks.
+
+Measured on the port, 2026-12-20: the armed app's maps carried
+/vendor/lib64/hw/gralloc.minigbm.so as its own load and
+/vendor/lib64/hw/mapper.minigbm.so inherited from the zygote.  The
+gralloc is the one the app opens by the name; the mapper it inherits.
+
+So the gralloc is what needs a module under the vendor's name, and this
+is it: the same library and the same defaults, installed as
+gralloc.qcom.so.
+
+Change-Id: Ifc424ea4076ce36d7b031378e08353f9fd78b42d
+
+--- aopc: the library gets the vendor's name too
+
+The gralloc under the vendor's name links the port's own library, and
+the library's FILE name is in the armed app's maps as well: the game's
+own maps carried /vendor/lib64/libminigbm_gralloc.so next to the
+gralloc, because the gralloc links it.
+
+So the library gets the vendor's name too: libgralloc.qcom, installed as
+/vendor/lib64/libgralloc.qcom.so.  Every module that links it is updated
+in the same commit -- the gralloc0 module, the qcom module, the
+stable-C mapper, the AIDL allocator service, the gralloc4 allocator
+service, the mapper@4.0 implementation and the gralloc4 common defaults
+-- so that nothing is left pointing at a name which is not there any
+more.  The build says so loudly if one is missed: a shared_libs entry
+without a module behind it is a configure error, not a runtime one.
+
+The mapper is NOT renamed.  The armed app inherits it from the zygote
+(measured on the game, 2026-12-20), so closing that name means the
+system's own route changes, which is a separate step and the owner's
+call.
+
+Change-Id: Ic25eea7b5c767d2e17449bbe3e7c681670bef95e
+---
+ Android.bp                             | 10 ++++++++--
+ cros_gralloc/aidl/Android.bp           |  2 +-
+ cros_gralloc/gralloc4/Android.bp       |  6 +++---
+ cros_gralloc/mapper_stablec/Android.bp |  2 +-
+ 4 files changed, 13 insertions(+), 7 deletions(-)
+diff --git a/Android.bp b/Android.bp
+index 55199237..eff2e070 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -254,7 +254,7 @@ rust_bindgen {
+ 
+ // Generic
+ cc_library_shared {
+-    name: "libminigbm_gralloc",
++    name: "libgralloc.qcom",
+     defaults: ["minigbm_cros_gralloc_library_defaults"],
+     cflags: generic_cflags,
+ }
+@@ -262,7 +262,13 @@ cc_library_shared {
+ cc_library_shared {
+     name: "gralloc.minigbm",
+     defaults: ["minigbm_cros_gralloc0_defaults"],
+-    shared_libs: ["libminigbm_gralloc"],
++    shared_libs: ["libgralloc.qcom"],
++}
++
++cc_library_shared {
++    name: "gralloc.qcom",
++    defaults: ["minigbm_cros_gralloc0_defaults"],
++    shared_libs: ["libgralloc.qcom"],
+ }
+ 
+ cc_library_headers {
+diff --git a/cros_gralloc/aidl/Android.bp b/cros_gralloc/aidl/Android.bp
+index 84af0a19..ed8acd45 100644
+--- a/cros_gralloc/aidl/Android.bp
++++ b/cros_gralloc/aidl/Android.bp
+@@ -38,7 +38,7 @@ cc_binary {
+         "libgralloctypes",
+         "libhidlbase",
+         "liblog",
+-        "libminigbm_gralloc",
++        "libgralloc.qcom",
+         "libminigbm_gralloc4_utils",
+     ],
+     static_libs: [
+diff --git a/cros_gralloc/gralloc4/Android.bp b/cros_gralloc/gralloc4/Android.bp
+index 34e3ee0d..837cfc33 100644
+--- a/cros_gralloc/gralloc4/Android.bp
++++ b/cros_gralloc/gralloc4/Android.bp
+@@ -51,7 +51,7 @@ cc_library {
+         "android.hardware.graphics.mapper@4.0",
+         "libgralloctypes",
+         "libhidlbase",
+-        "libminigbm_gralloc",
++        "libgralloc.qcom",
+     ],
+ }
+ 
+@@ -88,7 +88,7 @@ vintf_fragment {
+ cc_binary {
+     name: "android.hardware.graphics.allocator@4.0-service.minigbm",
+     defaults: ["minigbm_gralloc4_allocator_defaults"],
+-    shared_libs: ["libminigbm_gralloc"],
++    shared_libs: ["libgralloc.qcom"],
+     vintf_fragment_modules: ["android.hardware.graphics.allocator@4.0.xml"],
+     init_rc: ["android.hardware.graphics.allocator@4.0-service.minigbm.rc"],
+ }
+@@ -127,7 +127,7 @@ vintf_fragment {
+ cc_library_shared {
+     name: "android.hardware.graphics.mapper@4.0-impl.minigbm",
+     defaults: ["minigbm_gralloc4_common_defaults"],
+-    shared_libs: ["libminigbm_gralloc"],
++    shared_libs: ["libgralloc.qcom"],
+     vintf_fragment_modules: ["android.hardware.graphics.mapper@4.0.xml"],
+     srcs: [":minigbm_gralloc4_mapper_files"],
+ }
+diff --git a/cros_gralloc/mapper_stablec/Android.bp b/cros_gralloc/mapper_stablec/Android.bp
+index 64e107c3..dfbc305d 100644
+--- a/cros_gralloc/mapper_stablec/Android.bp
++++ b/cros_gralloc/mapper_stablec/Android.bp
+@@ -29,7 +29,7 @@ cc_library_shared {
+     vintf_fragments: ["mapper.minigbm.xml"],
+     shared_libs: [
+         "android.hardware.graphics.allocator-V2-ndk",
+-        "libminigbm_gralloc",
++        "libgralloc.qcom",
+     ],
+     header_libs: [
+         "libbase_headers",

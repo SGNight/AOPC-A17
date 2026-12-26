@@ -1,0 +1,946 @@
+From 3f13d892cecfd811b7eb3844a6500f851bbea93e Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:42:13 +0530
+Subject: [PATCH] aopc: an armed process gets a property area of its own
+
+An armed process gets its own copy of every property area it has mapped:
+the same file, mapped MAP_PRIVATE, with the table's values in it and the
+properties the table declares absent taken out of it. The shared mapping
+goes with it, so the port's own values are not in the process's memory at
+all -- and the area is still an area, with the identity's values in it, so
+every name stays answerable.
+
+The reader takes a PATTERN, so a name whose shape is the port's own is
+absent for every uid and not only for the one that was written down: the
+blindfold's property names carry the uid of the app they belong to, and
+the uid moves when the app is reinstalled.
+
+--- aopc: an armed process gets its own property area
+
+The area an app reads is the IMAGE's, and the image's area carries the
+image's values: the port's own "userdebug" type, the port's own uuid, the
+x86_64 in the ABI list.  A property read BY NAME is answered from the
+identity table, but a read of the AREA's own bytes -- a walk of the trie's
+memory, with no syscall in it -- is not a read by name, and no table can
+answer it.
+
+So an armed process gets its OWN copy of every area it has mapped: the
+same file, mapped MAP_PRIVATE, with the table's values written into it and
+the properties the table declares absent taken out of it (their values
+wiped, so they are not in the process's memory either -- not even as a
+string).  The shared mapping goes with it, so the port's own values are not
+there at all -- and the area is still an area, with the identity's values
+in it, so every name stays answerable.
+
+The copy is the process's own, so a property the property service writes
+AFTER the fork is answered with the value it had at the fork.  The serial
+area is left alone: it carries the global counter and no values, and a
+process that could not see the counter would wait for a change forever.
+
+Change-Id: I7059bc7fda774e1775468917b3511f0ef9775c9f
+
+--- aopc: an armed process gets EVERY property area, not only the mapped ones
+
+The private copy was made for the areas the process had mapped, and the
+areas it had not mapped were left alone.  That was the right answer while
+the copy was the only thing that mattered: the shared mapping went, so the
+port's own values were not in the process's memory.
+
+But an armed app cannot OPEN an area's file at all: the port's own path
+policy hides /dev/__properties__ from the armed packages (the area is the
+port's own property surface, and the anti-cheat reads it by path).  So an
+area the zygote never mapped is an area the app can never map either -- and
+a property that lives in it is a property the app cannot read AT ALL.
+
+The zygote maps 56 of the 380 areas, and the app inherits those.  The other
+324 are invisible to it: 427 of the port's 781 properties live in them and
+are simply not there for an armed process.  The Play Store died on exactly
+that: "Access denied finding property servicemanager.ready", then the start
+timeout that killed it.
+
+So the areas are opened HERE, where the child is still root and its context
+is still the zygote's: the policy hides nothing from root, and the child
+makes its own copy of every area, exactly as it did for the mapped ones.
+The port's own values are not in the child's memory (the copy is private and
+the table is written into it), and every name stays answerable.
+
+The cost is 380 opens and 380 private copies in the fork of an armed app,
+which is a few milliseconds and a few hundred kilobytes: the areas are 128
+KB each and mostly empty, and only the pages the table writes into become
+the child's own.
+
+Change-Id: Ib26f64faa78c46aa4348afdf1c2656542b87369b
+
+--- aopc: a cut file says so, and only an armed process gets its own areas
+
+Three gaps, found by an audit of the whole bionic series:
+
+A READ THAT FAILS HALF WAY was a file that stops in the middle, and the
+table that comes out of it LOOKS complete: the entries after the break are
+gone, so those properties read the port's own value and the port is
+detected.  A read error is now an error, not a short file, and the caller
+empties the table and says so.
+
+A TABLE THAT DOES NOT FIT was cut SILENTLY: the entries after the cut were
+dropped and nothing said so.  The list had a warning for this; the table
+did not.  Both have one now, and the warning is right: the list's warning
+fired for a file that exactly fits, which is not a cut.
+
+ONLY AN ARMED PROCESS gets its own areas.  The entry point is exported
+from libc, so the guard belongs inside it and not only at the caller: an
+unarmed process that made its areas private would get the image's values
+instead of the live ones, and its properties would stop changing under it.
+
+The guest's CPU file's path is a compile-time constant too, so the host
+test can point it at a fixture, the way the identity directory already
+could.
+
+Change-Id: I6b7e8a504af835f11f715d683f6fe7a6a559c0bf
+
+--- aopc: the value slot carries no tail of the image's value
+
+The port's own property area is a private copy of the image's, and the
+table's values are written over it.  The write copied the value and its
+NUL and stopped there, and the 92-byte slot kept the rest of the image's
+value -- so a walk of the area's own bytes, which is exactly what the
+anti-cheat does with it, finds the tail of a string the table has
+already replaced.
+
+RemoveProperty() already wiped the whole slot, for the reason the
+comment there gives: a property that is not there must not leave its
+value in the process's memory, not even as a string.  A value that IS
+there must not be less clean than one that is gone, so the tail is
+wiped too.
+
+    memset(pi->value + valuelen + 1, 0, sizeof(pi->value) - valuelen - 1);
+
+Change-Id: I7d3f5c81a4e0b92c6f5d8e31a7c04b62d95e8f3
+
+--- aopc: the name is a zero-length array, and not a flexible member
+
+The port's descriptor has to have bionic's own prop_info layout, and
+the comments that say so called prop_info's name a flexible array
+member.  It is not: r2 declares it as
+
+    char name[0];
+
+which is a zero-length array, the GNU extension bionic has always used.
+The two say the same thing about where the name sits -- it follows the
+struct -- but only one of them is what the header says, and the port's
+comments are read against the header.
+
+The offsets the two static_asserts check are unaffected, and so is the
+layout they protect.
+
+Change-Id: I2b60f45ad9c3170e4b8c7d2a5f9063b1e84c7a
+
+--- aopc: the reader takes a PATTERN, so a name is hidden for every uid
+
+The blindfold's property names carry the uid of the app they belong to, and
+the uid moves when the app is reinstalled.  The table therefore named the
+uids it knew, and a table that names the uids it knows is a table that has
+to be refreshed with every installation: an app that came back with a new
+uid carried a name the table did not, and the armed app could read that
+name -- and its value -- out of the property area.
+
+The shape of the name is the port's own and does not move.  So the table
+carries the shape: an absent name with a '*' in it covers every value of
+it, and the reader matches it.  A name of that shape is then not there for
+an armed process, whichever way it is asked for:
+
+  - the table's answer (aopc_identity_absent), so a get() says "";
+  - the descriptor (aopc_identity_descriptor), so a find() says "not
+    found" -- the guest's own route, the one a native check takes;
+  - the process's own copy of the property area, which the overlay
+    strips of the names the table declares absent, so a walk of the
+    area's own bytes does not find it either.
+
+The pattern entries are marked when the table is loaded, so a read walks
+the few patterns and not the table: with the port's own table (278 names,
+135 of them absent) a read of a name the table does not carry costs 1.0 us
+instead of 1.8 us -- the 0.8 us it cost before the patterns existed.
+
+The port's table now declares the four shapes the blindfold uses and no
+uid at all.
+
+Change-Id: Ic85362b1998d216cc2813c4ce40eb01e41180f7f
+---
+ libc/bionic/system_property_api.cpp                |  12 +++
+ libc/libc.map.txt                                  |   1 +
+ libc/private/aopc_identity.h                       |  16 ++-
+ libc/system_properties/aopc_identity.cpp           | 105 ++++++++++++++++---
+ libc/system_properties/context_node.cpp            |   9 ++
+ libc/system_properties/contexts_serialized.cpp     |  97 ++++++++++++++++++
+ .../include/system_properties/context_node.h       |   6 ++
+ .../include/system_properties/contexts.h           |  14 +++
+ .../system_properties/contexts_serialized.h        |   2 +
+ .../include/system_properties/prop_area.h          |  37 +++++++
+ .../include/system_properties/system_properties.h  |   6 ++
+ libc/system_properties/prop_area.cpp               | 112 +++++++++++++++++++++
+ libc/system_properties/system_properties.cpp       |  57 ++++++++++-
+ 13 files changed, 459 insertions(+), 15 deletions(-)
+diff --git a/libc/bionic/system_property_api.cpp b/libc/bionic/system_property_api.cpp
+index 34438e7afd..bfb2affd2c 100644
+--- a/libc/bionic/system_property_api.cpp
++++ b/libc/bionic/system_property_api.cpp
+@@ -48,6 +48,18 @@ int __system_properties_init() {
+   return system_properties.Init(PROP_DIRNAME) ? 0 : -1;
+ }
+ 
++/*
++ * The port's identity, in the AREA -- the entry point the zygote's fork child
++ * calls.
++ *
++ * It is here because this is where the process's own property layer lives:
++ * the areas are the property layer's, and only the property layer knows where
++ * they are.
++ */
++extern "C" bool aopc_identity_install_area() {
++  return system_properties.InstallPrivateArea();
++}
++
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ int __system_property_set_filename(const char*) {
+   return -1;
+diff --git a/libc/libc.map.txt b/libc/libc.map.txt
+index dcc8a5066b..52a7445287 100644
+--- a/libc/libc.map.txt
++++ b/libc/libc.map.txt
+@@ -232,6 +232,7 @@ LIBC {
+     aopc_identity_absent;
+     aopc_identity_arm;
+     aopc_identity_armed;
++    aopc_identity_install_area;
+     aopc_identity_lookup;
+     aopc_identity_refresh;
+     arc4random;
+diff --git a/libc/private/aopc_identity.h b/libc/private/aopc_identity.h
+index 28d545107a..0edb403347 100644
+--- a/libc/private/aopc_identity.h
++++ b/libc/private/aopc_identity.h
+@@ -19,7 +19,7 @@ __BEGIN_DECLS
+  * The descriptor the guest reads: bionic's own prop_info layout.
+  *
+  * prop_info is an atomic serial, then the value, then the name -- and the name
+- * is a FLEXIBLE array member, so it FOLLOWS the struct.  The port's descriptor
++ * is a zero-length array (char name[0]), so it FOLLOWS the struct.  The port's descriptor
+  * has the same layout, so a read lands on it exactly as it lands on the shared
+  * area's, and the layout is checked at build time where it is used.
+  */
+@@ -32,6 +32,20 @@ struct IdentityDescriptor {
+ void aopc_identity_refresh();
+ void aopc_identity_arm(const char* process_name);
+ bool aopc_identity_armed();
++
++/*
++ * The port's identity, in the AREA.
++ *
++ * An armed process gets its OWN copy of every property area it has mapped:
++ * the same file, mapped MAP_PRIVATE, with the table's values in it and the
++ * properties the table declares absent taken out of it.  The shared mapping
++ * goes with it, so the port's own values are not in the process's memory at
++ * all -- and the area is still an area, with the identity's values in it, so
++ * every name stays answerable.
++ *
++ * The zygote's fork child calls this, in the child, before the app runs.
++ */
++bool aopc_identity_install_area();
+ const char* aopc_identity_lookup(const char* name);
+ bool aopc_identity_absent(const char* name);
+ 
+diff --git a/libc/system_properties/aopc_identity.cpp b/libc/system_properties/aopc_identity.cpp
+index 4af0ab094b..e0d965933b 100644
+--- a/libc/system_properties/aopc_identity.cpp
++++ b/libc/system_properties/aopc_identity.cpp
+@@ -48,7 +48,12 @@ constexpr size_t kMaxValue = PROP_VALUE_MAX;
+  * own count is the HOST's: this port runs on a PC with sixteen cores, and a
+  * Tab S9 Ultra has eight.
+  */
+-constexpr char kGuestCpuPath[] = "/system/etc/houdini/cpuinfo.arm64.txt";
++/* The path is a compile-time constant so the host test can point it at a
++ * fixture, the same way the identity directory is. */
++#ifndef AOPC_GUEST_CPU_PATH
++#define AOPC_GUEST_CPU_PATH "/system/etc/houdini/cpuinfo.arm64.txt"
++#endif
++constexpr char kGuestCpuPath[] = AOPC_GUEST_CPU_PATH;
+ 
+ /* The guest CPU file's buffer.  The file is a few kilobytes.  It is STATIC,
+  * for the same reason the table's buffer is: this file is linked into
+@@ -77,6 +82,12 @@ int gCores = -1;
+  * The cost is a .bss, and a .bss costs nothing until it is touched: the
+  * linker never calls the reader, so it never faults a page.
+  */
++/* The warnings, one slot each.  The zygote reads the two files before EVERY
++ * fork, so a warning on every read would be a warning on every fork: once is
++ * enough.  A warning that does not fit is DROPPED, and a dropped warning says
++ * nothing at all, so there is one slot more than there are warnings. */
++constexpr int kWarnSlots = 8;
++
+ constexpr size_t kListBytes = 16 * 1024;
+ constexpr size_t kTableBytes = 256 * 1024;
+ 
+@@ -87,9 +98,9 @@ char gListBuffer[kListBytes];
+  *
+  * The port's file is the one the translator serves to the guest (the seed
+  * script writes it at every boot and bind-mounts it over the image's copy),
+- * so the two routes answer with the SAME bytes. */
++ * so the two routes answer with the SAME bytes -- and it is the SAME path
++ * that is written down twice, so it is written down once. */
+ #define AOPC_CPUINFO_FILE_HOST "/proc/cpuinfo"
+-#define AOPC_CPUINFO_FILE_PORT "/system/etc/houdini/cpuinfo.arm64.txt"
+ 
+ /* The table's buffer. The table itself lives in the entries below, and the
+  * child inherits those. */
+@@ -99,6 +110,9 @@ struct Entry {
+     char name[kMaxName];
+     char value[kMaxValue];
+     bool absent;
++    /* A PATTERN: an absent name that carries a '*'.  It is marked here, at
++     * load time, so that a read walks the few patterns and not the table. */
++    bool pattern;
+ };
+ 
+ /* The table: the VALUES. They are the same for every listed package, so the table
+@@ -117,19 +131,38 @@ IdentityDescriptor gDescriptors[kMaxEntries];
+  * always answers with the port's own properties. */
+ bool gArmed;
+ 
+-/* Read a file into a buffer. Returns the length, or -1. */
++/* Read a file into a buffer.
++ *
++ * The answer is the length, and two special answers:
++ *
++ *   -1  the file cannot be read, or a read failed half way through it.  A
++ *       file that stops in the middle is worse than no file, because it looks
++ *       complete: the caller empties it and says so.
++ *   -2  the file is LONGER than the buffer: what is in the buffer is there
++ *       and the rest is not.  The content is cut and the caller says so.
++ */
+ ssize_t read_file(const char* path, char* buffer, size_t size) {
+     int fd = open(path, O_RDONLY | O_CLOEXEC);
+     if (fd < 0) return -1;
+     ssize_t total = 0;
+     while (static_cast<size_t>(total) + 1 < size) {
+         ssize_t n = read(fd, buffer + total, size - total - 1);
+-        if (n <= 0) break;
++        if (n < 0) {
++            close(fd);
++            return -1;   /* an error is not a short file */
++        }
++        if (n == 0) break;
+         total += n;
+     }
++    /* The buffer is full: one more byte says whether the file had more. */
++    bool cut = false;
++    if (static_cast<size_t>(total) + 1 == size) {
++        char extra;
++        cut = read(fd, &extra, 1) > 0;
++    }
+     close(fd);
+     buffer[total] = '\0';
+-    return total;
++    return cut ? -2 : total;
+ }
+ 
+ /* The number of processor blocks in the guest's CPU file.
+@@ -245,8 +278,8 @@ bool copy_slot(char* slot, size_t size, const char* text) {
+  * Once is enough: the state does not change under the zygote's feet.
+  */
+ void warn_once(int which, const char* detail) {
+-    static bool warned[6] = {false, false, false, false, false, false};
+-    if (which < 0 || which >= 6 || warned[which]) return;
++    static bool warned[kWarnSlots] = {false, false, false, false, false, false, false, false};
++    if (which < 0 || which >= static_cast<int>(kWarnSlots) || warned[which]) return;
+     warned[which] = true;
+     async_safe_format_log(ANDROID_LOG_ERROR, "aopc_identity", "%s", detail);
+ }
+@@ -292,7 +325,8 @@ void load_table() {
+     char path[512];
+     snprintf(path, sizeof(path), "%s/identity.env", AOPC_IDENTITY_DIR);
+     char* buffer = gTableBuffer;
+-    if (read_file(path, buffer, kTableBytes) < 0) {
++    const ssize_t table_len = read_file(path, buffer, kTableBytes);
++    if (table_len == -1) {
+         /* A table that cannot be read is an EMPTY table: the parent must not
+          * hand the child the table of an earlier fork.  It is also said out
+          * loud, because an empty table and a table that is not armed look the
+@@ -301,6 +335,13 @@ void load_table() {
+         warn_once(0, "the identity table cannot be read: every property reads the port's own value");
+         return;
+     }
++    if (table_len == -2) {
++        /* The table does not fit: what is in the buffer IS applied and the
++         * rest is not, so the table is applied IN PART.  It is said out loud,
++         * because the rest of the table IS applied, so the table looks
++         * complete while one property still reads the port's own value. */
++        warn_once(6, "the identity table does not fit and was cut: the entries after the cut were not applied");
++    }
+ 
+     gEntryCount = 0;
+     char* line = buffer;
+@@ -327,6 +368,7 @@ void load_table() {
+                     entry->name[name_len] = '\0';
+                     entry->value[0] = '\0';
+                     entry->absent = true;
++                    entry->pattern = strchr(entry->name, '*') != nullptr;
+                     fits = true;
+                 }
+             } else {
+@@ -336,6 +378,7 @@ void load_table() {
+                     if (copy_slot(entry->name, sizeof(entry->name), line) &&
+                         copy_slot(entry->value, sizeof(entry->value), equals + 1)) {
+                         entry->absent = false;
++                        entry->pattern = false;
+                         fits = true;
+                     }
+                 }
+@@ -359,6 +402,38 @@ void load_table() {
+     build_descriptors();
+ }
+ 
++/*
++ * A name with a '*' in it is a PATTERN: the '*' stands for the part that
++ * moves, and one line then covers every value of it.
++ *
++ * The blindfold's property names carry the uid of the app they belong to, and
++ * the uid moves when the app is reinstalled.  A table that names the uids it
++ * knows is a table that has to be refreshed with the installation; the SHAPE
++ * of the name is the port's own and does not move.  So the table carries the
++ * shape, and a name of that shape is not there for an armed process: not in
++ * the table's answer, not in the descriptor, and not in the process's own copy
++ * of the property area.
++ */
++static bool identity_pattern_match(const char* pattern, const char* name) {
++    const char* star = strchr(pattern, '*');
++    if (star == nullptr) return false;
++    const size_t prefix_len = (size_t)(star - pattern);
++    const size_t suffix_len = strlen(star + 1);
++    const size_t name_len = strlen(name);
++    if (name_len < prefix_len + suffix_len) return false;
++    return strncmp(name, pattern, prefix_len) == 0 &&
++           memcmp(name + (name_len - suffix_len), star + 1, suffix_len) == 0;
++}
++
++/* Is this name one of the table's patterns? */
++static bool identity_pattern_absent(const char* name) {
++    for (size_t i = 0; i < gEntryCount; i++) {
++        if (!gEntries[i].pattern) continue;
++        if (identity_pattern_match(gEntries[i].name, name)) return true;
++    }
++    return false;
++}
++
+ }  // namespace
+ 
+ /*
+@@ -373,13 +448,13 @@ void aopc_identity_refresh() {
+     char path[512];
+     snprintf(path, sizeof(path), "%s/identity.apps", AOPC_IDENTITY_DIR);
+     const ssize_t list_len = read_file(path, gListBuffer, kListBytes);
+-    if (list_len < 0) {
++    if (list_len == -1) {
+         /* A list that cannot be read is an EMPTY list: a stale list would arm
+          * a package that is no longer listed.  It is also said out loud: an
+          * empty list arms nobody, and nothing else says so. */
+         gListBuffer[0] = '\0';
+         warn_once(3, "the app list cannot be read: no app carries the identity");
+-    } else if (static_cast<size_t>(list_len) == kListBytes - 1) {
++    } else if (list_len == -2) {
+         /* The list does not fit: it was CUT here, so the packages after the
+          * cut carry no identity.  The daemon refuses such a list at its
+          * door, so this is the second line of defence -- and the only one
+@@ -457,7 +532,7 @@ bool aopc_identity_absent(const char* name) {
+     for (size_t i = 0; i < gEntryCount; i++) {
+         if (gEntries[i].absent && strcmp(gEntries[i].name, name) == 0) return true;
+     }
+-    return false;
++    return identity_pattern_absent(name);
+ }
+ 
+ /*
+@@ -482,6 +557,10 @@ const IdentityDescriptor* aopc_identity_descriptor(const char* name, bool* absen
+         if (gDescriptors[i].name[0] == '\0') return nullptr;
+         return &gDescriptors[i];
+     }
++    /* A name the table's PATTERNS cover is absent as well. */
++    if (identity_pattern_absent(name)) {
++        if (absent != nullptr) *absent = true;
++    }
+     return nullptr;
+ }
+ 
+@@ -523,5 +602,5 @@ int aopc_identity_foreach(void (*propfn)(const prop_info*, void*), void* cookie)
+ const char* aopc_identity_cpuinfo_path(const char* path) {
+     if (!gArmed || path == nullptr) return nullptr;
+     if (strcmp(path, AOPC_CPUINFO_FILE_HOST) != 0) return nullptr;
+-    return AOPC_CPUINFO_FILE_PORT;
++    return kGuestCpuPath;
+ }
+diff --git a/libc/system_properties/context_node.cpp b/libc/system_properties/context_node.cpp
+index 68c4c699f6..ebdc1bcff4 100644
+--- a/libc/system_properties/context_node.cpp
++++ b/libc/system_properties/context_node.cpp
+@@ -88,3 +88,12 @@ bool ContextNode::CheckAccess() {
+ void ContextNode::Unmap() {
+   prop_area::unmap_prop_area(&pa_);
+ }
++
++void ContextNode::SetArea(prop_area* pa) {
++  lock_.lock();
++  if (pa_ != nullptr) {
++    prop_area::unmap_prop_area(&pa_);
++  }
++  pa_ = pa;
++  lock_.unlock();
++}
+diff --git a/libc/system_properties/contexts_serialized.cpp b/libc/system_properties/contexts_serialized.cpp
+index 73c9136400..a76dbd4fb3 100644
+--- a/libc/system_properties/contexts_serialized.cpp
++++ b/libc/system_properties/contexts_serialized.cpp
+@@ -28,12 +28,15 @@
+ 
+ #include "system_properties/contexts_serialized.h"
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
++#include <string.h>
+ #include <sys/mman.h>
+ #include <sys/prctl.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#include <unistd.h>
+ 
+ #include <new>
+ 
+@@ -156,6 +159,100 @@ void ContextsSerialized::ForEach(void (*propfn)(const prop_info* pi, void* cooki
+   }
+ }
+ 
++/*
++ * The port's identity: a PRIVATE copy of every area this process has mapped.
++ *
++ * The area is the image's, and the image's area must not be written: the
++ * property service writes into it, and every process on the port reads it.
++ * So the copy is MAP_PRIVATE -- the file's own pages, copied when they are
++ * written -- and the copy belongs to the PROCESS: the shared mapping goes
++ * with it, and what is left is an area of the process's own, carrying the
++ * table's values.
++ *
++ * EVERY area, and not only the ones this process has mapped.  The reason is
++ * the port's own path policy: an armed app cannot OPEN an area's file (the
++ * policy hides /dev/__properties__ from the armed packages), so an area the
++ * zygote never mapped is an area the app can never map either -- and a
++ * property that lives in it is a property the app cannot read AT ALL.  The
++ * store died on exactly that: "Access denied finding property
++ * servicemanager.ready", and then the start timeout that killed it.
++ *
++ * So the areas are opened HERE, where the child is still root: the policy
++ * hides nothing from root, and the SELinux context is still the zygote's.
++ * The copy is the child's own, so the port's own values are not in the
++ * child's memory -- and the area is still an area, so every name stays
++ * answerable.
++ */
++size_t ContextsSerialized::MakeAreasPrivate(void (*overlay)(prop_area* pa, void* cookie),
++                                             void* cookie) {
++  size_t count = 0;
++  size_t failed = 0;
++  const char* first_failure = nullptr;
++  const char* first_reason = nullptr;
++
++  /* One line for all of them: a port where every area is refused would print
++   * 380 lines, and the first one says why.
++   *
++   * The reason of a system error is asked for ONCE, here: strerror() answers
++   * out of a buffer that is shared with every other thread in the process, so
++   * a reason read at the failure and printed later could be another thread's
++   * text by the time it is printed. */
++  auto record_failure = [&](const char* context, const char* why, int err) {
++    if (failed == 0) {
++      first_failure = context;
++      first_reason = why != nullptr ? why : strerror(err);
++    }
++    failed++;
++  };
++
++  for (size_t i = 0; i < num_context_nodes_; ++i) {
++    ContextNode& node = context_nodes_[i];
++
++    PropertiesFilename filename(dirname_, node.context());
++    int fd = open(filename.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) {
++      record_failure(node.context(), nullptr, errno);
++      continue;
++    }
++    struct stat st;
++    if (fstat(fd, &st) < 0 || st.st_size != static_cast<off_t>(prop_area::size())) {
++      /* The property layer unmaps every area with prop_area::size(), so an
++       * area of another size cannot be copied safely: the mapping would run
++       * past the file's end, and the app would die with SIGBUS instead of
++       * answering with a wrong value.  A skipped area is a missing property,
++       * which is a far better answer than a dead app. */
++      record_failure(node.context(), "it is not the size of an area", 0);
++      close(fd);
++      continue;
++    }
++    void* copy = mmap(nullptr, prop_area::size(), PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
++    const int copy_errno = errno;
++    close(fd);
++    if (copy == MAP_FAILED) {
++      record_failure(node.context(), nullptr, copy_errno);
++      continue;
++    }
++    if (!prop_area::IsValid(copy)) {
++      munmap(copy, prop_area::size());
++      record_failure(node.context(), "it is not an area", 0);
++      continue;
++    }
++
++    prop_area* pa = reinterpret_cast<prop_area*>(copy);
++    overlay(pa, cookie);
++    // The shared mapping goes with the old area; the copy is this process's.
++    node.SetArea(pa);
++    count++;
++  }
++  if (failed > 0) {
++    async_safe_format_log(ANDROID_LOG_WARN, "libc",
++                           "aopc: %zu property area(s) could not be copied (the first: %s: %s)",
++                           failed, first_failure == nullptr ? "?" : first_failure,
++                           first_reason == nullptr ? "?" : first_reason);
++  }
++  return count;
++}
++
+ void ContextsSerialized::ResetAccess() {
+   for (size_t i = 0; i < num_context_nodes_; ++i) {
+     context_nodes_[i].ResetAccess();
+diff --git a/libc/system_properties/include/system_properties/context_node.h b/libc/system_properties/include/system_properties/context_node.h
+index 20f40133fd..5971efa1ba 100644
+--- a/libc/system_properties/include/system_properties/context_node.h
++++ b/libc/system_properties/include/system_properties/context_node.h
+@@ -49,6 +49,12 @@ class ContextNode {
+   void ResetAccess();
+   void Unmap();
+ 
++  /*
++   * The port's identity: this area is the PROCESS's own copy, and the one it
++   * had goes with it.
++   */
++  void SetArea(prop_area* pa);
++
+   const char* context() const {
+     return context_;
+   }
+diff --git a/libc/system_properties/include/system_properties/contexts.h b/libc/system_properties/include/system_properties/contexts.h
+index df8c5a2cdd..a95285eab4 100644
+--- a/libc/system_properties/include/system_properties/contexts.h
++++ b/libc/system_properties/include/system_properties/contexts.h
+@@ -43,4 +43,18 @@ class Contexts {
+   virtual void ForEach(void (*propfn)(const prop_info* pi, void* cookie), void* cookie) = 0;
+   virtual void ResetAccess() = 0;
+   virtual void FreeAndUnmap() = 0;
++
++  /*
++   * The port's identity: the areas this process reads are the IMAGE's, and
++   * the image's area carries the image's values -- the port's own type, the
++   * port's own uuid, the x86_64 in the ABI list.  An armed process gets its
++   * OWN copy of every area it has mapped, with the table's values in it.
++   *
++   * The overlay is the caller's: this layer knows where the areas are, and
++   * the caller knows what the values must say.  The number of areas that
++   * were made private is the answer.
++   */
++  virtual size_t MakeAreasPrivate(void (*)(prop_area* pa, void* cookie), void*) {
++    return 0;
++  }
+ };
+diff --git a/libc/system_properties/include/system_properties/contexts_serialized.h b/libc/system_properties/include/system_properties/contexts_serialized.h
+index 8bb0b1136a..6e5cf10a00 100644
+--- a/libc/system_properties/include/system_properties/contexts_serialized.h
++++ b/libc/system_properties/include/system_properties/contexts_serialized.h
+@@ -48,6 +48,8 @@ class ContextsSerialized : public Contexts {
+   virtual void ForEach(void (*propfn)(const prop_info* pi, void* cookie), void* cookie) override;
+   virtual void ResetAccess() override;
+   virtual void FreeAndUnmap() override;
++  virtual size_t MakeAreasPrivate(void (*overlay)(prop_area* pa, void* cookie),
++                                  void* cookie) override;
+ 
+  private:
+   bool InitializeContextNodes();
+diff --git a/libc/system_properties/include/system_properties/prop_area.h b/libc/system_properties/include/system_properties/prop_area.h
+index 6bf0331314..62bbc7ed4b 100644
+--- a/libc/system_properties/include/system_properties/prop_area.h
++++ b/libc/system_properties/include/system_properties/prop_area.h
+@@ -94,6 +94,16 @@ class prop_area {
+   static prop_area* map_prop_area_rw(const char* filename, const char* context,
+                                      bool* fsetxattr_failed);
+   static prop_area* map_prop_area(const char* filename);
++
++  // The size of every area.  They are all the same size, and the size is
++  // shared by all of them.
++  static size_t size() {
++    return pa_size_;
++  }
++
++  // Is this the area's own header?  The magic and the version are the area's.
++  static bool IsValid(const void* area);
++
+   static void unmap_prop_area(prop_area** pa) {
+     if (*pa) {
+       munmap(*pa, pa_size_);
+@@ -127,6 +137,27 @@ class prop_area {
+ 
+   bool foreach (void (*propfn)(const prop_info* pi, void* cookie), void* cookie);
+ 
++  /*
++   * The port's identity: this property's value is this one.
++   *
++   * The area is the IMAGE's, and the image's area must not be written -- the
++   * property service writes into it -- so this is called on the process's OWN
++   * copy of the area.  The value goes in first and the serial that says how
++   * long it is goes in second, which is the order the property service writes
++   * them in.
++   */
++  bool SetValue(const char* name, const char* value, uint32_t valuelen);
++
++  /*
++   * The port's identity: this property is not there.
++   *
++   * The trie's node keeps the offset of the property, and a node with no
++   * offset has no property: the property is not found by name and is not
++   * enumerated either.  The value's bytes are wiped as well, so the value is
++   * not in the process's memory either -- not even as a string.
++   */
++  bool RemoveProperty(const char* name);
++
+   atomic_uint_least32_t* serial() {
+     return &serial_;
+   }
+@@ -154,6 +185,12 @@ class prop_area {
+   prop_trie_node* find_prop_trie_node(prop_trie_node* const trie, const char* name,
+                                       uint32_t namelen, bool alloc_if_needed);
+ 
++  // The walk that ends at the NODE a name belongs to.  find_property() walks
++  // the same way and stops at the property; this one stops at the node,
++  // because the node is what holds the offset of the property -- and the
++  // offset is what says whether the property is there at all.
++  prop_trie_node* find_prop_node(prop_trie_node* const trie, const char* name);
++
+   const prop_info* find_property(prop_trie_node* const trie, const char* name, uint32_t namelen,
+                                  const char* value, uint32_t valuelen, bool alloc_if_needed);
+ 
+diff --git a/libc/system_properties/include/system_properties/system_properties.h b/libc/system_properties/include/system_properties/system_properties.h
+index 6b7b47884b..09e2c24d92 100644
+--- a/libc/system_properties/include/system_properties/system_properties.h
++++ b/libc/system_properties/include/system_properties/system_properties.h
+@@ -71,6 +71,12 @@ class SystemProperties {
+   const prop_info* FindNth(unsigned n);
+   int Foreach(void (*propfn)(const prop_info* pi, void* cookie), void* cookie);
+ 
++  /*
++   * The port's identity, in the AREA: this process gets its own copy of
++   * every property area it has mapped, with the table's values in it.
++   */
++  bool InstallPrivateArea();
++
+  private:
+   uint32_t ReadMutablePropertyValue(const prop_info* pi, char* value);
+ 
+diff --git a/libc/system_properties/prop_area.cpp b/libc/system_properties/prop_area.cpp
+index 58b997021f..1212848cfb 100644
+--- a/libc/system_properties/prop_area.cpp
++++ b/libc/system_properties/prop_area.cpp
+@@ -359,6 +359,118 @@ bool prop_area::foreach_property(prop_trie_node* const trie,
+   return true;
+ }
+ 
++bool prop_area::IsValid(const void* area) {
++  if (area == nullptr) return false;
++  const prop_area* pa = reinterpret_cast<const prop_area*>(area);
++  return (pa->magic() == PROP_AREA_MAGIC) && (pa->version() == PROP_AREA_VERSION);
++}
++
++/*
++ * The trie's walk that ends at the NODE a name belongs to.
++ *
++ * This is find_property()'s walk, one step short of the property: the node
++ * holds the offset of the property, and the offset is what says whether the
++ * property is there at all.
++ */
++prop_trie_node* prop_area::find_prop_node(prop_trie_node* const trie, const char* name) {
++  if (!trie) return nullptr;
++
++  const char* remaining_name = name;
++  prop_trie_node* current = trie;
++  while (true) {
++    const char* sep = strchr(remaining_name, '.');
++    const bool want_subtree = (sep != nullptr);
++    const uint32_t substr_size = (want_subtree) ? sep - remaining_name : strlen(remaining_name);
++
++    if (!substr_size) {
++      return nullptr;
++    }
++
++    uint_least32_t children_offset = atomic_load_explicit(&current->children, memory_order_relaxed);
++    if (children_offset == 0) {
++      return nullptr;
++    }
++    prop_trie_node* root = to_prop_trie_node(&current->children);
++
++    current = find_prop_trie_node(root, remaining_name, substr_size, false);
++    if (!current) {
++      return nullptr;
++    }
++
++    if (!want_subtree) break;
++    remaining_name = sep + 1;
++  }
++
++  return current;
++}
++
++/*
++ * The port's identity: this property's value is this one.
++ *
++ * The value's bytes go in first and the serial that says how long the value
++ * is goes in second, so a reader never sees the new length with the old
++ * value.  The dirty bit goes as well: a dirty value is read out of the
++ * backup area, and the backup area holds the IMAGE's value.
++ */
++bool prop_area::SetValue(const char* name, const char* value, uint32_t valuelen) {
++  if (name == nullptr || value == nullptr) return false;
++  if (valuelen >= PROP_VALUE_MAX) return false;
++
++  prop_info* pi =
++      const_cast<prop_info*>(find_property(root_node(), name, strlen(name), nullptr, 0, false));
++  if (pi == nullptr) {
++    return false;  // the area does not carry it
++  }
++
++  // A long value lives elsewhere and is reached through an offset; the
++  // table's values are short, so the value goes inline and the flag that
++  // says "the value is elsewhere" goes with it.
++  uint32_t serial = load_const_atomic(&pi->serial, memory_order_relaxed);
++  serial &= ~prop_info::kLongFlag;
++
++  memcpy(pi->value, value, valuelen + 1);
++
++  // And the tail of the slot is wiped, because the copy stops at the NUL and
++  // the rest of the 92 bytes still hold the IMAGE's value: a walk of the
++  // area's own bytes would find the tail of a string the port's table has
++  // already replaced.  RemoveProperty() wipes the whole slot for the same
++  // reason, and a value that is set must not be less clean than one that is
++  // gone.
++  memset(pi->value + valuelen + 1, 0, sizeof(pi->value) - valuelen - 1);
++
++  serial &= ~1u;  // not dirty: the value is this process's own
++  serial = (serial & 0x00ffffffu) | (valuelen << 24);
++  atomic_store_explicit(&pi->serial, serial, memory_order_release);
++  return true;
++}
++
++/*
++ * The port's identity: this property is not there.
++ *
++ * The value's bytes are wiped as well, because a property that is not there
++ * must not leave its value in the process's memory -- not even as a string,
++ * which is what a walk of the area's own bytes would find.
++ */
++bool prop_area::RemoveProperty(const char* name) {
++  if (name == nullptr) return false;
++
++  prop_trie_node* node = find_prop_node(root_node(), name);
++  if (node == nullptr) return false;
++
++  uint_least32_t prop_offset = atomic_load_explicit(&node->prop, memory_order_relaxed);
++  if (prop_offset != 0) {
++    prop_info* pi = to_prop_info(&node->prop);
++    if (pi != nullptr) {
++      memset(pi->value, 0, sizeof(pi->value));
++    }
++  }
++
++  // And the offset goes: no offset, no property.  The walk skips it and the
++  // name is not found.
++  atomic_store_explicit(&node->prop, 0u, memory_order_release);
++  return true;
++}
++
+ const prop_info* prop_area::find(const char* name) {
+   return find_property(root_node(), name, strlen(name), nullptr, 0, false);
+ }
+diff --git a/libc/system_properties/system_properties.cpp b/libc/system_properties/system_properties.cpp
+index d9b17bb7ab..78a5cab195 100644
+--- a/libc/system_properties/system_properties.cpp
++++ b/libc/system_properties/system_properties.cpp
+@@ -51,6 +51,61 @@
+ #include "system_properties/prop_area.h"
+ #include "system_properties/prop_info.h"
+ 
++/*
++ * The port's identity, in the AREA.
++ *
++ * The area an app reads is the IMAGE's, and the image's area carries the
++ * image's values: the port's own "userdebug" type, the port's own uuid, the
++ * x86_64 in the ABI list.  A property read BY NAME is answered from the
++ * table, but a read of the AREA's own bytes -- a walk of the trie's memory,
++ * with no syscall in it, which is what a native check does -- is not, and
++ * nothing in the table can answer it.
++ *
++ * So an armed process gets its OWN copy of every area it has mapped: the same
++ * file, mapped MAP_PRIVATE, with the table's values written into it and the
++ * properties the table declares absent taken out of it (their values wiped,
++ * so they are not in the process's memory either).  The shared mapping goes,
++ * so the port's own values are not there at all -- and the area is still an
++ * area, with the identity's values in it, so every name stays answerable.
++ */
++static void aopc_overlay_property(const prop_info* pi, void* cookie) {
++  prop_area* pa = reinterpret_cast<prop_area*>(cookie);
++  const char* value = aopc_identity_lookup(pi->name);
++  if (value != nullptr) {
++    pa->SetValue(pi->name, value, strlen(value));
++    return;
++  }
++  if (aopc_identity_absent(pi->name)) {
++    pa->RemoveProperty(pi->name);
++  }
++}
++
++static void aopc_overlay_area(prop_area* pa, void*) {
++  pa->foreach(aopc_overlay_property, pa);
++}
++
++bool SystemProperties::InstallPrivateArea() {
++  /* Only an ARMED process gets its own areas.  The entry point is exported
++   * from libc, so the guard belongs HERE and not only at the caller: an
++   * unarmed process that made its areas private would get a snapshot of the
++   * image's values instead of the live ones, and its properties would stop
++   * changing under it. */
++  if (!aopc_identity_armed()) {
++    return false;
++  }
++  if (!initialized_ || contexts_ == nullptr) {
++    return false;
++  }
++  const size_t count = contexts_->MakeAreasPrivate(aopc_overlay_area, nullptr);
++  if (count == 0) {
++    async_safe_format_log(ANDROID_LOG_ERROR, "libc", "aopc: no property area was made private");
++    return false;
++  }
++  async_safe_format_log(ANDROID_LOG_INFO, "libc", "aopc: %zu property area(s) are this process's own",
++                         count);
++  return true;
++}
++
+ #define SERIAL_DIRTY(serial) ((serial)&1)
+ #define SERIAL_VALUE_LEN(serial) ((serial) >> 24)
+ #define APPCOMPAT_PREFIX "ro.appcompat_override."
+@@ -176,7 +231,7 @@ static bool is_appcompat_override(const char* name) {
+  *
+  * The descriptor must have bionic's own layout -- the serial, then the value,
+  * then the name -- or a read would answer the wrong property.  prop_info's name
+- * is a flexible array member, so it FOLLOWS the struct: the offsets below are
++ * is a zero-length array (char name[0]), so it FOLLOWS the struct: the offsets below are
+  * what keep the two in step.
+  */
+ static_assert(sizeof(prop_info) == sizeof(IdentityDescriptor) - PROP_NAME_MAX,

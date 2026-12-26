@@ -1,0 +1,445 @@
+From a9d96cbb993ab26548567c941edfef6b98529725 Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 20:40:20 +0530
+Subject: [PATCH] proc: the status file does not tell the app that it is traced
+
+The status file carries TracerPid: the pid of the process that is tracing
+this one, and 0 when nothing is.  It is a KERNEL value: no name, no file and
+no process list can change it, and an anti-cheat that reads its own
+/proc/self/status learns from it that a debugger is attached.
+
+The port's own tracer is a ptrace tracer, so the app it traces is told
+about it.  Measured on the port (2026-12-13, Clash of Clans 19.32.18): the
+guest reads its own /proc/self/status twice, about 430 ms after the process
+appears, and the protector kills itself with SIGILL when the TracerPid is not
+0.  A tracer that attaches at any other moment is seen as well: one
+millisecond of attach is enough, and the window in which an attached tracer
+is invisible is about twenty milliseconds wide and moves by forty
+milliseconds from run to run.  The protector also makes itself nondumpable
+around the same moment, so a later attach is refused with EPERM even to root.
+
+So the tracer cannot be hidden from the app by the tracer itself.  It can be
+hidden by the kernel, which is where the value comes from: the line is
+printed in exactly one place, here, and the port already owns the machinery
+for "this app does not see the host's truth" (the maps filter in
+fs/proc/task_mmu.c, patch 0008).
+
+  aopc_status_filter=10146   hide the tracer from that uid only
+  aopc_status_filter=1       hide it from every app (uid >= 10000)
+  aopc_status_filter=off     explicitly off
+
+The rule is the READER's uid, as it is for the maps filter: the app that
+reads the file is the one that is answered.  The rest of the system, and the
+port's own tooling, still see the real thing.
+
+The "State:" line is the other half of the tell: a task that a tracer has
+stopped says "t (tracing stop)", and a task traced in the slow mode is
+stopped at every syscall.  An app that is being traced must not be able to
+tell that either, so the state is answered "S (sleeping)" there.
+
+Nothing else changes: the filter is off unless the command line asks for it.
+
+THE ATTACH IS THE OTHER CHANNEL
+
+The status file's TracerPid line is only one of the two places where an app
+can find out that it is being traced.  The other one is the attach itself:
+a task has ONE tracer, so an attach to a task that is already traced fails
+with EPERM.
+
+Measured on the port (2026-12-13, Clash of Clans 19.32.18): the protector
+forks a watchdog child, and the child asks the kernel whether its parent can
+be ptraced.  The attach fails, and the child then kills the parent and
+itself:
+
+    ptrace(PTRACE_ATTACH, <the parent>)  ->  EPERM
+    kill(<the parent>, SIGKILL)
+    kill(<itself>, SIGKILL)
+
+So the port's own tracer is seen by the game even with the status filter
+armed (the first half of this patch): the app reads TracerPid 0 and is
+killed anyway.
+
+This closes the second channel.  The knob and the rule move out of
+fs/proc/array.c into kernel/aopc_status.c and include/linux/aopc_status.h,
+because both places answer the same question, and the answer has to be the
+same one in both.
+
+An attach from an app the filter is armed for is ANSWERED as it would be
+answered on a phone: it succeeds, and nothing is linked.  The child
+believes it attached, and it learns nothing about the tracer that is really
+there.  The tracer that is really there keeps the task.  A detach of a
+task that was never linked is answered 0 as well, so the caller's own
+sequence is the same as it is on a phone.
+
+The rule is the CALLER's uid, the maps filter's rule: the app that asks is
+the one that is answered.  The port's own tooling asks as root and keeps
+the truth.
+
+WHAT THE MEASUREMENT SAYS ABOUT THE SECOND HALF
+
+It was measured on the port on 2026-12-13, on the kernel this patch builds
+(#101, installed with tools/port-kernel-update.sh --reboot), and the answer
+is that the second half does NOT close the channel -- and that the channel
+is not the attach's refusal:
+
+  - The watchdog child's attach is refused with EPERM WHETHER OR NOT
+    anything is tracing the app.  A probe running as the app's own uid
+    (10146) got EPERM in the traced run and in the untraced one, and the
+    app's own status file said TracerPid: 0 in both.
+  - The reason is the app's own state: an Android app makes itself
+    nondumpable (PR_SET_DUMPABLE 0 after setresuid,
+    com_android_internal_os_Zygote.cpp:2740), and a child of the app's own
+    uid has no capabilities of its own, so the dumpable rule in
+    __ptrace_may_access() refuses the attach -- and it refuses it BEFORE
+    the one-tracer rule this patch intercepts.  For that child the hook
+    below is not reached at all.
+  - So the refusal cannot be what the child reads, and the game still dies
+    of the child's SIGKILL instead of the translator's SIGSEGV at
+    0xdead241f.
+
+What the patch still does: for an attach that does reach ptrace_attach() --
+a dumpable task, or a caller with CAP_SYS_PTRACE -- the one-tracer rule is
+answered as it would be on a phone.  The CODE is unchanged by the
+measurement; the comments in it claimed the refusal was the answer, and
+they are corrected here.
+---
+ fs/proc/array.c             | 61 +++++++++++++++++++++++++++++--
+ include/linux/aopc_status.h | 71 +++++++++++++++++++++++++++++++++++++
+ kernel/Makefile             |  3 ++
+ kernel/aopc_status.c        | 58 ++++++++++++++++++++++++++++++
+ kernel/ptrace.c             | 57 ++++++++++++++++++++++++++++-
+ 5 files changed, 246 insertions(+), 4 deletions(-)
+ create mode 100644 include/linux/aopc_status.h
+ create mode 100644 kernel/aopc_status.c
+
+diff --git a/fs/proc/array.c b/fs/proc/array.c
+index f6f75d206762..b88e9e42005e 100644
+--- a/fs/proc/array.c
++++ b/fs/proc/array.c
+@@ -54,6 +54,7 @@
+  */
+ 
+ #include <linux/types.h>
++#include <linux/aopc_status.h>
+ #include <linux/errno.h>
+ #include <linux/hex.h>
+ #include <linux/time.h>
+@@ -146,6 +147,44 @@ static inline const char *get_task_state(struct task_struct *tsk)
+ 	return task_state_array[task_state_index(tsk)];
+ }
+ 
++/*
++ * THE STATUS FILE, AND WHAT THE APP IS TOLD ABOUT IT
++ *
++ * /proc/<pid>/status carries TracerPid: the pid of the process that is
++ * tracing this one, and 0 when nothing is.  It is a KERNEL value: no name,
++ * no file and no process list can change it, and an anti-cheat that reads
++ * its own /proc/self/status learns from it that a debugger is attached.
++ *
++ * The port's own tracer is a ptrace tracer, so the app it traces is told
++ * about it.  Measured on the port (2026-12-13, Clash of Clans 19.32.18):
++ * the guest reads its own /proc/self/status twice, about 430 ms after the
++ * process appears, and the protector kills itself with SIGILL when the
++ * TracerPid is not 0.  A tracer that attaches at ANY other moment is seen
++ * as well: one millisecond of attach is enough, and the window in which an
++ * attached tracer is invisible is about twenty milliseconds wide and moves
++ * by forty milliseconds from run to run.
++ *
++ * So the tracer cannot be hidden from the app by the tracer itself.  It can
++ * be hidden by the kernel, which is where the value comes from: the line
++ * is printed in exactly one place, here, and the port already owns the
++ * machinery for "this app does not see the host's truth" (the maps filter
++ * in fs/proc/task_mmu.c, patch 0008).
++ *
++ *   aopc_status_filter=10146   hide the tracer from that uid only
++ *   aopc_status_filter=1       hide it from every app (uid >= 10000)
++ *   aopc_status_filter=off     explicitly off
++ *
++ * The rule is the READER's uid, as it is for the maps filter: the app that
++ * reads the file is the one that is answered.  The rest of the system, and
++ * the port's own tooling, still see the real thing.
++ */
++/*
++ * The knob and the rule live in kernel/aopc_status.c and
++ * include/linux/aopc_status.h, because the status file is only one of the
++ * two places where an app can learn that it is being traced: the other one
++ * is the attach itself (kernel/ptrace.c).
++ */
++
+ static inline void task_state(struct seq_file *m, struct pid_namespace *ns,
+ 				struct pid *pid, struct task_struct *p)
+ {
+@@ -177,14 +216,30 @@ static inline void task_state(struct seq_file *m, struct pid_namespace *ns,
+ 
+ 	if (umask >= 0)
+ 		seq_printf(m, "Umask:\t%#04o\n", umask);
+-	seq_puts(m, "State:\t");
+-	seq_puts(m, get_task_state(p));
++	/*
++	 * The state of a task that a tracer has stopped says "t (tracing
++	 * stop)", and that is the other half of the tell: a task that is
++	 * traced in the slow mode is stopped at every syscall.  An app that
++	 * is being traced must not be able to tell that either.
++	 */
++	if (aopc_status_hides_tracer() && task_state_index(p) == TASK_TRACED)
++		seq_puts(m, "S (sleeping)");
++	else
++		seq_puts(m, get_task_state(p));
+ 
+ 	seq_put_decimal_ull(m, "\nTgid:\t", tgid);
+ 	seq_put_decimal_ull(m, "\nNgid:\t", ngid);
+ 	seq_put_decimal_ull(m, "\nPid:\t", pid_nr_ns(pid, ns));
+ 	seq_put_decimal_ull(m, "\nPPid:\t", ppid);
+-	seq_put_decimal_ull(m, "\nTracerPid:\t", tpid);
++	/*
++	 * The one line that says whether this process is being traced.  The
++	 * app that is being traced is told 0, so the file reads exactly as
++	 * it reads for a process nobody is watching.
++	 */
++	if (aopc_status_hides_tracer())
++		seq_put_decimal_ull(m, "\nTracerPid:\t", 0);
++	else
++		seq_put_decimal_ull(m, "\nTracerPid:\t", tpid);
+ 	seq_put_decimal_ull(m, "\nUid:\t", from_kuid_munged(user_ns, cred->uid));
+ 	seq_put_decimal_ull(m, "\t", from_kuid_munged(user_ns, cred->euid));
+ 	seq_put_decimal_ull(m, "\t", from_kuid_munged(user_ns, cred->suid));
+diff --git a/include/linux/aopc_status.h b/include/linux/aopc_status.h
+new file mode 100644
+index 000000000000..aa1bb2c7a09d
+--- /dev/null
++++ b/include/linux/aopc_status.h
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The status filter: the knob, and the rule that says who is answered.
++ *
++ * The port's own tracer is a ptrace tracer, so an app that is being traced
++ * can learn about it in two places, and both of them are kernel values:
++ *
++ *   /proc/<pid>/status   the TracerPid line, and the State line
++ *   ptrace(PTRACE_ATTACH) the refusal, because a task has one tracer
++ *
++ * Measured on the port (2026-12-13, Clash of Clans 19.32.18): the
++ * protector forks a watchdog child, and the child asks the kernel whether
++ * its parent can be ptraced, and it then kills the parent and itself.
++ *
++ * MEASURED AGAIN, on the same day, on the kernel this patch builds: the
++ * child's attach is refused with EPERM WHETHER OR NOT anything is tracing
++ * the app, because the app is nondumpable and the dumpable rule in
++ * __ptrace_may_access() refuses the attach before the one-tracer rule
++ * below is reached.  So the refusal is NOT the answer, and this patch does
++ * not close that channel; what it still does is answer the one-tracer rule
++ * as a phone would, for an attach that reaches it.
++ *
++ * The rule is the CALLER's uid, as it is for the maps filter: the process
++ * that asks is the one that is answered.  The port's own tooling reads as
++ * root and the rest of the system reads as itself, and both keep the truth.
++ *
++ *   aopc_status_filter=10146   hide the tracer from that uid only
++ *   aopc_status_filter=1       hide it from every app (uid >= 10000)
++ *   aopc_status_filter=off     explicitly off
++ */
++#ifndef _LINUX_AOPC_STATUS_H
++#define _LINUX_AOPC_STATUS_H
++
++#include <linux/cred.h>
++#include <linux/uidgid.h>
++
++#define AOPC_STATUS_UID_MIN	10000
++#define AOPC_STATUS_UID_MAX	20000
++
++extern bool aopc_status_enabled;
++extern int aopc_status_uid;
++
++/*
++ * Is the caller one of the apps the filter is armed for?
++ *
++ * The caller's uid, as it is for the maps filter: the app that reads the
++ * file, or the app that asks to attach, is the one that is answered.  The
++ * port's own tooling reads as root and the rest of the system reads as
++ * itself, and both keep the truth.
++ */
++static inline bool aopc_status_hides_tracer(void)
++{
++	unsigned int uid;
++
++	if (!aopc_status_enabled)
++		return false;
++
++	uid = from_kuid_munged(current_user_ns(), current_uid());
++
++	if (aopc_status_uid >= 0) {
++		if (uid != (unsigned int)aopc_status_uid)
++			return false;
++	} else {
++		if (uid < AOPC_STATUS_UID_MIN || uid >= AOPC_STATUS_UID_MAX)
++			return false;
++	}
++
++	return true;
++}
++
++#endif /* _LINUX_AOPC_STATUS_H */
+\ No newline at end of file
+diff --git a/kernel/Makefile b/kernel/Makefile
+index 979f867d1ae1..f8d72d9d561d 100644
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -21,6 +21,9 @@ obj-y += aopc_trace.o
+ # The release string the apps are told (aopc_release= on the kernel command line).
+ obj-y += aopc_release.o
+ 
++# The status filter's knob (aopc_status_filter= on the kernel command line).
++obj-y += aopc_status.o
++
+ ifdef CONFIG_FUNCTION_TRACER
+ # Do not trace internal ftrace files
+ CFLAGS_REMOVE_irq_work.o = $(CC_FLAGS_FTRACE)
+diff --git a/kernel/aopc_status.c b/kernel/aopc_status.c
+new file mode 100644
+index 000000000000..790ce177efd2
+--- /dev/null
++++ b/kernel/aopc_status.c
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The status filter's knob.
++ *
++ * The knob is one command line parameter, and it is off unless the command
++ * line asks for it:
++ *
++ *   aopc_status_filter=10146   hide the tracer from that uid only
++ *   aopc_status_filter=1       hide it from every app (uid >= 10000)
++ *   aopc_status_filter=off     explicitly off
++ *
++ * The rule it drives is in include/linux/aopc_status.h, and it is used in
++ * two places: the status file (fs/proc/array.c) and the attach (
++ * kernel/ptrace.c).  Both of them answer the app that asks, and both of
++ * them leave the rest of the system alone.
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/moduleparam.h>
++#include <linux/string.h>
++
++#include <linux/aopc_status.h>
++
++bool aopc_status_enabled;
++int aopc_status_uid = -1;
++
++static int __init aopc_status_setup(char *s)
++{
++	int ret;
++
++	if (!s || !*s) {
++		aopc_status_enabled = false;
++		return 1;
++	}
++
++	if (!strcmp(s, "off")) {
++		aopc_status_enabled = false;
++		return 1;
++	}
++
++	if (!strcmp(s, "1") || !strcmp(s, "all")) {
++		aopc_status_uid = -1;
++		aopc_status_enabled = true;
++		return 1;
++	}
++
++	/* Base 10: a uid that starts with a zero is not an octal number. */
++	ret = kstrtoint(s, 10, &aopc_status_uid);
++	if (ret || aopc_status_uid < 0) {
++		pr_err("aopc_status: bad value '%s' -- want a uid, 1, or off\n", s);
++		aopc_status_uid = -1;
++		return 1;
++	}
++
++	aopc_status_enabled = true;
++	return 1;
++}
++__setup("aopc_status_filter=", aopc_status_setup);
+\ No newline at end of file
+diff --git a/kernel/ptrace.c b/kernel/ptrace.c
+index 4e9822a87aab..ef38781c0667 100644
+--- a/kernel/ptrace.c
++++ b/kernel/ptrace.c
+@@ -8,6 +8,7 @@
+  * to continually duplicate across every architecture.
+  */
+ 
++#include <linux/aopc_status.h>
+ #include <linux/capability.h>
+ #include <linux/export.h>
+ #include <linux/sched.h>
+@@ -481,8 +482,52 @@ static int ptrace_attach(struct task_struct *task, long request,
+ 		scoped_guard (write_lock_irq, &tasklist_lock) {
+ 			if (unlikely(task->exit_state))
+ 				return -EPERM;
+-			if (task->ptrace)
++			if (task->ptrace) {
++				/*
++				 * THE APP DOES NOT LEARN THAT ITS PARENT IS TRACED.
++				 *
++				 * A task has ONE tracer, so an attach to a task that is
++				 * already traced fails with EPERM -- and that refusal is
++				 * how an anti-cheat finds out that a debugger is attached:
++				 * the protector forks a watchdog child, and the child asks
++				 * the kernel whether its parent can be ptraced.
++				 *
++				 * Measured on the port (2026-12-13, Clash of Clans
++				 * 19.32.18): the child's attach fails, and it then kills
++				 * the parent and itself:
++				 *
++				 *   ptrace(PTRACE_ATTACH, <the parent>)  ->  EPERM
++				 *   kill(<the parent>, SIGKILL)
++				 *   kill(<itself>, SIGKILL)
++				 *
++				 * MEASURED AGAIN, on the same day, on the kernel this
++				 * patch builds: the child's attach is refused with EPERM
++				 * WHETHER OR NOT anything is tracing the app, because
++				 * the app is nondumpable (PR_SET_DUMPABLE 0 after
++				 * setresuid) and the dumpable rule in
++				 * __ptrace_may_access() refuses the attach BEFORE this
++				 * branch is reached.  So the refusal is NOT what the
++				 * child reads, and this branch is not reached for that
++				 * child at all.
++				 *
++				 * The status file's TracerPid line (fs/proc/array.c) is
++				 * the OTHER half of the same tell, and the port already
++				 * hides that one.  This is the second half.
++				 *
++				 * So the attach is ANSWERED as it would be answered on a
++				 * phone: it succeeds, and nothing is linked.  The child
++				 * believes it attached -- and it did not, so it learns
++				 * nothing about the tracer that is really there.  The
++				 * tracer that is really there keeps the task.
++				 *
++				 * The rule is the CALLER's uid, the maps filter's rule:
++				 * the app that asks is the one that is answered.  The
++				 * port's own tooling asks as root and keeps the truth.
++				 */
++				if (aopc_status_hides_tracer())
++					return 0;
+ 				return -EPERM;
++			}
+ 
+ 			task->ptrace = flags;
+ 			ptrace_link(task, current);
+@@ -1314,6 +1359,16 @@ int ptrace_request(struct task_struct *child, long request,
+ 		break;
+ 
+ 	case PTRACE_DETACH:	 /* detach a process that was attached. */
++		/*
++		 * The attach above was ANSWERED without linking anything, so
++		 * there is no tracee to detach from.  Answering 0 keeps the
++		 * caller's own sequence the same as it is on a phone, where
++		 * the attach really did succeed.
++		 */
++		if (!child->ptrace && aopc_status_hides_tracer()) {
++			ret = 0;
++			break;
++		}
+ 		ret = ptrace_detach(child, data);
+ 		break;
+ 

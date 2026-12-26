@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The drawer's width. ONE column: the search pill, the 5-column app grid and the
+         bottom row. It used to be 760dp for a list-detail split, where half of it was a
+         preview pane and the grid's icons sat in the left third of the window.
+         540dp is what the grid needs: 5 columns of a 56dp icon box (x the icon scale) plus
+         the tile's own 12dp of padding is about 340dp, and the rest goes to the labels, so
+         an app name is not cut off after four or five characters. The width is derived from
+         the column count: 20dp of padding on each side, then 100dp per column, so a fifth
+         column costs 100dp of window rather than squeezing the tiles that are already
+         there. -->
+    <dimen name="all_apps_window_width">540dp</dimen>
+    <!-- Start-menu grid geometry. The drawer shows ALL apps in one scrolling grid: there is no
+         "All apps" link and no separate pinned view, so the grid is sized to exactly
+         all_apps_visible_rows rows and scrolls past that. Fixed 5x4: 5 columns, 4 rows
+         visible, the rest scrolls. Narrower than the old 720dp so it reads as a
+         start menu, not a full-screen panel. -->
+    <integer name="all_apps_grid_columns">5</integer>
+    <integer name="all_apps_visible_rows">4</integer>
+    <!-- One grid row splits into the scaling part (the icon box) and the fixed part (label,
+         gap, padding), so growing the icons grows the row instead of clipping it. 36dp =
+         6dp icon/label gap + ~14dp labelSmall + 8dp padding top+bottom. The row height is
+         all_apps_icon_size * iconScale + this; the drawer window height is
+         all_apps_chrome_height + all_apps_visible_rows * that.
+
+         all_apps_icon_size deliberately equals the dock's icon box (56dp in Taskbar.kt), so a tile
+         and a pinned app are the same size at the same icon scale. The glyph fills most of
+         the tile (44/56) instead of floating in it. -->
+    <dimen name="all_apps_icon_size">56dp</dimen>
+    <dimen name="all_apps_icon_glyph_size">44dp</dimen>
+    <dimen name="all_apps_tile_chrome_height">36dp</dimen>
+    <!-- Fixed chrome above and below the grid inside StartMenuContent: 20dp column padding
+         top+bottom, 52dp search pill, two 16dp Arrangement.spacedBy gaps, 12dp user-rail top
+         padding + its 48dp button row. Must track StartMenuContent. The drawer window height is
+         this plus the grid, so the 4 rows are never clipped. Spacing matches ActionCenterLayout
+         (20dp outer padding, 16dp section gaps). The drawer and the notification panel must
+         breathe at the same rate. -->
+    <dimen name="all_apps_chrome_height">184dp</dimen>
+    <!-- The taskbar window's height: the pill (80dp) plus the 2dp of padding above and
+         below it inside the window. 84dp and not 72dp because the clock is the tallest thing
+         on the bar: its button is 56dp (a titleLarge time over a labelMedium date, plus the
+         button's own 6dp of vertical padding) and the pill's inner height is its height minus
+         2x6dp of padding. At 72dp the inner height was exactly 56dp, so the clock filled the
+         bar to the last pixel and read as cramped. 80dp gives it 12dp of air. -->
+    <dimen name="taskbar_window_height">84dp</dimen>
+    <!-- Touch band at the bottom edge that reveals the auto-hidden taskbar. Finger-sized, NOT
+         the full taskbar height: the band has to receive touches, and it does not pass them on
+         to the app underneath, so every dp of it is taken from the app in front. Games keep
+         their on-screen controls in the bottom strip, so keep this small. -->
+    <dimen name="taskbar_swipe_edge_height">28dp</dimen>
+    <!-- Pointer strip for the same reveal, for the mouse. 12dp rather than the 5px minimum:
+         a pointer landing within 5px of the physical screen edge is hard to find, and the strip
+         is transparent either way so a larger one costs nothing visually. -->
+    <dimen name="taskbar_reveal_edge_height">12px</dimen>
+    <!-- Settings panel width. Content is three control rows + note; height wraps. -->
+    <dimen name="taskbar_settings_width">360dp</dimen>
+    <!-- Horizontal padding of the taskbar window and of the pill inside it, plus the Start
+         button size. Without the window padding the first and last dock icon sit flush against
+         the screen edges and read as attached to the bezel, so this is the dock's screen inset.
+
+         It also feeds the drawer's left edge. AllAppsWindow computes it as
+         taskbar_window_padding_horizontal + taskbar_row_padding_horizontal + start_button_size/2,
+         which is the horizontal centre of the Start button: Start is the dock row's first child,
+         so the row's spacedBy does not precede it. The start_button_size/2 is UNSCALED on
+         purpose: Taskbar.kt renders the button as start_button_size * iconFactor, and
+         iconFactor is iconScale / max(barSizeSetting, iconScale), so it is 1 at the defaults and
+         never above it. See the comment on layoutParams.x in AllAppsWindow.kt. All three MUST
+         stay in sync with Taskbar.kt, which is why they are resources and not literals. -->
+    <dimen name="taskbar_window_padding_horizontal">28dp</dimen>
+    <dimen name="taskbar_row_padding_horizontal">10dp</dimen>
+    <dimen name="start_button_size">56dp</dimen>
+    <!-- Radius of the dock pill. The app drawer rounds only its TOP corners at this same radius,
+         so its top edge continues the dock's curve instead of starting an unrelated shape. Its
+         bottom stays square and it floats panel_taskbar_gap above the dock, so it does not weld
+         to it. Must track the RoundedCornerShape in Taskbar.kt. -->
+    <dimen name="taskbar_corner_radius">20dp</dimen>
+    <!-- Single source of truth for the breathing room between every floating panel and the top
+         edge of the taskbar, as carried inside the advertised navigation-bar inset
+         (taskbar_window_height + panel_taskbar_gap * densityScale, see
+         TaskbarWindow.applyInsets). Dock-anchored panels do NOT add this to their own
+         LayoutParams.y: they negate it via weldY so they sit flush on the dock. The
+         inset keeps its gap regardless: Launcher3's Hotseat spacing depends on it. -->
+    <dimen name="panel_taskbar_gap">16dp</dimen>
+    <!-- The Action Center's width. Two panes: the notification list on the left, the quick
+         settings on the right, split by Material 3's adaptive list-detail scaffold. The order
+         is the Windows 11 one the panel already used when the two were stacked. 720dp puts
+         each pane at about 348dp, which is a phone's width, so the QS grid keeps its four
+         columns. -->
+    <dimen name="action_center_window_width">720dp</dimen>
+    <dimen name="action_center_window_height">552dp</dimen>
+    <dimen name="action_center_window_margin_end">10dp</dimen>
+    <dimen name="action_center_corner_radius">12dp</dimen>
+    <!-- The calendar panel's width. Two panes: the month grid on the left, the agenda for
+         the selected day on the right, split by Material 3's adaptive list-detail scaffold.
+         The month grid is the list pane, so it is what a narrow panel keeps. -->
+    <dimen name="calendar_clock_window_width">720dp</dimen>
+    <dimen name="calendar_clock_window_height">540dp</dimen>
+    <dimen name="calendar_clock_window_margin_end">10dp</dimen>
+    <dimen name="calendar_clock_corner_radius">12dp</dimen>
+    <!-- The window caption's height: the strip of chrome that belongs to the window in
+         front, sitting on the window's top edge. It is as tall as a Material icon button
+         (40dp), so the buttons fit without the strip cropping them. -->
+    <dimen name="window_caption_height">40dp</dimen>
+    <!-- Battery detail panel, anchored bottom-end above the dock like the calendar panel. -->
+    <dimen name="battery_window_width">320dp</dimen>
+    <dimen name="battery_window_height">260dp</dimen>
+    <dimen name="battery_window_margin_end">10dp</dimen>
+    <dimen name="battery_window_corner_radius">12dp</dimen>
+</resources>

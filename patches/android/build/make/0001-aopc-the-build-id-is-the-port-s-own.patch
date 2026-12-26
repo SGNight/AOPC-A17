@@ -1,0 +1,43 @@
+From 21415276028de5a4320597f17abdcb0292a7f1ec Mon Sep 17 00:00:00 2001
+From: SGNight <sgnight@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 14:57:11 +0530
+Subject: [PATCH] aopc: the build id is the port's own
+
+The tree's build id is what ro.build.id carries, and init derives the
+fingerprint from it -- so the fingerprint's id slot, the display id and the
+build id all have to carry the same value, or the device reports two
+different builds of itself.
+
+The port's identity is a Samsung Galaxy Tab S9 Ultra build:
+CP2A.260605.016. At the tree's old pin that was also the tree's build id,
+so the two agreed without anything here. r2 moved the tree's build id to
+CP4A.261205.010 -- upstream bumps it every day -- and the port's identity
+did not follow it, because the identity is not the tree's to move: the
+device reports what the port's own table says, and the table says
+CP2A.260605.016.
+
+So the tree's build id is pinned to the port's own value here, the way the
+port's other identity values are pinned: every part of the identity agrees
+with every other part, and the device reports what it reported before.
+
+Change-Id: Ic0cf94ad8f500335daf4667bbba610b539b1a246
+---
+ core/build_id.mk | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/core/build_id.mk b/core/build_id.mk
+index 35a3157f959..6f15f772af6 100644
+--- a/core/build_id.mk
++++ b/core/build_id.mk
+@@ -18,4 +18,10 @@
+ # (like "CRB01").  It must be a single word, and is
+ # capitalized by convention.
+ 
+-BUILD_ID=CP4A.261205.010
++# The port's own build id.  The tree's build id is what ro.build.id carries,
++# and init derives the fingerprint from it -- so the fingerprint's id slot,
++# the display id and the build id have to be the same value, or the device
++# reports two different builds of itself.  The port's identity is a Samsung
++# Galaxy Tab S9 Ultra build, CP2A.260605.016, and upstream bumps the tree's
++# build id every day; this pins it to the port's own value so the two agree.
++BUILD_ID=CP2A.260605.016
