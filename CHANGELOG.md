@@ -10538,3 +10538,7 @@ The running kernel still carries the bug.
 ## [2026-12-26] docs | **create `aopc-ui/README.md` and update `aopc-keymapper/README.md`** | *Added `aopc-ui/README.md` crediting Boringdroid (`https://github.com/boringdroid`) and documenting the SystemUI-linked architecture, components, Material 3/accent sync, recent shade (552dp, 3 columns) and startup receiver changes, build/check commands, and license. Updated `aopc-keymapper/README.md` with the `out/aopc-keymapper/` output paths, updated permissions (`INJECT_EVENTS` removed), `Identity.kt`/`ControlClient.kt`, sight controls (`pov`/`free look`), board labels, F12 hotkey, physical-match sensitivity default, 2026-12-24 engine fixes, 14-entry preset catalog, test commands, and license.*
 
 - **Not claimed:** that code or staged APKs were changed — docs only.
+
+## [2026-12-26] docs | **refresh `patches/README.md` with the full 143-patch inventory** | *Updated counts, layout, licensing (`grub/`), `libnb` note (`0001`–`0023` on `v0.3.0`; `SGNight/libnb` `main` at `bd49fd2`), depth-aware `git format-patch` commands, fold notes, and full current-series listing covering all 99 Android patches across 18 projects, 20 Linux `v7.3.11` patches, 23 `libnb` patches, and 1 GRUB patch.*
+
+- **Not claimed:** that any patch file itself was modified — documentation only.

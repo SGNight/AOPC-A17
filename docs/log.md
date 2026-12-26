@@ -10713,3 +10713,7 @@ at **L3**.
 ## [2026-12-26] docs | **add `aopc-ui/README.md` and refresh `aopc-keymapper/README.md`** | *Created `aopc-ui/README.md` (referencing Boringdroid at `https://github.com/boringdroid`, SystemUI library architecture, panels, Material 3 accent sync, 552dp 3-column Action Center, `init` package receiver, verification commands, and AOPC-NC-SA 1.0 license). Updated `aopc-keymapper/README.md` to reflect `out/aopc-keymapper/` APK outputs, dropped `INJECT_EVENTS` permission and bar back button, sight controls, board labels, F12 hotkey, physical-match mouse sensitivity default, `Identity`/`ControlClient`, framework engine fixes, 14-entry catalog, and verification commands.*
 
 - **Not claimed:** any runtime or build change; documentation only.
+
+## [2026-12-26] docs | **update `patches/README.md` to match all 143 current patches** | *Refreshed the patch directory table, licensing (`grub/`), `libnb` upstream status (`bd49fd2` on `main`, `v0.3.0` pinned base for `0001`–`0023`), export depth examples, fold history, and the complete per-project listing (99 Android, 20 Linux `v7.3.11`, 23 `libnb`, 1 GRUB = 143 total).*
+
+- **Not claimed:** any change to patches or applied trees; documentation only.
