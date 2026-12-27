@@ -24,7 +24,7 @@ The probe therefore ships a tiny no-libc ARM native library
 
 - Java- and JNI-visible `Build` fields before/after bootstrapping
 - GPU identity from Vulkan, EGL and OpenGL, plus PCI card ID comparison
-- DRM plugin identity and a Widevine session attempt (Widevine, ClearKey)
+- DRM plugin identity (Widevine, ClearKey), algorithms, provisioning model/IDs, HDCP/session limits, supported crypto schemes, and a Widevine session attempt (auto-provisions L3 on first use)
 - Houdini/native bridge version and LLNDK API level
 - `/proc/cpuinfo`, core count, `/proc/self/maps`, property enumeration and
   host-revealing paths
@@ -95,7 +95,7 @@ The maps comparison is saved to files rather than logcat:
 |---|---|
 | `build.sh` | Standalone APK build and signing. |
 | `probe.c` | Native library: JNI `Build` inspection/rewrite probes, x86 scans, raw property/maps reads. |
-| `src/aopc/osarch/probe/ProbeActivity.java` | Report screen, DRM and Vulkan checks, property/path tests, touch logging. |
+| `src/aopc/osarch/probe/ProbeActivity.java` | Report screen, DRM checks/provisioning, property/path tests, touch logging. |
 | `src/aopc/osarch/probe/Vulkan10Activity.java` | Separate-process Vulkan 1.0 check. |
 | `check-policy-copy.py`, `check-identity-copy.py` | Copy checks against AOPC identity source files. |
 | `AndroidManifest.xml`, `res/` | Manifest and icon. |

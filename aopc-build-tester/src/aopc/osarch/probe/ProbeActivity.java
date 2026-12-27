@@ -45,9 +45,12 @@ package aopc.osarch.probe;
 
 import android.app.Activity;
 import android.content.Context;
+import android.drm.DrmManagerClient;
+import android.drm.DrmSupportInfo;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaDrm;
+import android.media.NotProvisionedException;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -58,9 +61,9 @@ import android.text.SpannableStringBuilder;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.system.Os;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -71,14 +74,19 @@ import java.io.FileInputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 public class ProbeActivity extends Activity {
@@ -608,6 +616,7 @@ public class ProbeActivity extends Activity {
     /** The port's own properties that are still there. */
     private int portPropLeaks = 0;
     private String drmInfo = "";
+    private String drmDetails = "";
     private String drmReport = "";
     private String drmSessionLine = "";
     private boolean drmSessionOk = false;
@@ -622,6 +631,13 @@ public class ProbeActivity extends Activity {
 
     /** How long the app waits for the DRM plugin before it gives up on it. */
     private static final long DRM_WAIT_MS = 4000;
+
+    /** The session may have to provision online before it opens. */
+    private static final long DRM_SESSION_WAIT_MS = 16000;
+
+    /** Bounds on the provisioning HTTP exchange. */
+    private static final int PROVISION_CONNECT_MS = 5000;
+    private static final int PROVISION_READ_MS = 10000;
 
     /**
      * The header: what the app is, in one line.
@@ -646,22 +662,17 @@ public class ProbeActivity extends Activity {
     private volatile String drmSessionClearkey = "not measured";
 
     /**
-     * Why the Widevine plugin refuses a session, in the app's own words.
+     * Why the Widevine plugin still refuses a session, in the app's own words.
      *
-     * The CDM is L3 (software) and it has no device keybox: Google issues
-     * that per device, and on a phone it lives in the secure element,
-     * which a PC does not have.  The CDM's own error says the same thing
-     * (ERROR_DRM_NOT_PROVISIONED); this says what it means here.
-     *
-     * The phone this port was measured against refuses the same way, with
-     * the same error, so this refusal is what an L3 CDM without a keybox
-     * says -- it is not a fault of this port's DRM stack.
+     * The Rikers L3 CDM keeps one certificate per app
+     * (cert&lt;provisioning-id&gt;.bin under /data/vendor/mediadrm); a package
+     * opens a session only after its own provisioning response has been
+     * installed.  The session probe provisions on demand through Google's
+     * default provisioning URL, so a refusal here means that exchange failed.
      */
     private static final String WIDEVINE_WHY =
-            "  (not provisioned: the CDM is L3 and has no device keybox --"
-            + " Google's, per device, and there is no secure element here;"
-            + " the phone measured against refuses the same way --"
-            + " ../../../../../../../../codm/README.md)";
+            "  (L3 provisioning failed: the CDM keeps a certificate per app and"
+            + " this app's provisioning response was not accepted)";
 
     /**
      * One fact, in the report and in the log.
@@ -856,35 +867,36 @@ public class ProbeActivity extends Activity {
                     "aopc-drm-session");
             sessionThread.start();
             try {
-                sessionThread.join(DRM_WAIT_MS);
+                sessionThread.join(DRM_SESSION_WAIT_MS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
             String widevineSession = drmSessionWidevine;
             boolean timedOut = sessionThread.isAlive();
             if (timedOut) {
-                widevineSession = "timed out after " + DRM_WAIT_MS
+                widevineSession = "timed out after " + DRM_SESSION_WAIT_MS
                         + " ms (the CDM did not answer)";
             }
             // The DRM stack's verdict is "a session opened", not "the
             // Widevine one opened": the port's ClearKey factory opens a
             // real session, and the Widevine plugin's refusal is a state
-            // (no device keybox), not a failure of the port's DRM.  The
+            // (a provisioning state), not a failure of the port's DRM.  The
             // refusal still carries the CDM's own error, and the reason is
             // spelled out so the line can be read on its own.
-            boolean widevineOpened = drmSessionWidevine.equals("opened");
+            boolean widevineOpened = drmSessionWidevine.startsWith("opened");
             boolean clearkeyOpened = drmSessionClearkey.equals("opened");
             drmSessionOk = !timedOut && (widevineOpened || clearkeyOpened);
             if (widevineOpened) {
-                drmSessionLine = "session Widevine: opened";
+                drmSessionLine = "session Widevine: " + widevineSession;
             } else if (clearkeyOpened) {
                 drmSessionLine =
-                        "session ClearKey: opened (Widevine not provisioned)";
+                        "session ClearKey: opened (Widevine refused)";
             } else {
                 drmSessionLine = "session: " + widevineSession;
             }
             drmReport = "Widevine: " + drmWidevine
                     + "\nClearKey: " + drmClearkey
+                    + "\n" + drmDetails
                     + "\nsession Widevine: " + widevineSession
                     + (widevineOpened ? "" : WIDEVINE_WHY)
                     + "\nsession ClearKey: " + drmSessionClearkey;
@@ -1738,11 +1750,9 @@ public class ProbeActivity extends Activity {
     /**
      * The report on the screen.
      *
-     * The app has no resources at all, so the view is built in code: a
-     * scrollable text and a button.  The button asks the Vulkan 1.0 question
-     * in a process of its own, because that question is the one that can take
-     * the process down (page 61), and a report that dies with it is no
-     * report.
+     * The app has no resources at all, so the view is built in code: one
+     * ScrollView holding the panels and the report document, so the whole
+     * page scrolls.
      */
     private void show(PropsReport props, EnumReport enumeration, AreaFacts area,
                       PolicyReport policy) {
@@ -1754,8 +1764,8 @@ public class ProbeActivity extends Activity {
         note("verdict", verdictText);
 
         // The two answers the app exists for -- is the spoof working, and
-        // how many of the properties were accepted -- sit in a fixed panel.
-        // The report scrolls; the answers do not scroll out of sight.
+        // how many of the properties were accepted -- sit in their own panel
+        // above the detailed report.
         LinearLayout verdictCard = panel();
 
         TextView verdictView = new TextView(this);
@@ -1834,6 +1844,13 @@ public class ProbeActivity extends Activity {
         drmSessionView.setTextColor(drmSessionOk ? DARK_DIM : DARK_BAD);
         runtimeCard.addView(drmSessionView);
 
+        TextView drmDetailsView = new TextView(this);
+        drmDetailsView.setTypeface(Typeface.MONOSPACE);
+        drmDetailsView.setTextSize(12);
+        drmDetailsView.setText(drmDetails);
+        drmDetailsView.setTextColor(DARK_DIM);
+        runtimeCard.addView(drmDetailsView);
+
         runtimeCard.addView(groupLabel("CPU"));
 
         TextView cpuView = new TextView(this);
@@ -1856,10 +1873,6 @@ public class ProbeActivity extends Activity {
         text.setText(document());
         text.setTextColor(DARK_TEXT);
 
-        Button button = darkButton("ask the Vulkan 1.0 question (its own process)");
-        button.setOnClickListener(v -> startActivity(
-                new android.content.Intent(this, Vulkan10Activity.class)));
-
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.TOP);
@@ -1881,19 +1894,21 @@ public class ProbeActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         runtimeParams.setMargins(margin, 0, margin, margin);
 
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        textParams.setMargins(margin, 0, margin, margin);
+
         root.addView(verdictCard, verdictParams);
         root.addView(runtimeCard, runtimeParams);
+        root.addView(text, textParams);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setClipToPadding(false);
-        scroll.setPadding(margin, 0, margin, margin);
-        scroll.addView(text);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(button, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        setContentView(root);
+        scroll.setFillViewport(false);
+        scroll.setBackgroundColor(DARK_BACKGROUND);
+        scroll.addView(root);
+        setContentView(scroll);
 
         // The desktop's caption shows the window title, so the header is
         // on the caption as well: it cannot scroll away and it does not
@@ -2055,17 +2070,6 @@ public class ProbeActivity extends Activity {
         return label;
     }
 
-    /** The button, in the app's own colours instead of the platform's. */
-    private Button darkButton(String text) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setTextColor(DARK_TEXT);
-        button.setTextSize(14);
-        button.setBackground(card());
-        button.setPadding((int) (18 * density()), (int) (16 * density()),
-                (int) (18 * density()), (int) (16 * density()));
-        return button;
-    }
 
     /** The display's density, so the panels are the same size everywhere. */
     private float density() {
@@ -2093,6 +2097,10 @@ public class ProbeActivity extends Activity {
     private void readDrm() {
         drmWidevine = drmOf(WIDEVINE_UUID);
         drmClearkey = drmOf(CLEARKEY_UUID);
+        drmDetails = drmDetailsOf(WIDEVINE_UUID) + "\n"
+                + drmDetailsOf(CLEARKEY_UUID) + "\n"
+                + supportedSchemes() + "\n"
+                + legacyDrm();
         if (!drmWidevine.startsWith("no plugin")) {
             drmWorkerInfo = "Widevine: " + drmWidevine;
         } else if (!drmClearkey.startsWith("no plugin")) {
@@ -2119,6 +2127,161 @@ public class ProbeActivity extends Activity {
             if (drm != null) {
                 try {
                     drm.close();
+                } catch (Throwable ignored) {
+                    // the answer is already in hand
+                }
+            }
+        }
+    }
+
+    /** One MediaDrm property, or the CDM's refusal, without throwing. */
+    private static String propertyOf(MediaDrm drm, String name) {
+        try {
+            String value = drm.getPropertyString(name);
+            return (value == null || value.isEmpty()) ? "(empty)" : value;
+        } catch (Throwable t) {
+            return "(" + reason(t) + ")";
+        }
+    }
+
+    /** The standard properties and limits of one DRM plugin. */
+    private static String drmDetailsOf(java.util.UUID uuid) {
+        String name = uuid.equals(WIDEVINE_UUID) ? "Widevine" : "ClearKey";
+        MediaDrm drm = null;
+        try {
+            drm = new MediaDrm(uuid);
+            StringBuilder out = new StringBuilder();
+            out.append(name).append(" algorithms: ")
+                    .append(propertyOf(drm, MediaDrm.PROPERTY_ALGORITHMS));
+            if (uuid.equals(WIDEVINE_UUID)) {
+                out.append('\n').append(name).append(" provisioning: model=")
+                        .append(propertyOf(drm, "provisioningModel"))
+                        .append(" systemId=").append(propertyOf(drm, "systemId"))
+                        .append(" deviceUniqueId=")
+                        .append(propertyOf(drm, MediaDrm.PROPERTY_DEVICE_UNIQUE_ID));
+            }
+            out.append('\n').append(name).append(" limits: maxSessions=");
+            try {
+                out.append(drm.getMaxSessionCount());
+            } catch (Throwable t) {
+                out.append('(').append(reason(t)).append(')');
+            }
+            out.append(" maxHdcp=");
+            try {
+                out.append(drm.getMaxHdcpLevel());
+            } catch (Throwable t) {
+                out.append('(').append(reason(t)).append(')');
+            }
+            out.append(" connectedHdcp=");
+            try {
+                out.append(drm.getConnectedHdcpLevel());
+            } catch (Throwable t) {
+                out.append('(').append(reason(t)).append(')');
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            return name + " details refused (" + reason(t) + ")";
+        } finally {
+            if (drm != null) {
+                try {
+                    drm.close();
+                } catch (Throwable ignored) {
+                    // the answer is already in hand
+                }
+            }
+        }
+    }
+
+    /** A UUID's short name, for the supported-scheme line. */
+    private static String schemeName(java.util.UUID uuid) {
+        if (WIDEVINE_UUID.equals(uuid)) {
+            return "Widevine";
+        }
+        if (CLEARKEY_UUID.equals(uuid)) {
+            return "ClearKey";
+        }
+        return uuid.toString();
+    }
+
+    /** The cryptoschemes the framework reports, and whether MP4/WebM use them. */
+    private static String supportedSchemes() {
+        StringBuilder out = new StringBuilder("supported schemes:");
+        try {
+            List<java.util.UUID> schemes = MediaDrm.getSupportedCryptoSchemes();
+            if (schemes == null || schemes.isEmpty()) {
+                out.append(" none");
+            } else {
+                for (java.util.UUID uuid : schemes) {
+                    out.append(' ').append(schemeName(uuid)).append("(mp4=")
+                            .append(MediaDrm.isCryptoSchemeSupported(
+                                    uuid, "video/mp4"))
+                            .append(",webm=")
+                            .append(MediaDrm.isCryptoSchemeSupported(
+                                    uuid, "video/webm"))
+                            .append(')');
+                }
+            }
+        } catch (Throwable t) {
+            out.append(" refused (").append(reason(t)).append(')');
+        }
+        out.append(" maxSecurityLevel=");
+        try {
+            out.append(MediaDrm.getMaxSecurityLevel());
+        } catch (Throwable t) {
+            out.append('(').append(reason(t)).append(')');
+        }
+        return out.toString();
+    }
+
+    /**
+     * The legacy android.drm framework (DrmManagerClient): the registered DRM
+     * engines and the MIME types/file suffixes they advertise.  Android 17
+     * keeps the class and the JNI glue, but a device without the legacy
+     * drmserver answers with no engines.
+     */
+    private String legacyDrm() {
+        DrmManagerClient client = null;
+        try {
+            client = new DrmManagerClient(this);
+            String[] engines = client.getAvailableDrmEngines();
+            Collection<DrmSupportInfo> support =
+                    client.getAvailableDrmSupportInfo();
+            StringBuilder out = new StringBuilder("legacy android.drm engines: ");
+            if (engines == null || engines.length == 0) {
+                out.append("none");
+            } else {
+                out.append(Arrays.toString(engines));
+            }
+            out.append("\nlegacy android.drm support: ");
+            if (support == null || support.isEmpty()) {
+                out.append("none");
+            } else {
+                boolean first = true;
+                for (DrmSupportInfo info : support) {
+                    if (!first) {
+                        out.append("; ");
+                    }
+                    first = false;
+                    out.append(info.getDescription()).append(" mime=");
+                    java.util.Iterator<String> mimes = info.getMimeTypeIterator();
+                    while (mimes.hasNext()) {
+                        out.append(mimes.next()).append(',');
+                    }
+                    out.append(" suffixes=");
+                    java.util.Iterator<String> suffixes =
+                            info.getFileSuffixIterator();
+                    while (suffixes.hasNext()) {
+                        out.append(suffixes.next()).append(',');
+                    }
+                }
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            return "legacy android.drm refused (" + reason(t) + ")";
+        } finally {
+            if (client != null) {
+                try {
+                    client.release();
                 } catch (Throwable ignored) {
                     // the answer is already in hand
                 }
@@ -2162,9 +2325,20 @@ public class ProbeActivity extends Activity {
             // X" for the names it does not know (the Widevine repo's
             // probe tries a list of them).  Nothing here depends on one,
             // so none is set: the session answer below is the verdict.
-            byte[] session = drm.openSession();
+            byte[] session;
+            boolean provisioned = false;
+            try {
+                session = drm.openSession();
+            } catch (NotProvisionedException notProvisioned) {
+                if (!uuid.equals(WIDEVINE_UUID)) {
+                    throw notProvisioned;
+                }
+                provision(drm);
+                provisioned = true;
+                session = drm.openSession();
+            }
             drm.closeSession(session);
-            return "opened";
+            return provisioned ? "opened (provisioned)" : "opened";
         } catch (Throwable t) {
             return "refused (" + reason(t) + ")";
         } finally {
@@ -2176,6 +2350,78 @@ public class ProbeActivity extends Activity {
                 }
             }
         }
+    }
+
+    /**
+     * Install this app's Widevine L3 certificate from Google's provisioning
+     * endpoint.  The request is POSTed as JSON because the endpoint answers a
+     * GET with 404; the certificate is keyed to this package by the CDM.
+     */
+    private static void provision(MediaDrm drm) throws Exception {
+        MediaDrm.ProvisionRequest request = drm.getProvisionRequest();
+        byte[] reqData = request.getData();
+        // getProvisionRequest() returns the signed request as ASCII bytes; the
+        // Google endpoint wants that string as the JSON value.
+        String requestValue = isBase64Ascii(reqData)
+                ? new String(reqData, StandardCharsets.US_ASCII)
+                : Base64.encodeToString(reqData,
+                        Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        byte[] body = ("{\"signedRequest\":\"" + requestValue + "\"}")
+                .getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection connection =
+                (HttpURLConnection) new URL(request.getDefaultUrl()).openConnection();
+        try {
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(PROVISION_CONNECT_MS);
+            connection.setReadTimeout(PROVISION_READ_MS);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Accept", "*/*");
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setRequestProperty("Connection", "close");
+            connection.setRequestProperty("User-Agent", "Widevine CDM v1.0");
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(body);
+            }
+            int code = connection.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                String err = readStream(connection.getErrorStream());
+                throw new java.io.IOException("provisioning HTTP " + code
+                        + (err.isEmpty() ? "" : ": " + err));
+            }
+            String answer = readStream(connection.getInputStream());
+            byte[] response = answer.getBytes(StandardCharsets.UTF_8);
+            drm.provideProvisionResponse(response);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static String readStream(java.io.InputStream stream) throws java.io.IOException {
+        if (stream == null) {
+            return "";
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[1024];
+        int n;
+        while ((n = stream.read(buf)) >= 0 && out.size() < 65536) {
+            out.write(buf, 0, n);
+        }
+        return out.toString(StandardCharsets.UTF_8.name());
+    }
+
+    private static boolean isBase64Ascii(byte[] data) {
+        if (data == null || data.length == 0) {
+            return false;
+        }
+        for (byte b : data) {
+            boolean ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+                    || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '+'
+                    || b == '/' || b == '=';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

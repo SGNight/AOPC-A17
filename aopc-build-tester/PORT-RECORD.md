@@ -19,7 +19,7 @@ host answer, which says nothing about how a game runs.
 |---|---|
 | `build.sh` | Builds the ARM library with host clang, uses the AOSP tree's JDK and SDK tools, signs and prints the APK digest. |
 | `probe.c` | Native library: reads and probes writes to `android.os.Build` via JNI, runs three x86 host scans, reads properties and maps. |
-| `src/aopc/osarch/probe/ProbeActivity.java` | Report, DRM (Widevine/ClearKey), Vulkan/EGL/GL, property and path-policy checks, touch logging. |
+| `src/aopc/osarch/probe/ProbeActivity.java` | Report, DRM (Widevine/ClearKey, provisioning, properties/limits/schemes, legacy `android.drm`), Vulkan/EGL/GL, property and path-policy checks, touch logging. |
 | `src/aopc/osarch/probe/Vulkan10Activity.java` | Vulkan 1.0 question in a separate process. |
 | `check-policy-copy.py`, `check-identity-copy.py` | Verify the app's copies of the path list and property table against the AOPC tree. |
 | `Android.bp`, `aopc-build-tester.mk` | AOPC preload recipe (`AopcBuildTester.preload`), staged by `tools/stage-aopcbuildtester.sh`. |
@@ -56,7 +56,7 @@ One fact per line, `label: value`, so scripts can grep the log
 - `gpu:` / `egl:` / `gl:` / `card:` / `gpu ids:` — graphics identity and
   whether reported GPU IDs match the PCI card
 - `houdini:` — native bridge and translator details
-- `drm:` / `session` — DRM plugins and playback session attempt
+- `drm:` / `session` — DRM plugins, properties/limits/schemes, legacy `android.drm` engines, and a Widevine session attempt (L3 auto-provisioning)
 - `cpuinfo:`, `maps:`, `area`, `policy:`, `props:`, `verdict:`
 - `native JNI:`, `reflective:`, `unsafe:`, `restore:` — write-route probes
 - `touch:` — every received touch (`action=`, `pointers=`, pointer positions)

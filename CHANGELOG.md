@@ -10551,3 +10551,8 @@ The running kernel still carries the bug.
 
 - **Checked.** `./tools/precheck.sh` (clean, 13 warn — all expected staged-drift/env warnings), `aopc-spoof/tools/check-drift.sh`, `check-keymaps.py`, `check-identities.py`, `git diff --check`.
 - **Not claimed:** no APK, image or device run was performed; documentation and the spoof patch link only.
+
+## [2026-12-27] aopc-build-tester | **Widevine L3 on-demand provisioning and fuller DRM report** | *`aopc.osarch.probe` now provisions Widevine L3 when `openSession()` returns `NotProvisionedException`: it sends the CDM's provisioning request to Google's certificate-provisioning endpoint and passes the signed response back, then retries the session. The DRM panel/report now shows Widevine/ClearKey algorithms, provisioning model/systemId/deviceUniqueId, session/HDCP limits, supported crypto schemes (MP4/WebM), and legacy `android.drm` (`DrmManagerClient`) engines/support. The bottom Vulkan 1.0 button was removed and the whole report is scrollable.*
+
+- **Measured on AOPC (10.255.209.35:33445, R5CX70A1BCD, Android 17 / CP2A.260605.016).** After install, build tester logged `session Widevine: opened (provisioned)`; ClearKey session opened; `supported schemes: Widevine(mp4=true,webm=true) ... ClearKey(mp4=true,webm=true) maxSecurityLevel=6`; legacy `android.drm` engines/support: none. A second probe package confirmed the Rikers L3 CDM stores a per-app certificate (`cert<id>.bin` under `/data/vendor/mediadrm/IDM1013/L3/`), so provisioning is per app.
+- **Not claimed:** DRM playback/stream decryption was tested; L1 is not available (no TEE/keybox); other apps are not auto-provisioned by this change.
