@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Root-KernelSU%20v3.3.1-ef4444?style=flat-square" alt="KernelSU v3.3.1" />
+  <img src="https://img.shields.io/badge/Root-KernelSU%20v3.3.2-ef4444?style=flat-square" alt="KernelSU v3.3.2" />
   <img src="https://img.shields.io/badge/ARM64%20Apps-Intel%20Houdini-2563eb?style=flat-square" alt="Intel Houdini" />
   <img src="https://img.shields.io/badge/License-Apache--2.0%20(port)-059669?style=flat-square" alt="Port license Apache-2.0" />
   <img src="https://img.shields.io/badge/Apps-AOPC--NC--SA%201.0-d97706?style=flat-square" alt="Apps license AOPC-NC-SA 1.0" />
