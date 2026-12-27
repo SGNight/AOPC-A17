@@ -10556,3 +10556,7 @@ The running kernel still carries the bug.
 
 - **Measured on AOPC (10.255.209.35:33445, R5CX70A1BCD, Android 17 / CP2A.260605.016).** After install, build tester logged `session Widevine: opened (provisioned)`; ClearKey session opened; `supported schemes: Widevine(mp4=true,webm=true) ... ClearKey(mp4=true,webm=true) maxSecurityLevel=6`; legacy `android.drm` engines/support: none. A second probe package confirmed the Rikers L3 CDM stores a per-app certificate (`cert<id>.bin` under `/data/vendor/mediadrm/IDM1013/L3/`), so provisioning is per app.
 - **Not claimed:** DRM playback/stream decryption was tested; L1 is not available (no TEE/keybox); other apps are not auto-provisioned by this change.
+
+## [2026-12-27] docs | **Restore README header images and badges** | *Restored the AOPC logo, release/build badges, and desktop screenshot header to `README.md` after the docs rewrite removed them.*
+
+- **Not claimed:** no code or content changes beyond the README header.

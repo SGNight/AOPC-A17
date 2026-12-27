@@ -10731,3 +10731,7 @@ at **L3**.
 
 - **Evidence.** `adb logcat -s AOPC-OSARCH:I` on 10.255.209.35:33445: `session Widevine: opened (provisioned)`, `session ClearKey: opened`, `supported schemes: Widevine(mp4=true,webm=true) 29701fe4-3cc7-4a34-8c5b-ae90c7439a47(mp4=true,webm=true) 1077efec-c0b2-4d02-ace3-3c1e52e2fb4b(mp4=true,webm=true) ClearKey(mp4=true,webm=true) maxSecurityLevel=6`, legacy `android.drm engines: none`. strace of pid 782 (`android.hardware.drm-service.widevine-rikers`) showed cert lookup by per-app ID.
 - **Not claimed:** playback/decryption, L1, or automatic provisioning for other apps.
+
+## [2026-12-27] docs | **restore README images/icons** | *Restored `docs/aopc-icon.svg`, shield badges, and `docs/aopc-desktop.png` header block to the top of `README.md` (files were still present; only README references were removed by the earlier rewrite).*
+
+- **Not claimed:** no other docs changed.

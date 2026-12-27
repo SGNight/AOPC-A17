@@ -1,4 +1,35 @@
-# AOPC — Android on PC
+<p align="center">
+  <img src="docs/aopc-icon.svg" width="132" alt="AOPC logo" />
+</p>
+
+<h1 align="center">AOPC — Android on PC</h1>
+
+<p align="center">
+  <b>Android 17 r2 (x86_64) for bare-metal PCs</b><br/>
+  Real hardware · Real GPUs · Mainline Linux kernel — not an emulator, not a VM image.
+</p>
+
+<p align="center">
+  <a href="https://github.com/SGNight/AOPC-A17/releases/latest">
+    <img src="https://img.shields.io/github/v/release/SGNight/AOPC-A17?label=Release&color=6d28d9&style=for-the-badge" alt="Latest release" />
+  </a>
+  <img src="https://img.shields.io/badge/Android-17%20(x86__64)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 17 x86_64" />
+  <img src="https://img.shields.io/badge/Kernel-7.3.11%20%2B%2020%20patches-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Linux Kernel 7.3.11" />
+  <img src="https://img.shields.io/badge/Mesa-26.3.3-0071C5?style=for-the-badge&logo=opengl&logoColor=white" alt="Mesa 26.3.3" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Root-KernelSU%20v3.3.1-ef4444?style=flat-square" alt="KernelSU v3.3.1" />
+  <img src="https://img.shields.io/badge/ARM64%20Apps-Intel%20Houdini-2563eb?style=flat-square" alt="Intel Houdini" />
+  <img src="https://img.shields.io/badge/License-Apache--2.0%20(port)-059669?style=flat-square" alt="Port license Apache-2.0" />
+  <img src="https://img.shields.io/badge/Apps-AOPC--NC--SA%201.0-d97706?style=flat-square" alt="Apps license AOPC-NC-SA 1.0" />
+</p>
+
+<p align="center">
+  <img src="docs/aopc-desktop.png" width="920" alt="AOPC desktop with app drawer, quick settings, and bottom dock" />
+</p>
+
+---
 
 AOPC is a native **Android 17 (x86_64)** system for bare-metal PCs, built
 from a pinned AOSP tree with a mainline Linux kernel and Mesa graphics. It
