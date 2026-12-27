@@ -1,144 +1,183 @@
 # Games Manager (`aopc-keymapper`)
 
-The app side of the AOPC game key mapper: it picks a game, manages its input
-profiles and per-game identity toggle, stages the selected layout into the
-framework (`inputflinger` does the actual injection), and runs the live overlay
-while the game is in front.
+`aopc-keymapper` is the player-facing control app for AOPC's game key
+mapper and device identity profiles. It lists installed games, edits and
+stores keyboard/mouse and gamepad layouts, arms the native input engine,
+runs the on-screen overlay while a mapped game is running, and lets the
+player turn the AOPC identity on per game or manage identity profiles.
 
-Sources are Kotlin (`GamesManager` in `app/Android.bp`). The screens use
-**Jetpack Compose with Material 3** from the tree's prebuilts; the live play-mode
-controls use plain framework views inside `WindowManager` windows. The wire
-format, sensitivity math, and geometry live in the app's **native C library**
-(`app/src/main/cpp/aopc_model.c`).
+The injection engine itself is **not** in this app. It is
+`GameKeyMapper` in `frameworks/native/services/inputflinger/dispatcher`,
+delivered by the framework patches under
+`patches/android/frameworks/native/` and
+`patches/android/frameworks/base/`. The app only pushes a layout, arms
+the engine for a package, asks the engine to fire a binding by code, and
+receives the engine's state pushes.
 
-It is installed from `device.mk` as a platform-signed priv-app.
+## Screens and components
 
-## Architecture
-
-| File / path | What it does |
+| Path / file | Responsibility |
 |---|---|
-| `MainActivity.kt` | Game list, status strip, and preset controls (`GameList.kt` decides which apps appear) |
-| `GameActivity.kt` | Per-game page: `desktop` / `gamepad` profiles, Fullscreen toggle, clean-data switch, **Identity** switch, and **Launch** (arms mapping, starts overlay, brings an already-running game to front without killing it) |
-| `MapperService.kt` | Live overlay: floating bar, on-screen controls, mouse panel, editor, HUD, and engine state updates |
-| `MapDocument.kt` | Game layout schema matching the native engine (`isSight()`, `boardLabel()`, `newControlSpot()`) |
-| `Identity.kt` | Per-game identity toggle writing `/data/aopc/identity/identity.apps` through the control daemon (read by the framework at fork time; takes effect on next launch) |
-| `ControlClient.kt` | Socket client for the port control daemon (`CLOSE`, `CLEAR`, daemon restart) |
-| `Profiles.kt` | Slot selection (`desktop` / `gamepad`) and document resolution order |
-| `Catalog.kt` | Loads, validates, fetches, imports, and resets `res/raw/keymaps.json` |
-| `Sensitivity.kt`, `MousePrefs.kt` | Mouse sensitivity model and per-mouse settings |
-| `StateBlob.kt` | Binary state blob pushed back from the native engine |
-| `ControlView.kt` | Plain `View` for play-mode controls |
-| `app/src/main/cpp/aopc_model.c` | Model: wire format, sensitivity arithmetic, geometry (plain C, no Android deps) |
-| `app/src/main/cpp/jni_bridge.c` | JNI bridge to `aopc_model.c` |
-| `res/raw/keymaps.json` | Shipped presets (13 game packages + `"default"` fallback) |
-| `tools/check-keymaps.py` | Offline validator for `keymaps.json` |
+| `MainActivity.kt`, `ui/LibraryScreen.kt` | Game library grid, status strip (mapper, control daemon, catalog), catalog Fetch/Import/Reset, Device Manager entry. `GameList.kt` decides which packages are offered: user-installed apps, with the Play Store always included and system, Google and AOPC apps otherwise hidden. |
+| `GameActivity.kt`, `ui/GameScreen.kt` | One game's page: `desktop`/`gamepad` profile choice, layout editor, Fullscreen switch (default on), destructive clean-data switch (off by default), AOPC identity switch, Add Keymapping for an unmapped game, and Launch. |
+| `DeviceManagerActivity.kt`, `ui/DeviceManagerScreen.kt` | Shows the AOPC identity and the player's identity profiles, edits device properties, creates/imports/exports profile sets, applies or reverts an identity through the control daemon. |
+| `MapperService.kt` | Foreground service for a mapped game. Owns the floating bar, on-screen controls, HUD, crosshair, mouse panel and editor windows; pushes the document to the engine and applies engine state pushes. |
+| `OverlayWindows.kt`, `OverlayBar.kt`, `OverlayHud.kt`, `OverlayHandle.kt`, `OverlayMousePanel.kt`, `OverlaySheet.kt` | Overlay window flags, layout and chrome. |
+| `ControlView.kt`, `CrosshairView.kt` | Plain views drawn over the game. Play-mode control rings are `FLAG_NOT_TOUCHABLE` indicators, not touch targets; the engine injects the touches they represent. |
+| `EditorPanel.kt`, `EditorBoard.kt`, `EditorCards.kt`, `EditorDialogs.kt`, `KeyPicker.kt` | Layout editor: drag/place/resize controls, change binding type, modifier and direction, key picker, mouse panel dialogs. |
+| `MapDocument.kt` | The layout document and its conversion to the engine's flat spec. Owns binding types, validation, screen-relative geometry, sight placement and board labels. |
+| `Profiles.kt`, `Catalog.kt`, `GamePalette.kt` | Per-game profile files, preset catalog load/validate/fetch/import/reset, and the built-in control palette. |
+| `Identity.kt`, `IdentityProfile.kt`, `ProfileLibrary.kt`, `IdentitySet.kt`, `IdentityDric.kt`, `Cpuinfo.kt`, `DeviceCatalog.kt` | Per-game identity list, identity profile format and storage, JSON set import/export, GPU strings for per-package drirc, CPU info facts, built-in device catalog. |
+| `ControlClient.kt` | Client for the AOPC control daemon: `CLOSE`, `CLEAR`, `APPLY`/`REVERT`, identity file reads/writes, daemon restart. |
+| `StateBlob.kt`, `NativeModel.kt` | Wire/state blob parsing and the Kotlin face of the native model. |
+| `app/src/main/cpp/aopc_model.c`, `jni_bridge.c` | `libaopc_keymapper.so`: layout wire format, sensitivity math and geometry in plain C; JNI is isolated to `jni_bridge.c`. |
+| `res/raw/keymaps.json` | Shipped layout catalog: version 1, 13 game packages plus the `default` fallback. |
+| `res/raw/gamepalette.json` | Built-in palette of control templates. |
+| `assets/identities/` | Built-in identity profiles: OnePlus 15, Samsung Galaxy Z Fold3, Samsung Galaxy S22, Xiaomi 14 Pro. |
+| `tools/` | Offline keymap and identity validators and the identity profile generator. |
 
-The native injection engine lives outside this directory in the AOSP patch
-series: `patches/android/frameworks/native/` (`GameKeyMapper.{cpp,h}`) and
-`patches/android/frameworks/base/` (Java bridge & observers).
+Play-mode windows keep the game focused: the mapper's windows are
+non-focusable so keyboard events still reach the game, and the play-mode
+control windows are non-touchable so pointer events pass through to the
+game. The editor takes touches while it is open; the key picker and
+dialogs are separate focusable windows. The F12 hotkey does not start
+the mapper: it only brings back an overlay the service already runs for
+a mapped, focused game.
 
-## Key Features & Recent Changes
+## Layouts and presets
 
-- **Sight controls (`pov` and `free look`):** Treated as sights via `MapDocument.isSight()`. New sights land at the center of the screen when free (falling back to the bottom if occupied), are shown in the editor for placement, and are **not drawn over the game** during play.
-- **Board labels:** Single-key controls display their bound key (`F`, `MOUSE_LEFT`, `MOUSE_MOVE`); multi-key controls (such as the `Move` stick) display their control name.
-- **Leaner overlay bar & permissions:** The non-functional `←` Back button was removed from the floating bar along with its `INJECT_EVENTS` permission and privapp allowlist entry. The signature permissions in `AndroidManifest.xml` are `FILTER_EVENTS`, `REAL_GET_TASKS`, and `SYSTEM_ALERT_WINDOW`.
-- **F12 hotkey:** Brings the overlay back for a mapped game without starting the mapper on unmapped games launched manually.
-- **Physical-match mouse sensitivity:** Look controls default to the physical display-to-mouse match (e.g. `~0.20` on 161.48 dpi / 800 dpi mouse instead of `1.00`). Explicit player-chosen values are persisted in JSON even when they match the default.
-- **Engine fixes (framework patch series):** 21-field pan-bounds parsing (`>= 19`), separate analog stick pointer/anchor, modifier-aware mouse click swallowing, focus-flag updates under lock, eat-release-once across focus changes, and axis-edge preservation on refused cancels.
-- **Expanded preset catalog:** 14 entries total (13 game packages including `com.dts.freefireth` imported from Panda Mouse Pro 16.2, plus the `"default"` fallback).
+Each game has two slots, `desktop` (keyboard, mouse, touchpad) and
+`gamepad`. For a slot, the first matching layer wins:
 
-## Build, Stage & Test
+1. `files/maps/<package>/<slot>.json` — the player's own layout.
+2. `files/keymaps.json` — a fetched or imported catalog copy.
+3. `res/raw/keymaps.json` in the APK — the shipped catalog.
 
-`aopc-keymapper/` is the source of truth tracked in git. Always stage it into
-`android_17/vendor/aopc/keymapper` before building:
+A catalog entry is either the game's package or `"default"`; the default
+supplies a starting layout for every game without its own entry.
+`gamepalette.json` provides the built-in control templates, and a
+package entry may carry its own `palette` of game-specific controls.
+
+A layout is an entry with `desktop` and/or `gamepad`, each holding a
+`bindings` array. A binding uses coordinates in screen fractions
+(`x`, `y`, `r`) and a type. `MapDocument.TYPES` defines the engine's
+type list: `tap`, `hold`, `shoot`, `toggle`, `rapid`, `joystick`,
+`analog stick`, `aim`, `swipe`, `pov`, `free look`, `zoom`, `multiply`,
+`order`, `recoil`, `precision`. `pov` and `free look` are sights: they
+default to the middle of the screen and are drawn in the editor but not
+over the running game. A joystick's four keys are one control with one
+centre and one throw.
+
+### Resolution rules
+
+`Profiles.kt` resolves a slot from the user file, then the fetched or
+imported catalog, then the shipped catalog. A game is offered as mapped
+when it has a user layout file or a catalog entry of its own. Launching
+an unmapped game (or pressing **Add Keymapping**) writes the layout it
+would have had from the catalog into `files/maps/<package>/<slot>.json`,
+without overwriting an existing user layout. If the framework refuses a
+layout, the game still starts; the mapper stays off and the page shows
+the refusal.
+
+`Catalog.kt` validates a fetched/imported catalog in full before
+replacing the stored copy (valid JSON, every slot has a `bindings`
+array, size cap 1 MiB). **Reset** deletes only the fetched/imported
+layer; user layouts and shipped presets remain. The fetch URL is
+`res/values/config.xml:catalog_url`.
+
+## Launching and profiles
+
+`GameActivity` sets the chosen slot as active, pushes the document to
+`InputManagerGlobal.setGameKeyMap()`, arms the package with
+`setGameKeyMapperActivePackage()`, optionally clears the game's data
+through the daemon's `CLEAR` verb, starts `MapperService`, and launches
+the game fullscreen when the per-game switch is on. If the game's task
+is already running, the app does **not** kill it: it brings the task to
+the front and maps the running instance. Identity changes are the
+exception — the framework reads the identity list at fork time, so an
+identity switch takes effect at the game's next launch.
+
+`Profiles.fullscreen` defaults to true per game. `cleanData` defaults
+to false and is remembered per game. Remove Key Mapping deletes the
+user's layout file; an existing catalog entry can still provide a
+preset.
+
+## AOPC identity and Device Manager
+
+The AOPC identity is owned by the `aopc-spoof` layer: the framework
+reads `/data/aopc/identity/identity.apps` (and the property table
+`/data/aopc/identity/identity.env`) at process fork through the session
+leader. The Games Manager only controls the player-facing side:
+
+- The **Enable/Disable AOPC-Spoof** switch on a game page adds or
+  removes the package in `/data/aopc/identity/identity.apps` through the
+  control daemon. The daemon force-stops a newly listed running package
+  so the new identity is picked up at its next start. The property table
+  itself is read from the daemon and never written by this app.
+- The **Device Manager** page reads the current identity table and CPU
+  info facts through the daemon. Profiles are either built-in assets
+  (`assets/identities/`), the live default identity, or the player's own
+  files under `files/identities/`. It can edit the ten device property
+  rows, derive the fingerprint, build a new profile, import a profile
+  set, export all profiles to `/storage/emulated/0/aopc`, and
+  call the daemon's `APPLY` or `REVERT`. `APPLY` validates the profile
+  and merges the AOPC hygiene entries before installing the live identity
+  and optional CPU file.
+
+See [`../aopc-spoof/README.md`](../aopc-spoof/README.md) and
+[`../aopc-spoof/docs/keymapper-integration.md`](../aopc-spoof/docs/keymapper-integration.md)
+for the identity layer, daemon verbs, file permissions and framework
+hooks.
+
+## Build and checks
+
+`aopc-keymapper/` is the tracked source of truth. The Android tree builds
+the staged copy at `android_17/vendor/aopc/keymapper`, so always stage
+before a build:
 
 ```sh
-./tools/stage-keymapper.sh                      # stage into android_17/vendor/aopc/keymapper
-./tools/build-keymapper-apk.sh                  # -> out/aopc-keymapper/GamesManager.apk (platform-signed)
-./tools/build-keymapper-apk.sh --release        # -> out/aopc-keymapper/GamesManager-release.apk
+./tools/stage-keymapper.sh            # copy sources into the AOSP tree
+./tools/build-keymapper-apk.sh        # app-only APK -> out/aopc-keymapper/GamesManager.apk
+./tools/build-keymapper-apk.sh --release  # developer-signed copy -> .../GamesManager-release.apk
 ```
 
-### Verification
+The shipping path is `./build.sh android`; the app-only script performs
+the same aapt2/kotlinc/javac/d8/zipalign/apksigner steps for quick
+iteration. It uses the platform certificate by default because the
+framework's mapper API is behind the signature `FILTER_EVENTS`
+permission. `--release` signs with a developer keystore (created on
+first use outside the repository; override with
+`AOPC_KEYMAPPER_KEYSTORE` and `AOPC_KEYMAPPER_KEYSTORE_PASSWORD`). A
+release build can browse games, edit layouts and presets, but cannot
+call the mapping engine and the app reports that on screen.
+
+Checks:
 
 ```sh
-./tools/host-tests/run-host-tests.sh            # pure Kotlin host suite (fast, no device)
-./tools/test-keymapper-native.sh                # C model unit tests
-python3 aopc-keymapper/tools/check-keymaps.py   # validate res/raw/keymaps.json
-./tools/build-keymapper-tests.sh                # build, install, and run device test harness
-./tools/precheck.sh                             # repo preflight gate
+./tools/host-tests/run-host-tests.sh          # pure Kotlin/JVM tests, no device
+./tools/test-keymapper-native.sh              # C model test on the host
+python3 aopc-keymapper/tools/check-keymaps.py # shipped catalog and palette
+python3 aopc-keymapper/tools/check-identities.py  # built-in identity profiles
+./tools/build-keymapper-tests.sh              # build, install and run device harness
+./tools/build-keymapper-tests.sh --engine     # run live engine test as root
+./tools/precheck.sh                           # repository preflight (runs the validators too)
 ```
 
-## Signing
+The host suite reads source lists from `app/Android.bp`; a new test class
+must be registered in both `app/tests/MapperTestActivity.kt` (device
+harness) and `tools/host-tests/com/aopc/keymapper/HostTestRunner.java`
+(host). The device harness is a separate app, `com.aopc.keymapper.tests`,
+and writes its report to
+`/data/user/0/com.aopc.keymapper.tests/files/mapper-test-report.txt`.
+Live engine tests need the `--engine` root path because the framework
+calls are signature-protected.
 
-Two builds, two keys:
-
-| Build | Key | Notes |
-|---|---|---|
-| Default (system build) | **Platform key** | Required for signature permissions (`FILTER_EVENTS`, `REAL_GET_TASKS`, `SYSTEM_ALERT_WINDOW`). Matches the image build. |
-| `--release` | **Your own keystore** | Launcher and presets signed for store distribution. Cannot perform privileged mapping calls; the app reports this on screen. |
-
-The release keystore is created on first use outside the repository (override
-with `AOPC_KEYMAPPER_KEYSTORE` and `AOPC_KEYMAPPER_KEYSTORE_PASSWORD`). Never
-commit keystores or signing keys.
-
-## Preset Catalog
-
-`keymaps.json` holds one entry per package with `desktop` and `gamepad` slots:
-
-```json
-{
-  "version": 1,
-  "layouts": {
-    "com.example.game": {
-      "desktop": {
-        "bindings": [
-          {"key": "KEYCODE_W", "type": "joystick", "stick": 0, "x": 0.14, "y": 0.72, "r": 0.11, "dx": 0, "dy": -1}
-        ]
-      },
-      "gamepad": {
-        "bindings": [
-          {"key": "AXIS_X+", "type": "joystick", "stick": 0, "x": 0.14, "y": 0.72, "r": 0.11, "dx": 1, "dy": 0}
-        ]
-      }
-    },
-    "default": {
-      "desktop": {"bindings": []},
-      "gamepad": {"bindings": []}
-    }
-  }
-}
-```
-
-- **Keys:** `KEYCODE_*`, `MOUSE_LEFT|RIGHT|MIDDLE|MOVE`, `WHEEL_UP|DOWN`, or gamepad axes `AXIS_<NAME>[+-]` (`AXIS_X+`, `AXIS_RTRIGGER-`). `KEYCODE_HOME` and `KEYCODE_BACK` are intentionally ignored by the engine.
-- **Types:** `tap` (default), `hold`, `toggle`, `rapid`, `joystick`, `aim`, `swipe`, `pov`, `shoot`, `free look`, `zoom`, `multiply`, `order`, `recoil`, `precision`.
-- **Coordinates & modifiers:** `x`, `y`, `r` are panel fractions; `dx`, `dy` direct sticks/swipes (on `recoil`, `dx` is pull-down rate `0..0.5`, default `0.05`). Duplicate keys are allowed — the engine fires every binding a key owns. Modifier keys (`KEYCODE_SHIFT_LEFT`, etc.) can gate bindings.
-
-### Resolution Order
-
-For each launch slot, the first match wins (checking `<package>` first, then `"default"` within each catalog):
-
-1. `files/maps/<package>/<slot>.json` — user-edited layout
-2. `files/keymaps.json` — fetched (**Fetch**) or imported (**Import**)
-3. `res/raw/keymaps.json` — shipped copy in the APK
-
-**Reset presets** deletes only layer 2. Fetch/import validates the full file
-before replacing it (capped at 1 MiB, valid JSON, every slot has a `bindings`
-array). The remote catalog URL lives in `res/values/config.xml:catalog_url`.
-
-Validate before committing catalog edits:
-
-```sh
-./aopc-keymapper/tools/check-keymaps.py             # shipped catalog
-./aopc-keymapper/tools/check-keymaps.py other.json  # custom catalog
-```
-
-## Related Documentation
-
-- [`aopc-keymapper/AGENTS.md`](AGENTS.md) — module-specific guide and traps
-- [`docs/21-keymapper.md`](../docs/21-keymapper.md) — architecture and engine notes
-- [`docs/32-the-mouse-sensitivity-and-the-shoot-key.md`](../docs/32-the-mouse-sensitivity-and-the-shoot-key.md) — sensitivity model and defaults
-- [`docs/53-panda-mouse-16-2-and-our-keymapper.md`](../docs/53-panda-mouse-16-2-and-our-keymapper.md) — Panda Mouse Pro 16.2 comparison
+On-device measurement uses the current ADB target from
+`tools/port-device.sh`; do not hard-code its address. A running overlay
+is only armed through the manager's Launch flow, and edits to the
+player's layout should be backed up before testing.
 
 ## License
 
-Licensed under the **AOPC Non-Commercial Share-Alike License, Version 1.0** — see [`LICENSE`](LICENSE).
+AOPC Non-Commercial Share-Alike License, Version 1.0 — see
+[`LICENSE`](LICENSE).

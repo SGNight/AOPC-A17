@@ -1,72 +1,56 @@
-# The wallpapers
+# 45 — The wallpapers
 
-Three images: the one the framework shows before anything has been chosen, and
-two more the wallpapers picker offers.
+AOPC ships three wallpaper images: the framework default and two images
+offered by the wallpaper picker under "On-device wallpapers".
 
-## The default is the framework's own resource
+## Framework default
 
-`frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png` was
-AOSP's stock image. It is now the port's macOS-style gradient, and it is a
-**JPEG**: the old file was 922x1024 and 759 KB, and the source is 6000x4000,
-which the framework would decode into a 96 MB bitmap at every boot. The file is
-2880x1920, the panel's own size, and 120 KB.
+The framework's built-in `R.drawable.default_wallpaper` is the system
+wallpaper shown before any choice is made and is the picker's "Android
+wallpaper" tile. AOPC replaces it with a macOS-style gradient JPEG at
+2880×1920 (the panel size, ~120 KB) in
+`patches/android/frameworks/base/0022-aopc-the-default-wallpaper-is-the-macOS-one.patch`.
+Keeping the resource name means `WallpaperManager` and the picker need no
+changes. The source gradient is 6000×4000 and would decode to ~96 MB at boot,
+so the JPEG is downscaled.
 
-The resource keeps its name, so nothing else changes: `WallpaperManager`
-reads `R.drawable.default_wallpaper` (`core/java/android/app/WallpaperManager.java:3460`),
-and the picker's "Android wallpaper" tile is that same drawable.
+## Picker "On-device wallpapers"
 
-It is an upstream tree, so it is a **patch**:
-`patches/android/frameworks/base/0031-aopc-the-default-wallpaper-is-the-macos-one.patch`.
+`packages/apps/WallpaperPicker2` enumerates the list from a partner
+customization app: a system app that answers
+`com.android.launcher3.action.PARTNER_CUSTOMIZATION` and exposes a
+`partner_wallpapers` string array. For each name the picker loads the drawable
+of that name and a matching `<name>_small` thumbnail from the app's resources.
 
-## The other two are the picker's "On-device wallpapers"
+`aopc-wallpapers/` is that app (`com.aopc.wallpapers`):
 
-The picker keeps that list in four places, and the port uses one of them:
+| Path | Contents |
+|---|---|
+| `app/src/main/res/values/strings.xml` | `partner_wallpapers`: `bg2`, `bg_light` |
+| `app/src/main/res/drawable-nodpi/` | `bg2.jpg`, `bg2_small.jpg`, `bg_light.jpg`, `bg_light_small.jpg` |
+| `app/src/main/java/com/aopc/wallpapers/PartnerReceiver.java` | No-op receiver marking the package for the picker |
+| `app/src/main/AndroidManifest.xml` | Exported receiver with the partner action |
 
-- the framework's built-in wallpaper (`DefaultWallpaperInfo`),
-- the **partner resources** — the picker's `parsePartnerWallpaperInfoResources()`
-  (`packages/apps/WallpaperPicker2/src/com/android/wallpaper/util/WallpaperParserImpl.kt`)
-  reads a `partner_wallpapers` array out of a *partner customization app* and,
-  for every name in it, a drawable of that name and a second one called
-  `<name>_small` for the tile,
-- the legacy partner **directory** (unused here),
-- the private device wallpapers (`getPrivateDeviceWallpapers()` returns null in
-  this build).
+The app requests no permissions and is platform-signed because the picker
+only accepts a system app (`FLAG_SYSTEM`). The setup wizard copies `bg2.jpg`
+and `bg_light.jpg` into its APK assets as its dark and light wallpapers, so
+there is one source copy of the images in git.
 
-The partner app is found by `DefaultPartnerProvider.findSystemApk()`: the
-**first system app** with a broadcast receiver for
-`com.android.launcher3.action.PARTNER_CUSTOMIZATION`. That is the port's own
-app, `com.aopc.wallpapers`:
+## Traps
 
-- `aopc-wallpapers/app/src/main/res/values/strings.xml` — the array:
-  `bg2`, `bg_light`,
-- `aopc-wallpapers/app/src/main/res/drawable-nodpi/` — the four images
-  (`bg2`, `bg2_small`, `bg_light`, `bg_light_small`),
-- `aopc-wallpapers/app/src/main/java/com/aopc/wallpapers/PartnerReceiver.java`
-  — the marker receiver, which does nothing: the picker wants to know **which
-  app** carries the wallpapers, and then reads them out of its resources.
+- A wallpaper without its `_small` drawable is skipped, not shown broken.
+- The partner app must be a system app; a normally installed package is
+  invisible to `findSystemApk()`.
+- The first system app answering the action wins; the picker does not look
+  for another.
+- Launcher3's `Partner.get()` uses the same action for grid resources, but
+  ignores an app that has none of its resources, so this app does not alter
+  the launcher grid.
 
-It asks for no permission, and it is signed with the platform key because the
-picker only accepts a system app.
+## Changing images
 
-## The traps
-
-- **A wallpaper without its `_small` thumbnail is skipped**, not shown broken:
-  the picker only adds the entry when both the drawable and the `_small` one
-  resolve.
-- **The partner app has to be a system app.** `findSystemApk()` checks
-  `FLAG_SYSTEM` and skips anything else, so an app installed as a normal
-  download is invisible to the picker.
-- **The first system app that answers the action wins.** The picker does not
-  look for a second one, so a second partner app would be ignored.
-- **The launcher looks for the same action.** `Launcher3`'s
-  `Partner.get()` finds the same app and reads its grid resources by name; it
-  ignores an app that has none (`getIntValue(..., -1)`), so this app does not
-  touch the icon grid.
-
-## Changing them
-
-The files live in the repo, not in the tree: drop the image into
-`aopc-wallpapers/app/src/main/res/drawable-nodpi/`, add its name to the
-`partner_wallpapers` array, make the thumbnail `<name>_small`, re-stage
-(`./tools/stage-aopcwallpapers.sh`) and rebuild. The staged copy under
-`android_17/vendor/aopc/aopcwallpapers/` is generated and is not tracked.
+Add the image and its `_small` thumbnail to
+`aopc-wallpapers/app/src/main/res/drawable-nodpi/`, add the name to
+`partner_wallpapers`, then re-stage with `./tools/stage-aopcwallpapers.sh`
+and rebuild. The staged copy under
+`android_17/vendor/aopc/aopcwallpapers/` is generated and gitignored.

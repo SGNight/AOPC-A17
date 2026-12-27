@@ -1,82 +1,86 @@
 # AOPC UI
 
-The desktop shell for **AOPC (Android on PC)**: a taskbar/dock, app drawer,
-Action Center (notifications + Quick Settings), calendar/clock, battery panel,
-window captions, and desktop settings — built with **Jetpack Compose** and
-**Material 3**.
+Desktop shell for AOPC: a taskbar and app rail, app drawer, Action Center,
+calendar/clock, battery panel, window captions and desktop settings. It is
+written in Kotlin with Jetpack Compose and Material 3.
 
-Inspired by **[Boringdroid](https://github.com/boringdroid)**, ported and
-rebuilt for Android 17 with Material 3 tokens and dynamic Material You theming.
-`Launcher3QuickStep` stays underneath as the HOME layer (wallpaper and desktop
-icons), while AOPC UI provides the dock and desktop panels.
+AOPC UI is not a standalone APK and not a SystemUI plugin. It is the
+`AOPCUIShared` `android_library` compiled into SystemUI with `static_libs`,
+started by `AopcUiStartable` (`CoreStartable`). Running in SystemUI's
+classloader is deliberate: a separately compiled Compose plugin crashes against
+the host's Compose runtime (`NoSuchFieldError: $stable`,
+`NoSuchMethodError: setContent`).
 
-## Architecture
+Launcher3 remains the HOME/workspace layer underneath. The product overlays
+`AopcLauncherOverlay` and `AopcStatusBarOverlay` remove the stock hotseat and
+collapse the stock status bar, leaving one dock and one notification/QS
+surface.
 
-AOPC UI is compiled **directly into SystemUI** as the `AOPCUIShared`
-`android_library` (`app/Android.bp`, linked via `static_libs`), **not** shipped
-as a separate plugin APK.
+## Runtime structure
 
-- Running in SystemUI's classloader avoids Compose `$stable` `NoSuchFieldError`
-  crashes caused by plugin classloader isolation.
-- `AopcUiStartable` (`CoreStartable`) catches startup errors so a shell failure
-  cannot crash-loop SystemUI.
-- The taskbar window uses `TYPE_NAVIGATION_BAR_PANEL` rather than
-  `TYPE_NAVIGATION_BAR` so it coexists cleanly with SystemUI.
-- `aopc-ui.mk` enables the shell (`persist.aopc_ui.enabled=1`), hides the
-  stock Launcher3 taskbar/all-apps/QSB, collapses the stock status bar, and
-  includes `AopcLauncherOverlay` and `AopcStatusBarOverlay`.
-
-## Components
-
-| Area | Key files | What it does |
+| Area | Files | Responsibility |
 |---|---|---|
-| Startup & windowing | `AopcUiStartable.kt`, `SystemUIOverlay.kt`, `PanelWindow.kt`, `PluginComposeView.kt` | Starts the shell inside SystemUI, hosts Compose overlay windows with lifecycle/saved-state wiring |
-| Taskbar / dock | `TaskbarWindow.kt`, `taskbar/Taskbar.kt`, `taskbar/DesktopWindows.kt`, `taskbar/IconHover.kt`, `taskbar/PinOrder.kt` | Pinned and running apps, pin reordering, hover window switcher, snap layouts (halves/quarters), tray icons |
-| App drawer | `AllAppsWindow.kt`, `AllAppsLayout.kt`, `AppLoaderTask.kt`, `AppActions.kt` | Single-column 540dp window with search pill, 5-column grid, transparent tiles at rest (hover/focus highlight), pin/info/uninstall menu. `PACKAGE_*` receiver registers in `init` so preloaded and newly installed apps appear without missing broadcasts |
-| Action Center | `actioncenter/ActionCenterWindow.kt`, `ActionCenterLayout.kt`, `NotificationFeed.kt`, `ShortcutCatalogue.kt`, `QsHostBridge.kt`, `StockShadeBridge.kt` | Material 3 adaptive list-detail shade (720dp × 552dp, matching the drawer height): notifications on the left, bottom-anchored **3-column** Quick Settings grid on the right (including Alarm and Mute), bottom-pinned brightness slider, edit pencil at the top |
-| Calendar & battery | `calendar/CalendarClockLayout.kt`, `CalendarEventFeed.kt`, `battery/BatteryLayout.kt` | Adaptive month grid + agenda panel (720dp) and battery status popover |
-| Window captions | `caption/WindowCaptionController.kt`, `WindowCaptionWindow.kt` | Freeform window titlebar/controls |
-| Settings & tweaks | `settings/SettingsPanel.kt`, `AppearancePage.kt`, `TweaksPage.kt`, `Tweaks.kt` | Drill-down panel with *Appearance* (accent color, palette style, light/dark), *Taskbar*, and *AOPC-Tweaks* |
-| Theme | `theme/AopcTheme.kt`, `SystemAccent.kt`, `AccentPalette.kt`, `AdaptivePane.kt` | Material 3 2025 typography/shapes and `MotionScheme.standard()`, dynamic wallpaper/accent palette backed by Android's Theme Service |
-| Window actions | `wm/AppLaunch.kt`, `DesktopPin.kt`, `TaskActions.kt`, `TaskFullscreenMonitor.kt`, `Launcher3Recents.kt` | App launching, desktop pinning, fullscreen tracking, freeform snapping, recents |
+| Startup | `AopcUiStartable.kt`, `SystemUIOverlay.kt` | Starts the shell from SystemUI; owns windows, keyguard gating, nav keys and broadcast receivers. Startup failures are logged and contained. |
+| Window plumbing | `PanelWindow.kt`, `PluginComposeView.kt`, `AllAppsWindow.kt`, `TaskbarWindow.kt` | WindowManager hosts, Compose lifecycle owners, WindowInsets provider for the taskbar, outside-touch handling. |
+| Taskbar / dock | `taskbar/` | Pinned apps, running-app rail, app/window grouping, focus and window count, hover previews, pin ordering, tray glyphs, auto-hide rule. |
+| App drawer | `AllAppsLayout.kt`, `AllAppsWindow.kt`, `AppLoaderTask.kt`, `AppActions.kt`, `AppGridKey.kt` | Searchable launcher grid, pin/info/uninstall/desktop-pin actions, installed-package refresh. |
+| Action Center | `actioncenter/` | Adaptive notifications + Quick Settings panel, notification listener mirror, stock-tile bridge, shortcut catalogue and persistence. |
+| Other panels | `calendar/`, `battery/`, `caption/` | Calendar/agenda, battery status, focused-window title bar and controls. |
+| Settings | `settings/` | Appearance, Taskbar and AOPC-Tweaks pages backed by real platform settings. |
+| Theme | `theme/` | Material 3 tokens, Android Theme Service accent synchronisation, pointer colours. |
+| Window actions | `wm/` | Launch path, desktop pinning, fullscreen monitor, snap/freeform actions, Launcher3 recents, setup-wizard handling. |
 
-## Theming & Accent Sync
+`aopc-ui.mk` sets the product properties (`persist.aopc_ui.enabled=1`,
+launcher QSB/taskbar/all-apps disabled, stock status bar disabled) and includes
+the two overlays above. There is no `PRODUCT_PACKAGES` entry for AOPC UI.
 
-Colors come from Android 17's own Theme Service
-(`Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES`), so AOPC UI matches
-the system palette instead of computing a separate HCT palette.
+## Integration contracts
 
-Because the Theme Service applies a new overlay asynchronously, `SystemAccent`
-watches the **10 internal tone-500 resources** (`com.android.internal.R.color.system_*`)
-and refreshes Compose's color scheme once the platform actually applies them.
+- `AOPCUIShared` compiles against `com.android.systemui_api`, not SystemUI
+  internals. SystemUI depends on the library, never the other way around.
+- SystemUI-side bridges implement `QsHostBridge`, `ActionCenterBridge` and
+  `StockShadeBridge`; the shell reaches them through static holders. The stock
+  QS bridge lives in the SystemUI tree (`AopcQsBridge`) and delegates tile
+  state and clicks to real `QSTile` instances instead of reimplementing radios.
+- The taskbar window is `TYPE_NAVIGATION_BAR_PANEL` and publishes the
+  navigation-bar inset. This is also the type the Action Center uses when it
+  must stay above the keyguard.
+- Notifications are mirrored by `NotificationMirrorService`, declared in the
+  library manifest but running as
+  `com.android.systemui/com.aopc.systemui.actioncenter.NotificationMirrorService`.
+  Notification-listener access is device state; `aopc_seed.sh` re-issues the
+  grant at boot and `./tools/grant-notification-listener.sh` does it manually.
+- SystemUI holds the hidden/platform permissions the shell needs
+  (`WRITE_SECURE_SETTINGS`, package/activity/task queries, notification,
+  calendar and frame access). The manifest documents each permission's use.
+- Settings and UI state that must survive reboot live in `Settings.Global`,
+  `Settings.System`, `Settings.Secure` or module `SharedPreferences`, according
+  to the table the platform requires.
 
-## Build, Stage & Verify
+## Build and checks
 
-`aopc-ui/` is the source of truth tracked in git. Before building Android, stage
-a real copy (not a symlink) into `android_17/vendor/aopc/aopcui/`:
+`aopc-ui/` is the tracked source of truth. Build the AOSP tree against a real
+copy staged into `android_17/vendor/aopc/aopcui/` (a symlink is invisible to
+Soong's globber):
 
 ```sh
-./tools/stage-aopcui.sh         # stage sources into android_17/vendor/aopc/aopcui/
-./tools/check-aopc-rules.sh     # offline unit checks for pure rules (fast, no device)
-./tools/typecheck-aopc-ui.sh    # compile-check with Soong's classpath and flags
-./tools/precheck.sh             # full repo preflight gate
+./tools/stage-aopcui.sh         # copy sources; refuses to overwrite local edits without --force
+./tools/check-aopc-rules.sh     # offline pure-rule tests (grid keys, calendar, catalogue)
+./tools/typecheck-aopc-ui.sh    # compile with Soong's Kotlin flags; needs a prior build
+./tools/precheck.sh             # repository preflight
 ```
 
-On a live device (adb TCP port `33445`, resolved via `tools/port-device.sh`):
+On a running device, `./tools/test-aopc-ui.sh` drives the shell over adb and
+asserts on system state and rendered windows. The shipping path is
+`./build.sh android`: SystemUI changes require a rebuilt image.
 
-```sh
-./tools/test-aopc-ui.sh
-```
+See [`docs/17-aopc-ui.md`](../docs/17-aopc-ui.md) for the runtime design and
+platform interactions, and
+[`docs/40-the-accent-the-tweaks-and-the-desktop-windows.md`](../docs/40-the-accent-the-tweaks-and-the-desktop-windows.md)
+for accent/tweaks/window details.
 
-The shipping path is `./build.sh android`, because AOPC UI links into SystemUI.
+## Credits and license
 
-## Related Documentation
-
-- [`docs/17-aopc-ui.md`](../docs/17-aopc-ui.md) — full architecture, panels, and layout notes
-- [`docs/27-the-compose-surface.md`](../docs/27-the-compose-surface.md) — Compose/Material 3 compatibility notes
-- [`docs/40-the-accent-the-tweaks-and-the-desktop-windows.md`](../docs/40-the-accent-the-tweaks-and-the-desktop-windows.md) — accent sync, AOPC-Tweaks, snapping, and window previews
-
-## Credits & License
-
-- Inspired by **[Boringdroid](https://github.com/boringdroid)**.
-- Licensed under the **AOPC Non-Commercial Share-Alike License, Version 1.0** — see [`LICENSE`](LICENSE).
+The UI is derived from the Boringdroid project's Material 3 shell. Original
+files retain their Apache 2.0 headers. AOPC application code is covered by the
+AOPC Non-Commercial Share-Alike License 1.0; see [`LICENSE`](LICENSE).

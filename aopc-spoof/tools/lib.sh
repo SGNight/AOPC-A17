@@ -88,6 +88,7 @@ SPOOF_LINKS=(
     "linux/0030-fs-an-armed-app-reads-the-phone-s-cpuinfo-not-the-hosts.patch"
     "android/bionic/0001-aopc-the-identity-the-table-the-cores-the-enumeration-and-the-CPU-file.patch"
     "android/bionic/0002-aopc-an-armed-process-gets-a-property-area-of-its-own.patch"
+    "android/bionic/0003-aopc-the-identity-is-armed-by-the-uid-and-the-guest-s-CPU-file-is-the-port-s-own.patch"
     "android/frameworks/base/0018-aopc-the-zygote-arms-the-fork-and-carries-the-identity.patch"
     "android/frameworks/base/0023-aopc-the-package-manager-hides-a-package-from-the-apps.patch"
 )
