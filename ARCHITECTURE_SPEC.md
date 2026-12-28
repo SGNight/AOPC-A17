@@ -13,7 +13,7 @@ native **Android 17 (Trunk Staging)** on bare-metal x86_64 PCs. Neither
 upstream tree is committed — `./build.sh sync` fetches AOSP (`android_17/`,
 ~350 GB, 1084 projects pinned in `manifests/aosp-android17-pinned.xml`) and
 mainline kernel (`linux/`, tag `5e357b17c0c27529e0b1b9f1cf9abac3050b4d6f` =
-**v7.3.11** + 20 patches).
+**v7.3.11** + 21 patches).
 Everything this port adds lives in `android_17/device/aopc/`,
 `android_17/vendor/{litegapps,termux,x86/fdroid,x86/pclauncher}`,
 `android_17/external/mesa3d` (build source, not a fork),
@@ -52,7 +52,7 @@ Unlike traditional emulator or Android-x86 builds, this architecture integrates:
   (`4bc4d2e6…` from the `chaotic-cx/mesa-mirror` archive, byte-for-byte the
   upstream release tarball `36d5dd6f…`; pinned in `tools/sync-sources.sh`).
 * **Framework / HAL patches** — `frameworks/base` 35 (the AOPC desktop shell's
-  SystemUI changes and the key mapper's bridge), `frameworks/native` 19 (the
+  SystemUI changes and the key mapper's bridge), `frameworks/native` 20 (the
   SurfaceFlinger composite on the display GPU under PRIME, the mapping engine in
   `libinputflinger`, and the rest of the input stack), `bionic` 3 (the property
   layer), `hardware/interfaces` 1 (audio: built-in-mic address, drop duplicate
@@ -96,15 +96,15 @@ Root repo = port layer (~2 MB versioned; linux/ + android_17/ fetched, not commi
                      nvprobe.c, vkprobe.c, houdini-*.py, pool-dump.py
   config/ .......... aopc.fragment (merged over b/android-6.12 base)
   firmware/ ........ i915/ MTL (4) + amdgpu/ Raphael (13), built into bzImage
-  patches/ ......... linux/ (20) + android/{external/{mesa3d(12),minigbm(5)},
-                     frameworks/base(35), frameworks/native(19),
+  patches/ ......... linux/ (21) + android/{external/{mesa3d(12),minigbm(6)},
+                     frameworks/base(35), frameworks/native(20),
                      hardware/interfaces(1), packages/apps/Launcher3(7),
                      art(1), system/vold(1)}
   manifests/ ....... aosp-android17-pinned.xml (1084 projects)
   docs/00-20 ........ design docs (05-graphics, 03-kernel, 19-gl-spoofing
                      carry the detail)
        |
-       +-- linux/ (mainline v7.3.11 tag 5e357b17c0c27529e0b1b9f1cf9abac3050b4d6f + 20 patches -> bzImage)
+       +-- linux/ (mainline v7.3.11 tag 5e357b17c0c27529e0b1b9f1cf9abac3050b4d6f + 21 patches -> bzImage)
        |
        +-- android_17/ (~350 GB checkout)
              device/aopc/aopc/ .. target, init rc, fstab, overlays, mesa/

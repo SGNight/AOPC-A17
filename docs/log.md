@@ -10735,3 +10735,38 @@ at **L3**.
 ## [2026-12-27] docs | **restore README images/icons** | *Restored `docs/aopc-icon.svg`, shield badges, and `docs/aopc-desktop.png` header block to the top of `README.md` (files were still present; only README references were removed by the earlier rewrite).*
 
 - **Not claimed:** no other docs changed.
+
+## 2026-12-27 - the AMD APU boot: the GPU selection was right, the graphics allocator was two seconds late
+
+- **The machine.** The log is a boot of the port's own image on an AMD box: a **Renoir APU** at `0000:05:00.0` (`0x1002:0x15E7`, Vega, `gfx_v9_0`, DCN 2.1, 512M VRAM, 7628M GTT) with a **nouveau GA107** dGPU at `0000:01:00.0`. Kernel `7.3.11-android17-9-00042-GSM.gc2a9c6a6d4b9-abi64` (#127), `androidboot.hardware=qcom`, `androidboot.selinux=permissive`, `androidboot.fstab_suffix=aopc`. Capture: `logs/logcat.txt`, 1985 lines, boot 17:02:00.926 -> 17:02:57.469.
+- **The selection was exactly right.** `aopc-select-egl` at 17:02:08.774-08.850: `display is on card0 (amdgpu, boot_vga=1)` / `drm.gpu.display_vendor_name=amdgpu` / `drm.gpu.vendor_name=amdgpu` / `vendor.aopc.vulkan_hal=amd` / `vendor.aopc.mesa_renderer=native` / `gpu=amdgpu -> vendor.aopc.gpu=mesa`. amdgpu bound and initialised cleanly (`[drm] Initialized amdgpu 3.64.0 for 0000:05:00.0 on minor 0`). **The AMD path in the script needed no change**, and the two defects reported earlier from the source (the "OpenGL" GRUB entry landing on `vulkan.adreno.so`, which is ANV byte-for-byte, and `amdgpu -> amd` being too coarse for a pre-VI card) are still open.
+- **The boot died in the graphics allocator, not in the GPU.** drm_hwcomposer (`vendor.hwcomposer-3`, **class early_hal**, started from `on late-fs`) started at 17:02:10.227 and waited ten seconds for `android.hardware.graphics.allocator.IAllocator/default`. It never came, because the minigbm allocator (`vendor.graphics.allocator`, **class hal**, started from `on boot` -> `class_start hal`, `system/core/rootdir/init.rc:1119/1226`) could not start before init had prepared /data: mount at 17:02:10.5, `e2fsck userdata: clean`, fscrypt/vold until 17:02:20.3, and the allocator itself at **17:02:23.425** -- **two seconds after the composer gave up**. The composer then fell back to the HIDL mapper, which Android 17 no longer has, and died:
+  ```
+  17:02:21.262 E Gralloc5: AIDL IAllocator declared but failed to get service
+  17:02:21.262 W HidlServiceManagement: hwservicemanager is not supported on the device.
+  17:02:21.262 I Gralloc4: mapper 4.x is not supported
+  17:02:21.262 F GraphicBufferMapper: gralloc-mapper is missing
+  17:02:21.262 F libc    : Fatal signal 6 (SIGABRT), tid 389 (android.hardwar)
+  ```
+  SurfaceFlinger never started, `sys.boot_completed` never came, and init's reboot monitor ended it: `Reboot monitor still running, forced reboot in 270000 ms` -> `sysrq: Emergency Sync` at 17:02:53.
+- **The on-demand path existed and had nothing to match.** Every one of those ten seconds servicemanager asked init to start the service as a lazy AIDL service, and init answered:
+  ```
+  E init: Control message: Could not find
+           'aidl/android.hardware.graphics.allocator.IAllocator/default'
+           for ctl.interface_start from pid: 364 (/system/bin/servicemanager)
+  ```
+  init answers that request by the interface the service declares: `system/core/init/service_parser.cpp:589` maps `interface` to exactly two arguments, `:201` builds `fullname = interface_name + "/" + instance_name`, and `service_list.h:70` (`FindInterface`) matches that fullname. The allocator's rc declared **no interface at all**, so the request had nothing to match.
+- **The fix.** `patches/android/external/minigbm/0006-minigbm-the-allocator-service-declares-its-interface-so-init-can-start-it-on-demand.patch` -- one line in `cros_gralloc/aidl/allocator.rc`:
+  ```
+      interface aidl android.hardware.graphics.allocator.IAllocator/default
+  ```
+  fullname `aidl/android.hardware.graphics.allocator.IAllocator/default`, which is exactly the string servicemanager put in `ctl.interface_start`. With the declaration, init starts the allocator the moment drm_hwcomposer asks for it, and the composer's wait ends in milliseconds. It is also what every other AIDL HAL in this image already does (the camera provider, the drm factory, the composer itself), and no other service in the image declares that interface (`ParseInterface` refuses a duplicate: `service_parser.cpp:204`).
+- **Why the service can start that early.** ueventd's coldboot finished at 17:02:08.074 (`/dev/dri` exists before `on late-fs` runs), and the allocator needs nothing else: `Allocator::init()` is `cros_gralloc_driver::get_instance()` (`cros_gralloc/aidl/Allocator.cpp`) and the driver path touches no `/data`.
+- **Not claimed:** that the AMD box boots with this change -- the image has not been rebuilt and the machine has not been rebooted; that Vulkan/RADV, the translator (`libnb`'s AMD gate) or AMD audio work there (the framework never started, so the log has no `libnb` line at all -- the kernel side of audio did bind: `snd_hda_intel 0000:05:00.1 bound 0000:05:00.0 (amdgpu_dm_audio_component_bind_ops)`, `ALC255: picked fixup`); and that the race was not already losing on other machines -- this boot lost it by ~2 s on a fresh /data whose fsck + fscrypt took ~10 s.
+## 2026-12-27 - the keymapper patch 0020 export gets its two records
+
+- **The change.** `patches/android/frameworks/native/0020-aopc-the-keymapper-s-cursor-its-off-switch-and-its-P.patch` exports the tree commit `0926999b3c4` ("aopc: the keymapper's cursor, its off switch and its POV touch") from `android_17/frameworks/native`. It carries three fixes: `PointerChoreographer::setPointerIconVisibility(displayId, true)` now unfades the mouse pointer and the styluses of that display at once (the free look hides the cursor and used to bring it back only on the next mouse movement), a mouse controller created while the display's pointer is hidden is faded at its creation, `GameKeyMapper::takesMouseFor()` answers for a switched-off mapper too, and the look's finger goes down at the first moved point rather than at the anchor, so a press and release with no movement is no longer a tap on the screen.
+- **Why this entry exists.** The export commit `84775f5` carried no `CHANGELOG.md` line and no `docs/log.md` entry, and the port's own rule asks every change for both. This is that pair, written after the fact; the tree commit and the patch file are untouched.
+- **Checked.** `tools/check-patch-series.sh` -- the frameworks/native series applies forward onto the pinned base and lands exactly on the tree that is being built; `tools/precheck.sh` -- clean, 13 warn (the retired-identity-module warnings).
+- **Not claimed:** that the two new native gtests (`APovPressWithoutMovementIsNotATap`, `ADisabledMapperTakesTheMouseTapAway`) pass -- they need an AOSP build and were not run here; that the cursor comes back at once on the device; and that the comments in the patch describe the behaviour exactly -- `GameKeyMapper.cpp`, `GameKeyMapper.h`, `InputDispatcher.cpp` and the new test all say the mouse does not reach the game while the mapper is switched off, but the raw click still reaches it: `aopcMouseTap()` returns false at the DOWN, so no tap is injected and the click is delivered to the app as a click.
+

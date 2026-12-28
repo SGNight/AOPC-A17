@@ -1,0 +1,61 @@
+From 8b928ea0a2012c1b4576d60fc120ab29debeeb36 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Sun, 27 Dec 2026 21:42:01 +0700
+Subject: [PATCH] minigbm: the allocator service declares its interface, so
+ init can start it on demand
+
+drm_hwcomposer is started in class early_hal -- from "on late-fs" -- and the
+graphics allocator in class hal -- from "on boot".  In between, init prepares
+/data: mount, fsck, fscrypt.  A client that needs a buffer before that work
+is done waits for a service that cannot exist yet.
+
+That is what killed the AMD APU boot on 2026-12-27.  drm_hwcomposer started at
+17:02:10 and waited ten seconds for
+android.hardware.graphics.allocator.IAllocator/default; init started the
+allocator at 17:02:23, two seconds too late.  The composer fell back to the
+HIDL mapper, which does not exist on Android 17, and died:
+
+    E Gralloc5: AIDL IAllocator declared but failed to get service
+    I Gralloc4: mapper 4.x is not supported
+    F GraphicBufferMapper: gralloc-mapper is missing
+    F libc    : Fatal signal 6 (SIGABRT) in tid 389
+
+Every one of those ten seconds, servicemanager asked init to start the
+service as a lazy AIDL service, and init answered that it could not find it:
+
+    E init: Control message: Could not find
+             'aidl/android.hardware.graphics.allocator.IAllocator/default'
+             for ctl.interface_start
+
+init answers that request by the interface the service declares, and this one
+declared none:
+
+    system/core/init/service_parser.cpp:589  {"interface", {2, 2, &ParseInterface}}
+    system/core/init/service_parser.cpp:201  fullname = interface_name + "/" + instance_name
+    system/core/init/service_list.h:70       FindInterface() matches that fullname
+
+so the request had nothing to match.  Declaring the interface is what every
+other AIDL HAL in this image does -- the camera provider, the drm factory, the
+composer itself -- and it is all it takes: servicemanager's request now finds
+the service, init starts it at once, and the composer has its allocator
+before the wait ends.
+
+The service needs nothing that is not there yet: ueventd has created /dev/dri
+before "on late-fs" runs, and the allocator opens the driver and nothing else,
+so starting it before /data is mounted is safe.
+
+Change-Id: I47ed90876d089fd3c3c930310d298220e64c4d8a
+---
+ cros_gralloc/aidl/allocator.rc | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/cros_gralloc/aidl/allocator.rc b/cros_gralloc/aidl/allocator.rc
+index 24a7c45f..646db7a1 100644
+--- a/cros_gralloc/aidl/allocator.rc
++++ b/cros_gralloc/aidl/allocator.rc
+@@ -1,4 +1,5 @@
+ service vendor.graphics.allocator /vendor/bin/hw/android.hardware.graphics.allocator-service.minigbm
++    interface aidl android.hardware.graphics.allocator.IAllocator/default
+     class hal animation
+     user system
+     group graphics drmrpc

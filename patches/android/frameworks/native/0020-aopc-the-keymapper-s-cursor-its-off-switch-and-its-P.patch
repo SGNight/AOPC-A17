@@ -1,0 +1,593 @@
+From 0926999b3c430518b953a5933d2914dc71cb1f0b Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Sun, 27 Dec 2026 15:32:10 +0700
+Subject: [PATCH] aopc: the keymapper's cursor, its off switch and its POV
+ touch
+
+Three fixes in the mapper and the pointer choreographer:
+
+- The cursor came back only on the next mouse movement. setPointerIconVisibility(true)
+  erased the hidden flag but did not unfade the pointer, so toggling the free look with
+  the middle button left the cursor hidden until the mouse moved. It now unfades at once,
+  and a mouse controller created while hidden starts hidden.
+- With the mapper switched off for the game, the port's click-to-tap rule still turned
+  the mouse's left click into a tap in that game. GameKeyMapper::takesMouseFor() now
+  covers the disabled state too, so a disabled mapper injects nothing.
+- Pressing the POV key or the free look key put a touch down at the look's anchor before
+  any mouse movement, so a press and release without movement was a tap on the screen.
+  The look's finger now goes down at the first moved point and is lifted on release; the
+  anchor is never touched. The first move past the pan edge with no finger down no
+  longer invents a touch at the anchor.
+
+Tests in GameKeyMapper_test.cpp cover the disabled tap suppression and the no-movement
+key press.
+
+Change-Id: I4c1b189398c97f881f0b8edb41cc79f210a6c5de
+---
+ .../inputflinger/PointerChoreographer.cpp     |  17 +-
+ .../inputflinger/dispatcher/GameKeyMapper.cpp |  39 +++-
+ .../inputflinger/dispatcher/GameKeyMapper.h   |   2 +
+ .../dispatcher/InputDispatcher.cpp            |   4 +-
+ .../inputflinger/tests/GameKeyMapper_test.cpp | 213 +++++++++++-------
+ 5 files changed, 179 insertions(+), 96 deletions(-)
+
+diff --git a/services/inputflinger/PointerChoreographer.cpp b/services/inputflinger/PointerChoreographer.cpp
+index 828af3d606b..77d08acef30 100644
+--- a/services/inputflinger/PointerChoreographer.cpp
++++ b/services/inputflinger/PointerChoreographer.cpp
+@@ -667,6 +667,11 @@ PointerChoreographer::ensureMouseControllerLocked(ui::LogicalDisplayId associate
+         it = mMousePointersByDisplay.emplace(displayId, getMouseControllerConstructor(displayId))
+                      .first;
+         onControllerAddedOrRemovedLocked();
++        // A controller created while the pointer is hidden has to start hidden, or a
++        // rebuilt device would show the cursor in the middle of a look.
++        if (!canUnfadeOnDisplay(displayId)) {
++            it->second->fade(PointerControllerInterface::Transition::IMMEDIATE);
++        }
+     }
+ 
+     return {displayId, *it->second};
+@@ -955,7 +960,17 @@ void PointerChoreographer::setPointerIconVisibility(ui::LogicalDisplayId display
+     std::scoped_lock lock(mLock);
+     if (visible) {
+         mDisplaysWithPointersHidden.erase(displayId);
+-        // We do not unfade the icons here, because we don't know when the last event happened.
++        // Show the cursor at once. The mapper hides it for a look and brings it back when
++        // the look ends, and the toggle is usually a button press with no motion after it:
++        // waiting for the next mouse movement left the cursor hidden until the player moved.
++        if (auto it = mMousePointersByDisplay.find(displayId); it != mMousePointersByDisplay.end()) {
++            it->second->unfade(PointerControllerInterface::Transition::IMMEDIATE);
++        }
++        for (const auto& [_, controller] : mStylusPointersByDevice) {
++            if (controller->getDisplayId() == displayId) {
++                controller->unfade(PointerControllerInterface::Transition::IMMEDIATE);
++            }
++        }
+         return;
+     }
+ 
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.cpp b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+index e26f0c0f364..bc6f95b16b5 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.cpp
++++ b/services/inputflinger/dispatcher/GameKeyMapper.cpp
+@@ -1527,11 +1527,13 @@ bool GameKeyMapper::onKey(const KeyEvent& event) {
+ 
+ bool GameKeyMapper::takesMouseFor(const std::string& package) {
+     std::lock_guard<std::mutex> lock(mMutex);
+-    if (!mEnabled || mActivePackage.empty() || mActivePackage != package) {
++    if (mActivePackage.empty() || mActivePackage != package) {
+         return false;
+     }
+-    // The look is in force: the view follows the mouse and the buttons are the map's.
+-    return mPovDown;
++    // The look is in force: the view follows the mouse and the buttons are the map's. And
++    // while the mapper is switched off the mouse does not reach the game either: the port's
++    // click-to-tap rule steps aside so a disabled mapper injects nothing.
++    return mPovDown || !mEnabled;
+ }
+ 
+ bool GameKeyMapper::onMotion(const MotionEvent& event, float rawDx, float rawDy,
+@@ -2717,8 +2719,10 @@ void GameKeyMapper::updatePovLocked(const Config& config) {
+     if (want) {
+         mPovDx = 0.f;
+         mPovDy = 0.f;
+-        pointerDownLocked(look->pointerId, look->x, look->y);
+-    } else {
++        // The finger is not put down yet: the look only touches the screen when the mouse
++        // actually moves. A press and release with no movement would otherwise be a tap at
++        // the anchor, which the game reads as a click on whatever sits there.
++    } else if (mPointers.count(look->pointerId) != 0) {
+         pointerUpLocked(look->pointerId);
+     }
+ }
+@@ -2771,13 +2775,18 @@ void GameKeyMapper::panPovLocked(const Binding& pov, float dxPx, float dyPx, boo
+     panRoomLocked(pov, &roomX, &roomY);
+     const float nextX = mPovDx + dx;
+     const float nextY = mPovDy + dy;
++    const bool held = mPointers.count(pov.pointerId) != 0;
+     if (nextX < -roomX || nextX > roomX || nextY < -roomY || nextY > roomY) {
+-        pointerUpLocked(pov.pointerId);
++        // The offset goes back to the anchor, and the offset is in the blob. Only a finger
++        // that is already down is lifted and put back: with no finger the look stays off
++        // the screen and no tap is invented at the anchor.
+         mPovDx = 0.f;
+         mPovDy = 0.f;
+-        // The offset goes back to the anchor, and the offset is in the blob.
+         markStateStaleLocked();
+-        pointerDownLocked(pov.pointerId, pov.x, pov.y);
++        if (held) {
++            pointerUpLocked(pov.pointerId);
++            pointerDownLocked(pov.pointerId, pov.x, pov.y);
++        }
+         return;
+     }
+     mPovDx = nextX;
+@@ -2785,8 +2794,18 @@ void GameKeyMapper::panPovLocked(const Binding& pov, float dxPx, float dyPx, boo
+     // The offset is in the blob, and this is where it moves. The injection below pushes the
+     // touch out, but it is not what pushes the offset: that is the mark here.
+     markStateStaleLocked();
+-    pointerSetLocked(pov.pointerId, pov.x + mPovDx, pov.y + mPovDy);
+-    flushLocked();
++    if (!held) {
++        // The first movement puts the finger down where it has moved to, with no touch at
++        // the anchor in front of it: the anchor is not a tap.
++        if (!pointerDownLocked(pov.pointerId, pov.x + mPovDx, pov.y + mPovDy)) {
++            mPovDx = 0.f;
++            mPovDy = 0.f;
++            return;
++        }
++    } else {
++        pointerSetLocked(pov.pointerId, pov.x + mPovDx, pov.y + mPovDy);
++        flushLocked();
++    }
+ }
+ 
+ void GameKeyMapper::onMouseMoveLocked(const Config& config, float dxPx, float dyPx) {
+diff --git a/services/inputflinger/dispatcher/GameKeyMapper.h b/services/inputflinger/dispatcher/GameKeyMapper.h
+index 32ccbcb4f89..952d1b1ee43 100644
+--- a/services/inputflinger/dispatcher/GameKeyMapper.h
++++ b/services/inputflinger/dispatcher/GameKeyMapper.h
+@@ -285,6 +285,8 @@ public:
+      * follows the mouse and the click is the fire, and the map taps where its layout
+      * says. Outside the look the mouse belongs to the player, and a click on the tablet's
+      * screen is a tap on the screen -- the port's own rule, which the dispatcher applies.
++     * While the mapper is switched off for the game, the mouse does not reach the game
++     * either: the tap rule steps aside so a disabled mapper injects nothing.
+      *
+      * <p>The answer is asked with the state lock held and the dispatcher's own lock
+      * released, like every other question the mapper is asked.
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index b99321c18bc..fdd0a9f8c15 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -5504,7 +5504,9 @@ bool InputDispatcher::aopcMouseTap(const NotifyMotionArgs& args, const std::stri
+         }
+         // The map's own game is the map's: while the look is in force the click is the
+         // fire, and the map taps where the layout says it does. Two taps for one click
+-        // would be two taps in the game.
++        // would be two taps in the game. And while the mapper is switched off for that
++        // game the mouse is off too: the port's rule does not inject a tap it did not ask
++        // for.
+         if (mGameKeyMapper != nullptr && mGameKeyMapper->takesMouseFor(underPackage)) {
+             return false;
+         }
+diff --git a/services/inputflinger/tests/GameKeyMapper_test.cpp b/services/inputflinger/tests/GameKeyMapper_test.cpp
+index e29aa236212..e168f0659e0 100644
+--- a/services/inputflinger/tests/GameKeyMapper_test.cpp
++++ b/services/inputflinger/tests/GameKeyMapper_test.cpp
+@@ -1036,15 +1036,21 @@ TEST_F(GameKeyMapperTest, ThePovFollowsTheMouse) {
+     mMapper.setActivePackage(kGame);
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    // Pressing the POV key alone does not touch the screen: a press and release with no
++    // movement would be a tap at the anchor.
++    EXPECT_TRUE(mInjected.empty());
++
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     ASSERT_EQ(1u, mInjected.size());
+     ASSERT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
+-    ASSERT_FLOAT_EQ(960.f, mInjected[0].getX(0));
++    // 192 raw pixels on a 1920 wide screen is a tenth of the screen. The finger lands at the
++    // moved point, not at the anchor.
++    EXPECT_FLOAT_EQ(1152.f, mInjected[0].getX(0));
+ 
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     ASSERT_GE(mInjected.size(), 2u);
+     ASSERT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    // 192 raw pixels on a 1920 wide screen is a tenth of the screen.
+-    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    EXPECT_FLOAT_EQ(1344.f, mInjected[1].getX(0));
+ }
+ 
+ TEST_F(GameKeyMapperTest, ThePovGoesBackToTheMiddleWhenItReachesTheEdge) {
+@@ -1053,7 +1059,13 @@ TEST_F(GameKeyMapperTest, ThePovGoesBackToTheMiddleWhenItReachesTheEdge) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
+     mMapper.setActivePackage(kGame);
+     ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The first move puts the look's finger down.
++    ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[0].getX(0));
+ 
+     // 1000 raw pixels on a 1920 wide screen is more than half of it.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(1000.f, 0.f), 1000.f, 0.f));
+@@ -1065,6 +1077,42 @@ TEST_F(GameKeyMapperTest, ThePovGoesBackToTheMiddleWhenItReachesTheEdge) {
+     EXPECT_FLOAT_EQ(960.f, mInjected[2].getX(0));
+ }
+ 
++TEST_F(GameKeyMapperTest, APovPressWithoutMovementIsNotATap) {
++    // The POV key locks the mouse movement to the look. Pressing and releasing it with no
++    // mouse movement must put nothing on the screen.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, "AOPCKEYMAP3 1\n51 7 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    mMapper.setActivePackage(kGame);
++
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(AKEYCODE_W, AKEY_EVENT_ACTION_UP)));
++    EXPECT_TRUE(mInjected.empty());
++
++    // The same for the free look: toggling it on and off with no movement is not a tap.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame,
++            "AOPCKEYMAP3 1\n-5 9 0.5 0.5 0.07 0 0 1 60 0 1 0\n"));
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_UP)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
++    ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_UP)));
++    EXPECT_TRUE(mInjected.empty());
++}
++
++TEST_F(GameKeyMapperTest, ADisabledMapperTakesTheMouseTapAway) {
++    // With the mapper switched off for the game, the port's click-to-tap rule must step
++    // aside too: the mouse injects nothing into that game.
++    ASSERT_TRUE(mMapper.setKeyMap(kGame, kSpec));
++    mMapper.setActivePackage(kGame);
++    EXPECT_FALSE(mMapper.takesMouseFor(kGame));
++    EXPECT_FALSE(mMapper.takesMouseFor(kOtherApp));
++
++    mMapper.setEnabled(false);
++    EXPECT_TRUE(mMapper.takesMouseFor(kGame));
++    EXPECT_FALSE(mMapper.takesMouseFor(kOtherApp));
++
++    mMapper.setEnabled(true);
++    EXPECT_FALSE(mMapper.takesMouseFor(kGame));
++}
++
+ TEST_F(GameKeyMapperTest, ASecondPointerIsAnnouncedAtItsOwnPlace) {
+     // The tap has the smaller pointer id and the hold the larger one, so the tap goes down
+     // while the hold is already down.
+@@ -1183,31 +1231,30 @@ TEST_F(GameKeyMapperTest, TheFreeLookIsAToggle) {
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+     EXPECT_TRUE(mInjected.empty());
+ 
+-    // The press brings the view on.
++    // The press brings the view on, but it does not touch the screen before the mouse moves.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(1u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_TRUE(mInjected.empty());
+ 
+     // And the mouse moves it, with nothing else held down.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[0].getX(0));
+ 
+     // Letting go of the button does not let the view go: that is the difference between a
+     // toggle and a hold.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_UP)));
+-    EXPECT_EQ(2u, mInjected.size());
++    EXPECT_EQ(1u, mInjected.size());
+ 
+     // The mouse still drives the view, with nothing held down.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 3u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[2].getActionMasked());
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+ 
+     // The next press gives it back: the touch comes up.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(4u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[3].getActionMasked());
++    ASSERT_EQ(3u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
+ 
+     // And the mouse is the player's again: the view does not follow it any more.
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+@@ -1224,14 +1271,13 @@ TEST_F(GameKeyMapperTest, OnePressTogglesTheFreeLookOnceEvenWithTwoOfThem) {
+     mMapper.setActivePackage(kGame);
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(-5, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(1u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_TRUE(mInjected.empty());
+ 
+     // And the mouse drives the view, so the latch is on.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[0].getX(0));
+ }
+ 
+ /** A v4 spec with a POV under control 1 and a free look under control 2. */
+@@ -1261,17 +1307,17 @@ TEST_F(GameKeyMapperTest, TheLookPansInsideTheRectangleThePlayerSet) {
+     // A small move is inside the rectangle: the touch follows the mouse. 192 raw pixels on
+     // a 1920 wide screen is a tenth of the screen, and the room is 0.2.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[0].getX(0));
+ 
+     // A move past the rectangle's edge does not: the touch lifts and comes down again at
+     // the anchor, which is how the pan never stops. 480 raw pixels is a quarter of the
+     // screen, and the room across is 0.2.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(480.f, 0.f), 480.f, 0.f));
+     ASSERT_GT(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
+-    EXPECT_FLOAT_EQ(960.f, mInjected[3].getX(0));
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(960.f, mInjected[2].getX(0));
+ }
+ 
+ /** The same layout without a rectangle: the automatic box, which is the whole screen. */
+@@ -1284,13 +1330,14 @@ TEST_F(GameKeyMapperTest, TheWholeScreenIsAPanAreaToo) {
+     mMapper.setActivePackage(kGame);
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
+ 
+     // A quarter of the screen is inside the whole screen, so the touch follows the mouse
+     // and does not lift.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(480.f, 0.f), 480.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    EXPECT_FLOAT_EQ(1440.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1440.f, mInjected[0].getX(0));
+ }
+ 
+ /** A rectangle that does not hold the anchor is not used: the automatic box is. */
+@@ -1303,13 +1350,14 @@ TEST_F(GameKeyMapperTest, ARectangleThatDoesNotHoldTheAnchorIsNotUsed) {
+     mMapper.setActivePackage(kGame);
+ 
+     ASSERT_TRUE(mMapper.onKey(makeKey(51, AKEY_EVENT_ACTION_DOWN)));
++    EXPECT_TRUE(mInjected.empty());
+ 
+     // A quarter of the screen: the automatic box's room is 0.5, so the touch follows the
+     // mouse. A rectangle that did not hold the anchor would have lifted it.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(480.f, 0.f), 480.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    EXPECT_FLOAT_EQ(1440.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1440.f, mInjected[0].getX(0));
+ }
+ 
+ /**
+@@ -1402,23 +1450,22 @@ TEST_F(GameKeyMapperTest, TheFreeLookLooksAroundOnItsOwn) {
+     // forward, and the engine has to know them -- a layout bound to button four used to be a
+     // layout that could never fire.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-7, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(1u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_TRUE(mInjected.empty());
+ 
+     // And the mouse moves the view: the free look's own anchor is the one that moves.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[0].getX(0));
+ 
+     // Letting go of the button does not let the view go.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-7, AKEY_EVENT_ACTION_UP)));
+-    EXPECT_EQ(2u, mInjected.size());
++    EXPECT_EQ(1u, mInjected.size());
+ 
+     // The next press gives it back, and the mouse is the player's again.
+     ASSERT_TRUE(mMapper.onKey(makeKey(-7, AKEY_EVENT_ACTION_DOWN)));
+-    ASSERT_EQ(3u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
++    ASSERT_EQ(2u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+ }
+ 
+@@ -1567,26 +1614,27 @@ TEST_F(GameKeyMapperTest, TheRightButtonTapsTheZoomWhileTheLookIsOn) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kLookAndZoomSpec));
+     mMapper.setActivePackage(kGame);
+ 
+-    // The middle button is the free look, and it is latched on here.
++    // The middle button is the free look, and it is latched on here. The look has not touched
++    // the screen yet: only a mouse movement puts its finger down.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY,
+                                                   AMOTION_EVENT_ACTION_BUTTON_PRESS,
+                                                   AMOTION_EVENT_BUTTON_TERTIARY),
+                                   0.f, 0.f, kGame));
+-    ASSERT_EQ(1u, mInjected.size());
++    ASSERT_TRUE(mInjected.empty());
+ 
+     // Now the right button is the map's, and it taps the zoom at its own place.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_SECONDARY,
+                                                  AMOTION_EVENT_ACTION_BUTTON_PRESS,
+                                                  AMOTION_EVENT_BUTTON_SECONDARY),
+                                  0.f, 0.f, kGame));
+-    waitForInjections(3);
+-    ASSERT_GE(mInjected.size(), 2u);
+-    // The zoom's anchor is 0.9 by 0.5 of the screen. The event carries the look's own
+-    // pointer as well -- the view's finger is still down while the zoom taps -- so the
+-    // zoom is the second pointer of the event, not the first.
+-    ASSERT_GE(mInjected[1].getPointerCount(), 2u);
+-    EXPECT_FLOAT_EQ(1728.f, mInjected[1].getX(1));
+-    EXPECT_FLOAT_EQ(540.f, mInjected[1].getY(1));
++    waitForInjections(2);
++    ASSERT_GE(mInjected.size(), 1u);
++    // The zoom's anchor is 0.9 by 0.5 of the screen. The look has no finger down, so the
++    // zoom is the only pointer of the event.
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    ASSERT_EQ(1u, mInjected[0].getPointerCount());
++    EXPECT_FLOAT_EQ(1728.f, mInjected[0].getX(0));
++    EXPECT_FLOAT_EQ(540.f, mInjected[0].getY(0));
+ }
+ 
+ TEST_F(GameKeyMapperTest, TheCursorMovesWhileTheLookIsOff) {
+@@ -1608,15 +1656,14 @@ TEST_F(GameKeyMapperTest, TheMouseDrivesTheViewWhileTheFreeLookIsLatched) {
+                                                   AMOTION_EVENT_ACTION_BUTTON_PRESS,
+                                                   AMOTION_EVENT_BUTTON_TERTIARY),
+                                   0.f, 0.f, kGame));
+-    ASSERT_EQ(1u, mInjected.size());
+-    // The look's anchor is 0.75 by 0.5 of the screen.
+-    EXPECT_FLOAT_EQ(1440.f, mInjected[0].getX(0));
++    ASSERT_TRUE(mInjected.empty());
+ 
+     EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    // 192 raw pixels on a 1920 wide screen is a tenth of the screen.
+-    EXPECT_FLOAT_EQ(1632.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    // The look's anchor is 0.75 by 0.5 of the screen, and 192 raw pixels on a 1920 wide
++    // screen is a tenth of the screen. The finger lands at the moved point.
++    EXPECT_FLOAT_EQ(1632.f, mInjected[0].getX(0));
+ }
+ 
+ /**
+@@ -1670,23 +1717,23 @@ TEST_F(GameKeyMapperTest, TheMiddleButtonTogglesTheLook) {
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
+ 
+-    // The look is in force now: the mouse drives the view.
+-    ASSERT_EQ(1u, mInjected.size());
++    // The look is in force now, but it does not touch the screen until the mouse moves.
++    ASSERT_TRUE(mInjected.empty());
+     EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
+ 
+     // Letting go of the button does not give the mouse back: the release is not the way out
+     // of a toggle, and the view's touch stays down.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, false),
+                                   0.f, 0.f, kGame));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
+-    EXPECT_EQ(2u, mInjected.size());
++    EXPECT_EQ(1u, mInjected.size());
+ 
+     // The mouse still drives the view, with nothing held down.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+-    ASSERT_GE(mInjected.size(), 3u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[2].getActionMasked());
++    ASSERT_GE(mInjected.size(), 2u);
++    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+ 
+     // The next press gives it back: the view's touch comes up.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_TERTIARY), 0.f, 0.f, kGame));
+@@ -1695,8 +1742,8 @@ TEST_F(GameKeyMapperTest, TheMiddleButtonTogglesTheLook) {
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, false),
+                                   0.f, 0.f, kGame));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseUp(0), 0.f, 0.f, kGame));
+-    ASSERT_EQ(4u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[3].getActionMasked());
++    ASSERT_EQ(3u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
+ 
+     // The cursor moves again, and the view does not.
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+@@ -1708,28 +1755,26 @@ TEST_F(GameKeyMapperTest, TheLeftButtonIsTheMapsWhileTheLookIsOn) {
+     ASSERT_TRUE(mMapper.setKeyMap(kGame, kFireLookZoomSpec));
+     mMapper.setActivePackage(kGame);
+ 
+-    // The free look takes the mouse.
++    // The free look takes the mouse, and it has not put a finger down yet.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
+-    ASSERT_EQ(1u, mInjected.size());
++    ASSERT_TRUE(mInjected.empty());
+ 
+     // Now the left button is the map's: the click is swallowed, down and press both.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseDown(AMOTION_EVENT_BUTTON_PRIMARY), 0.f, 0.f, kGame));
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_PRIMARY, true),
+                                   0.f, 0.f, kGame));
+ 
+-    // And the fire fires: the fire's finger goes down while the look's is already down, so
+-    // the event is a pointer down with both fingers in it.
+-    ASSERT_EQ(2u, mInjected.size());
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_POINTER_DOWN, mInjected[1].getActionMasked());
+-    ASSERT_EQ(2u, mInjected[1].getPointerCount());
+-    // The fire's anchor is 0.9 by 0.72 of the screen. The pointers are sorted by id and
+-    // the fire was declared first, so it is the first one.
+-    EXPECT_FLOAT_EQ(1728.f, mInjected[1].getX(0));
++    // And the fire fires: the look has no finger down, so the fire is the first finger.
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    ASSERT_EQ(1u, mInjected[0].getPointerCount());
++    // The fire's anchor is 0.9 by 0.72 of the screen.
++    EXPECT_FLOAT_EQ(1728.f, mInjected[0].getX(0));
+     // The framework rounds a transformed coordinate to a thousandth of a pixel, so the anchor
+     // comes back a hair off the fraction it was put down at. A thousandth of a pixel is not
+     // something a game can see, but an exact comparison would fail on it.
+-    EXPECT_NEAR(777.6f, mInjected[1].getY(0), 1.f / 1024.f);
++    EXPECT_NEAR(777.6f, mInjected[0].getY(0), 1.f / 1024.f);
+ }
+ 
+ 
+@@ -1759,15 +1804,15 @@ TEST_F(GameKeyMapperTest, TheLookIsEngagedOnlyByTheFreeLook) {
+     EXPECT_FALSE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+     EXPECT_TRUE(mInjected.empty());
+ 
+-    // The free look is the way in.
++    // The free look is the way in, and it does not touch the screen until the mouse moves.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseButton(AMOTION_EVENT_BUTTON_TERTIARY, true),
+                                   0.f, 0.f, kGame));
+-    ASSERT_EQ(1u, mInjected.size());
++    ASSERT_TRUE(mInjected.empty());
+ 
+     // And now the look is in force: the mouse drives the view.
+     EXPECT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f, kGame));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
+ }
+ 
+ /** A v4 spec: a stick's four keys, all of them under control 7. */
+@@ -2828,17 +2873,17 @@ TEST_F(GameKeyMapperTest, TheLookPansInsideTheRectangleInALayoutWithAnAnalogStic
+ 
+     // A small move is inside the rectangle: the touch follows the mouse.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(192.f, 0.f), 192.f, 0.f));
+-    ASSERT_GE(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_MOVE, mInjected[1].getActionMasked());
+-    EXPECT_FLOAT_EQ(1152.f, mInjected[1].getX(0));
++    ASSERT_EQ(1u, mInjected.size());
++    EXPECT_EQ(AMOTION_EVENT_ACTION_DOWN, mInjected[0].getActionMasked());
++    EXPECT_FLOAT_EQ(1152.f, mInjected[0].getX(0));
+ 
+     // A move past the rectangle's edge does not: the touch lifts and comes down again at
+     // the anchor, which is how the pan never stops. The room across is 0.2, and 480 raw
+     // pixels is a quarter of the screen.
+     ASSERT_TRUE(mMapper.onMotion(makeMouseMove(480.f, 0.f), 480.f, 0.f));
+     ASSERT_GT(mInjected.size(), 2u);
+-    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[2].getActionMasked());
+-    EXPECT_FLOAT_EQ(960.f, mInjected[3].getX(0));
++    EXPECT_EQ(AMOTION_EVENT_ACTION_UP, mInjected[1].getActionMasked());
++    EXPECT_FLOAT_EQ(960.f, mInjected[2].getX(0));
+ }
+ 
+ /** A hold on a gamepad's first axis. */

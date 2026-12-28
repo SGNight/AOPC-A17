@@ -119,7 +119,7 @@ patches/android/<manifest project path>/*.patch -> android_17/<same path>
 
 Applying is re-runnable and deduplicates by patch subject. A patch that neither applies nor is already applied is a **hard error**, not a warning: it means the project is at a revision the patch was not written against. To add one, commit inside the project, export with `git format-patch` into the right directory, and keep the `NNNN-` prefixes sequential per directory. To disable one without deleting it, rename it to `*.patch.disabled`.
 
-The current set: 20 kernel patches, 12 for Mesa, 5 for minigbm, 35 for frameworks/base, 19 for frameworks/native, 3 for bionic, and smaller series for Launcher3 (7), Settings (4), hardware/interfaces (1), system/core (1), art (1) and system/vold (1).
+The current set: 21 kernel patches, 12 for Mesa, 6 for minigbm, 35 for frameworks/base, 20 for frameworks/native, 3 for bionic, and smaller series for Launcher3 (7), Settings (4), hardware/interfaces (1), system/core (1), art (1) and system/vold (1).
 
 ## Testing
 
