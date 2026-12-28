@@ -10788,3 +10788,14 @@ at **L3**.
 - **The guard.** `tools/precheck.sh` fails the build now when a `PRODUCT_*_PROPERTIES` value in the device tree carries a space: the class of fault is silent in the image (the junk lines are skipped, the value is truncated) and the tree is the last place it can be caught.
 - **Checked.** `tools/precheck.sh`; `tools/check-patch-series.sh`.
 - **Not claimed:** that a rebuilt image carries the fixed files — the tree has not been rebuilt since the change and no device has been rebooted with it; that the device reports the full name at runtime — the setter is in the rc file, and the rc file has not run on a device; and that `ro.build.description` on the device is the composed string, which the same rebuild has yet to produce.
+## 2026-12-28 - the two properties on the live port, and the AMD box that is not up
+
+- **The measurement.** The running port answers at `192.168.31.182:33445` (adb state "device"). It is the **Intel** box: a 13th Gen Core i5-1340P, one `card0` with driver `i915` (PCI `8086:A7A0`), `drm.gpu.vendor_name=i915`, `vendor.aopc.vulkan_hal=intel`. On it, the two properties read:
+  ```
+  adb -s 192.168.31.182:33445 shell getprop ro.display.series      -> Samsung
+  adb -s 192.168.31.182:33445 shell getprop ro.build.description  -> gts9uwifixx-userdebug
+  ```
+  which is the truncation the built files predict, on a running device.
+- **The box the AMD logs came from is not the box that is up.** That one had a Renoir APU (`0000:05:00.0`, `0x1002:0x15E7`) and a nouveau GA107 dGPU; this one has one i915 card and no amdgpu at all. The AMD box does not answer on adb and its disk is not attached to this workstation: `tools/port-disk-hotswap.sh check` reports "no disk with the port's layout was found" and there is no `/dev/sdX` (only the two NVMe drives). The write needs the disk plugged into the USB-SATA bridge, the box powered off, and root for the privileged steps (`sudo` on this host wants a password; `tools/write-usb.sh` falls back to polkit).
+- **The old image pair is gone.** `release/AOPC-x86_64_26-12-2026.img`, its `.zst` and its `.sha256` were deleted; `release/` holds only the 12-28 pair, and `android-pc.img` still points at it (`release/AOPC-x86_64_28-12-2026.img`). The drive's free space did not move (26.4 GiB free, 95% used) — the images are sparse (`du -sh release/` reads 5.4 G for 18.6 GiB of files) and btrfs keeps the blocks of a deleted file that a snapshot still points at, which could not be listed without root.
+- **Not claimed:** that the AMD box was written to and rebooted — the disk is not attached, the machine is not up, and the fix itself is in no image: the tree has not been rebuilt since the property change, so the 12-28 image still carries the truncated values.
