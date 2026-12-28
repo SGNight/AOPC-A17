@@ -152,6 +152,49 @@ if [ -f aopc-keymapper/tools/check-identities.py ]; then
     fi
 fi
 
+# ------------------------------------------------------- a value with a space --
+# A value with a space cannot go through PRODUCT_*_PROPERTIES: the make list
+# splits on whitespace (build/make/common/strings.mk:116, collapse-pairs) and
+# the build writes one line per word, so init reads the first word and drops
+# the rest (system/core/init/property_service.cpp:772).  The port shipped two
+# of them like this -- ro.display.series and ro.build.description -- and the
+# device reported "Samsung" and "gts9uwifixx-userdebug".
+#
+# The value has to be written by something that is not a make variable: a
+# runtime setter (init.aopc.rc) or the build's own generator.  This gate
+# catches the mistake in the tree, where it can still be fixed, instead of in
+# a shipped image, where it is a silent truncation.
+if compgen -G "android_17/device/aopc/aopc/*.mk" > /dev/null 2>&1; then
+    PROP_SPACES="$(awk '
+        /^[[:space:]]*PRODUCT_[A-Z_]*(PROPERTIES|PROPERTY_OVERRIDES)[[:space:]]*\+=/ { inblk = 1; next }
+        inblk && /^[[:space:]]*#/ { next }
+        inblk {
+            line = $0
+            cont = (line ~ /\\[[:space:]]*$/)
+            sub(/[[:space:]]*\\[[:space:]]*$/, "", line)
+            n = index(line, "=")
+            if (n > 0) {
+                name = substr(line, 1, n - 1)
+                val = substr(line, n + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+                if (val ~ /[[:space:]]/) print FILENAME ":" FNR ": " name "=" val
+            }
+            if (!cont) inblk = 0
+        }
+    ' android_17/device/aopc/aopc/*.mk 2>/dev/null)"
+    if [ -n "$PROP_SPACES" ]; then
+        while IFS= read -r prop_line; do
+            [ -n "$prop_line" ] || continue
+            fail "a value with a space: $prop_line -- PRODUCT_*_PROPERTIES splits on whitespace, so init reads the first word and drops the rest; write the value from a runtime setter (init.aopc.rc) or from the build's own generator"
+        done <<< "$PROP_SPACES"
+    else
+        ok "property values: no PRODUCT_*_PROPERTIES value carries a space"
+    fi
+else
+    warn "property values: the device tree is missing (run ./build.sh sync), the gate did not run"
+fi
+
 # ---------------------------------------------------------- the phone's door ---
 # The phone proxy is the one door the Device Manager's capture opens, and
 # every process on the port can open it.  The request is handed to "adb shell",

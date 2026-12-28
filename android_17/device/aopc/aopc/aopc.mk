@@ -142,9 +142,29 @@ PRODUCT_SYSTEM_DEVICE := SM-X910
 # The marketing name, so the device names itself the same way everywhere it is
 # asked.
 #
-# The comment is above the assignment and not inside it: a comment on a
-# continued line ends the logical line, and the next line then reads as a
-# make target -- "missing separator", and the build stops.
+# It is NOT in PRODUCT_SYSTEM_PROPERTIES below, and that is not an oversight:
+# the value has a space in it, and a value with a space cannot go through
+# PRODUCT_*_PROPERTIES at all. The make list splits on whitespace
+# (build/make/common/strings.mk:116, collapse-pairs) and the build writes one
+# line per word, so the built file carried
+#
+#   ro.display.series=Samsung
+#   Galaxy
+#   Tab
+#   S9
+#   Ultra
+#
+# and init read the first line and dropped the other four
+# (system/core/init/property_service.cpp:772): the device reported "Samsung".
+#
+# So init sets it instead (init.aopc.rc, early-init), where the tokenizer
+# keeps a quoted token as one value. A ro.* property is write-once, so it must
+# not be in build.prop at all -- the same reason ro.opengles.version is set
+# there and not in the build.
+#
+# The comments in this block are above the assignments and not inside them: a
+# comment on a continued line ends the logical line, and the next line then
+# reads as a make target -- "missing separator", and the build stops.
 #
 # ro.build.type is NOT here, and cannot be. The build owns it: gen_build_prop.py
 # writes "ro.build.type={BuildVariant}" into every partition's build.prop as a
@@ -198,7 +218,6 @@ PRODUCT_SYSTEM_DEVICE := SM-X910
 PRODUCT_SYSTEM_PROPERTIES += \
     ro.soc.manufacturer=QTI \
     ro.soc.model=SM8550-AC \
-    ro.display.series=Samsung Galaxy Tab S9 Ultra \
     ro.boot.verifiedbootstate=green \
     ro.boot.flash.locked=1 \
     ro.serialno=R5CX70A1BCD \
@@ -391,12 +410,26 @@ PRODUCT_SYSTEM_PROPERTIES += \
 # The fingerprint's type slot is "userdebug" here, because the port builds the
 # userdebug variant and the slot has to agree with ro.build.type. The runtime
 # module is what turns the whole build into a retail one.
+#
+# ro.build.description is NOT here either, for the same reason as
+# ro.display.series: it is a value with spaces, and PRODUCT_*_PROPERTIES splits
+# it into words. The built file carried "ro.build.description=gts9uwifixx-userdebug"
+# and four junk lines that init dropped, and the mandatory assignment also
+# displaced the build's own value, so the product partition -- the one init
+# reads last -- reported the truncated one.
+#
+# The build writes it instead (patches/android/build/soong/0003): the
+# description is composed from ro.product.name, the release number and
+# ro.build.tags, so the device reports
+#
+#   gts9uwifixx-userdebug 17 CP2A.260605.016 b3f1a92c07 release-keys
+#
+# which is the string the identity table carries.
 PRODUCT_PRODUCT_PROPERTIES += \
     ro.product.name=gts9uwifixx \
     ro.product.device=gts9uwifi \
     ro.build.tags=release-keys \
     ro.build.display.id=CP2A.260605.016 \
-    ro.build.description=gts9uwifixx-userdebug 17 CP2A.260605.016 b3f1a92c07 release-keys \
     ro.product.first_api_level=33 \
     ro.product.vendor.name=gts9uwifixx \
     ro.product.vendor.device=gts9uwifi \

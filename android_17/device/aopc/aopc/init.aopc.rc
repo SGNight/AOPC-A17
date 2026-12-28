@@ -93,6 +93,20 @@ on early-init
     # lagged, at 196608 (3.0).
     setprop ro.opengles.version 196610
 
+    # ro.display.series: the product-family name a Samsung device tree
+    # carries (ro.display.series=Samsung Galaxy A15 and friends). It is not an
+    # AOSP property, so the device tree owns it -- but a value with a space
+    # cannot go through PRODUCT_SYSTEM_PROPERTIES: the make list splits it
+    # into words and the build writes one line per word, so
+    # /system/build.prop carried "ro.display.series=Samsung" and four lines
+    # that init skipped, and the device reported "Samsung".
+    #
+    # init's tokenizer keeps a quoted token as one value, so the whole name
+    # survives here. It has to be HERE and not in build.prop: a ro.* property
+    # is write-once, and the partition properties are loaded before any rc
+    # file is parsed (property_service.cpp:1436, before init.cpp:1220).
+    setprop ro.display.series "Samsung Galaxy Tab S9 Ultra"
+
     exec_start aopc-select-egl
 
     # Vulkan HAL, per GPU, in one image -- decided by the render GPU.

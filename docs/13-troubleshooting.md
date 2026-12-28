@@ -440,6 +440,41 @@ variable** — the build's own generators write such values directly (that is
 how `ro.build.description` has spaces). For a device-tree property, the
 options are a value without spaces or a runtime setter.
 
+**What the port does about it (2026-12-28).** Two of the port's own properties
+were of this kind, and both were broken in the shipped image of 2026-12-28.
+The system partition carried
+
+```
+ro.display.series=Samsung
+Galaxy
+Tab
+S9
+Ultra
+```
+
+and the product partition carried `ro.build.description=gts9uwifixx-userdebug`
+plus four junk lines — which also displaced the build's own one-line value, so
+the product partition (the one init reads last) reported the truncated one.
+
+* `ro.display.series` is set at runtime now. `init.aopc.rc` sets it in
+  `on early-init` with a quoted token —
+  `setprop ro.display.series "Samsung Galaxy Tab S9 Ultra"` — and init's
+  tokenizer keeps a quoted token as one value
+  (`system/core/init/tokenizer.cpp:67`). It has to be there and not in
+  build.prop: a `ro.*` property is write-once, and the partition properties
+  are loaded before any rc file is parsed
+  (`property_service.cpp:1436`, before `init.cpp:1220`), so a value in
+  build.prop would be the only value that could ever exist.
+* `ro.build.description` is written by the build's own generator now
+  (`patches/android/build/soong/0003`): `gen_build_prop.py` composes it from
+  `ro.product.name`, the release number and `ro.build.tags` — values that
+  carry no space — and writes it on one line, so the device reports
+  `gts9uwifixx-userdebug 17 CP2A.260605.016 b3f1a92c07 release-keys`, the
+  string the identity table carries.
+
+`tools/precheck.sh` fails the build now when a `PRODUCT_*_PROPERTIES` value
+carries a space, so this cannot come back unnoticed.
+
 ## The game's own artefacts survive `pm clear`
 
 **Symptom:** a run reads a verdict out of a log file that a previous run

@@ -34,7 +34,7 @@ spells it, so:
 | `patches/android/bionic/` | `android_17/bionic` | 3 |
 | `patches/android/build/make/` | `android_17/build/make` | 1 |
 | `patches/android/build/release/` | `android_17/build/release` | 1 |
-| `patches/android/build/soong/` | `android_17/build/soong` | 2 |
+| `patches/android/build/soong/` | `android_17/build/soong` | 3 |
 | `patches/android/cts/` | `android_17/cts` | 1 |
 | `patches/android/external/libdrm/` | `android_17/external/libdrm` | 1 |
 | `patches/android/external/mesa3d/` | `android_17/external/mesa3d` (Mesa 26.3.3) | 12 |
@@ -51,9 +51,9 @@ spells it, so:
 | `patches/linux/` | `linux/` (mainline v7.3.11) | 21 |
 | `patches/libnb/` | `android_17/device/aopc/aopc/libnb` (base v0.3.0) | 23 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| **Total** | | **146** |
+| **Total** | | **147** |
 
-(`101` Android patches across 18 projects, `21` kernel patches, `23` libnb
+(`102` Android patches across 18 projects, `21` kernel patches, `23` libnb
 patches, and `1` GRUB patch.)
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -203,7 +203,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 - **`bionic/` (3):** `0001` identity table, cores, enumeration, and CPU file; `0002` per-process property area for armed apps; `0003` UID-based arming and port guest CPU file.
 - **`build/make/` (1):** `0001` port build ID.
 - **`build/release/` (1):** `0001` platform codename `AOPC` (instead of `Baklava`).
-- **`build/soong/` (2):** `0001` release slot uses release number; `0002` forward `GOMEMLIMIT` / `GOGC` into `soong_build`.
+- **`build/soong/` (3):** `0001` release slot uses release number; `0002` forward `GOMEMLIMIT` / `GOGC` into `soong_build`; `0003` the build writes the port's own `ro.build.description`, on one line.
 - **`cts/` (1):** `0001` platform codename theme assets.
 - **`external/libdrm/` (1):** `0001` Android build glue for `libdrm` 2.4.134.
 - **`external/mesa3d/` (12 — Mesa 26.3.3):** `0001` PC EGL (any KMS device, no DRM master, display GPU); `0002` `softpipe` dmabuf import; `0003` `nouveau` display target & pushbuf dump; `0004` `zink` dma-buf plane offset; `0005` read app name out of Android; `0006` vendor meson subprojects for offline build; `0007` drop NDK `Android.mk` glue; `0008` Soong conversion for Mesa 26.3.3; `0009` `zink` survive missing validation layer; `0010` per-app identity in `drirc`; `0011` enable shader cache by default on Android; `0012` update `drirc` comments to match folded patch numbers.

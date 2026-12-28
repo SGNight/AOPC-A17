@@ -1,0 +1,90 @@
+From 480eb7f167fdd6304686b4550a2e2de3849e19f3 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Mon, 28 Dec 2026 14:08:25 +0700
+Subject: [PATCH] aopc: the build writes the port's own description, on one
+ line
+
+ro.build.description is a value with spaces, and a value with spaces
+cannot go through PRODUCT_*_PROPERTIES: the make list splits it into
+words (build/make/common/strings.mk, collapse-pairs) and the build writes
+one line per word, so the built file carries
+
+    ro.build.description=gts9uwifixx-userdebug
+    17
+    CP2A.260605.016
+    b3f1a92c07
+    release-keys
+
+and init reads the first line and drops the other four
+(system/core/init/property_service.cpp:772).  The device reported
+"gts9uwifixx-userdebug" where the reference phone reports
+
+    gts9uwifixx-userdebug 17 CP2A.260605.016 b3f1a92c07 release-keys
+
+The build's own generator writes the value directly and can keep it on
+one line, so the description is composed there: the product name and the
+build tags come from the properties the device declares (values without
+spaces) and the release number is the one the build already publishes as
+ro.build.version.release.
+
+Measured on the built image (2026-12-28): the split and the four junk
+lines were in system/product/etc/build.prop of the shipped image.
+
+Change-Id: Iceb1881a6addcb70d49064d71d543924d5ee42f0
+---
+ scripts/gen_build_prop.py | 35 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 32 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/gen_build_prop.py b/scripts/gen_build_prop.py
+index 47c2fd1c53e..1e30e1c8351 100644
+--- a/scripts/gen_build_prop.py
++++ b/scripts/gen_build_prop.py
+@@ -33,6 +33,26 @@ def get_build_variant(product_config):
+   else:
+     return "user"
+ 
++def get_device_description_parts(product_config):
++  """The device's own product name and build tags, if it declares them.
++
++  A value with a space cannot go through PRODUCT_*_PROPERTIES: the make list
++  splits it into words and the build writes one line per word, so init reads
++  the first word and drops the rest. The description is composed from values
++  that carry no space instead.
++  """
++  name = None
++  tags = None
++  for entry in product_config.get("PRODUCT_PRODUCT_PROPERTIES", []):
++    key, sep, value = entry.partition("=")
++    if not sep:
++      continue
++    if key == "ro.product.name":
++      name = value
++    elif key == "ro.build.tags":
++      tags = value
++  return name, tags
++
+ def get_build_flavor(product_config):
+   build_flavor = product_config["DeviceProduct"] + "-" + get_build_variant(product_config)
+   if "address" in product_config.get("SanitizeDevice", []) and "_asan" not in build_flavor:
+@@ -102,9 +122,18 @@ def parse_args():
+   # build_desc is human readable strings that describe this build. This has the same info as the
+   # build fingerprint.
+   # e.g. "aosp_cf_x86_64_phone-userdebug VanillaIceCream MAIN eng.20240319.143939 test-keys"
+-  config["BuildDesc"] = f"{config['DeviceProduct']}-{config['BuildVariant']} " \
+-                        f"{config['Platform_version_name']} {config['BuildId']} " \
+-                        f"{config['BuildNumber']} {config['BuildVersionTags']}"
++  device_name, device_tags = get_device_description_parts(config)
++  if device_name and device_tags:
++    # The device's own description: the product name and the build tags come
++    # from the properties the device declares, and the release number is the
++    # one the build already publishes as ro.build.version.release.
++    config["BuildDesc"] = f"{device_name}-{config['BuildVariant']} " \
++                          f"{config.get('Platform_version_last_stable', config['Platform_version_name'])} " \
++                          f"{config['BuildId']} {config['BuildNumber']} {device_tags}"
++  else:
++    config["BuildDesc"] = f"{config['DeviceProduct']}-{config['BuildVariant']} " \
++                          f"{config['Platform_version_name']} {config['BuildId']} " \
++                          f"{config['BuildNumber']} {config['BuildVersionTags']}"
+ 
+   config["PlatformPreviewSdkFingerprint"] = args.platform_preview_sdk_fingerprint_file.read().strip()
+ 
