@@ -248,8 +248,10 @@ pre-release IDs ATS-M, Crescent Island and Nova Lake-P; both Intel drivers
 build display support built-in (patch `0033`). `amdgpu` covers GCN and newer
 (with `SI`/`CIK` enabled for older GCN parts), `radeon` covers pre-GCN. Firmware
 comes from `gpufw.img` (full compressed `i915`, `xe`, `amdgpu`, `radeon` and
-`nvidia` trees in the second initrd), with the measured inline set also in
-`CONFIG_EXTRA_FIRMWARE`.
+`nvidia` trees in the second initrd, packed from the build host's
+`/lib/firmware` — not pinned by this repo; `tools/mkdisk.sh` warns if the Xe
+force-probe blobs are missing), with the 27 pinned measured blobs also in
+`CONFIG_EXTRA_FIRMWARE` and checked by `tools/fetch-firmware.sh`.
 
 Two rows in that table are gaps, and they should be read as gaps:
 

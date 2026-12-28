@@ -497,6 +497,13 @@ for vendor in $GPU_FW_VENDORS; do
     # source count overstates, and this number is what tells us at a glance
     # whether the archive still holds what the drivers need.
     dst="$FWROOT/lib/firmware/$vendor"
+    if [[ "$vendor" = xe ]]; then
+        for f in cri_guc_70 nvlpg_guc_70 nvlpm_guc_70 nvl_gsc_1; do
+            if [[ ! -e "$dst/$f.bin" && ! -e "$dst/$f.bin.xz" && ! -e "$dst/$f.bin.zst" ]]; then
+                warn "xe: missing $f.bin -- the force-probed Xe parts cannot load GuC/GSC (update host linux-firmware)"
+            fi
+        done
+    fi
     n=$(find "$dst" -type f | wc -l)
     l=$(find "$dst" -type l | wc -l)
     FW_COUNT=$(( FW_COUNT + n + l ))
