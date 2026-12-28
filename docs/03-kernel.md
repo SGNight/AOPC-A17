@@ -62,6 +62,8 @@
 23. `0027` fs: the armed uids are rebuilt on every write — the armed set is
     the publisher's set, and a uid that left the table stops being armed.
 
+The current series also carries `0032` (static boot flags defaulted in the kernel), `0033` (`drm/xe` display support built into the built-in driver, so `DRM_XE_DISPLAY=y` links beside built-in i915 without module loading; see `patches/linux/0033-drm-xe-build-display-support-into-the-built-in-drive.patch`) and `0034` (`drm/xe` maps Crescent Island to `xe/cri_guc_70.bin` and Nova Lake-P's graphics/media GTs and GSC to `nvlpg`/`nvlpm`/`nvl_gsc_1`, the names linux-firmware ships; see `patches/linux/0034-drm-xe-map-firmware-for-Crescent-Island-and-Nova-Lake-P.patch`).
+
 See [10-patches](10-patches.md) for the add/apply workflow.
 
 The pin moved v7.2.15 → **v7.3.4** (2026-11-10) → v7.3.5 (2026-11-17) →
@@ -70,8 +72,8 @@ The pin moved v7.2.15 → **v7.3.4** (2026-11-10) → v7.3.5 (2026-11-17) →
 (`5e357b17c0c27529e0b1b9f1cf9abac3050b4d6f`, 2026-12-23) — the move
 past 7.2.x was done after re-testing the pid-1 filesystem-namespace path rather
 than assuming it, and every point release since has been a bump of the same
-shape. All twenty patches apply with no rebase and each was re-checked
-against the v7.3.11 sources (still needed, all twenty). It is a **stable-tree** tag,
+shape. All twenty-three patches apply with no rebase and each was re-checked
+against the v7.3.11 sources (still needed, all twenty-three). It is a **stable-tree** tag,
 absent from `torvalds/linux`; `tools/sync-sources.sh` fetches it from the
 `stable` remote, which a fresh clone must add first.
 
@@ -165,9 +167,20 @@ are maintained by hand.
 `device/aopc/aopc/firmware/iwlwifi/*` into `/vendor/firmware/iwlwifi/` with
 `PRODUCT_COPY_FILES`, so they reach the device in the **vendor** partition —
 which means a refreshed blob only ships once the AOSP half is rebuilt. The
-kernel blob (`rtl8168h-2.fw`, and the GPU set) is a different path: it is
-compiled into `bzImage` via `CONFIG_EXTRA_FIRMWARE`, so it needs the kernel
+kernel blob (`rtl8168h-2.fw`, and the measured GPU set) is a different path: it
+is compiled into `bzImage` via `CONFIG_EXTRA_FIRMWARE`, so it needs the kernel
 rebuild and nothing else.
+
+The **full GPU firmware trees** (`nvidia`, `amdgpu`, `i915`, `xe`, `radeon`)
+are packed compressed into `gpufw.img` by `tools/mkdisk.sh` and passed as a
+second initrd in every GRUB entry. Built-in GPU drivers can request
+`/lib/firmware/<vendor>/...` at probe time from that archive (the initramfs is
+unpacked before device initcalls), so Intel Xe (`xe/` for LNL/BMG/PTL/NVL/CRI
+and `i915/` for the force-probed older parts), every amdgpu generation and
+pre-GCN radeon are served without linking hundreds of megabytes into `bzImage`;
+`CONFIG_EXTRA_FIRMWARE` stays the small pinned set above for the measured
+machines. The image build host needs a current linux-firmware package for those
+directories.
 
 ## KernelSU kconfig (see [04-kernelsu](04-kernelsu.md) for the full story)
 
@@ -232,7 +245,7 @@ The staged copies are gitignored.
 > the current v7.3.11 pin. The symbol names, gate analysis and audit
 > methodology still hold and the verified commands still work — re-run them
 > rather than trusting the quoted output. The `bzImage` version strings and
-> "zero patches" claims below predate the twenty patches now in
+> "zero patches" claims below predate the twenty-three patches now in
 > `patches/linux/` and the KernelSU built-in; read them as the bring-up
 > record, not the current state. The section that is **current** is the short
 > "Source and config" / "Patches" / "KernelSU kconfig" block above.

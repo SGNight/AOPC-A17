@@ -5,7 +5,7 @@ The LLM maintains these pages; humans and agents read them. Sources:
 `ARCHITECTURE_SPEC.md`, `AGENTS.md`, `patches/README.md`, `tools/*.sh`,
 `./build.sh` (the executable truth — it outranks every doc when in doubt).
 
-Live configuration: mainline kernel **v7.3.11** + 20 patches (KernelSU built in),
+Live configuration: mainline kernel **v7.3.11** + 23 patches (KernelSU built in),
 **Mesa 26.3.3**, adb over TCP on guest port **33445** (the host IP moves — use
 `tools/port-device.sh`).
 
@@ -29,7 +29,7 @@ Live configuration: mainline kernel **v7.3.11** + 20 patches (KernelSU built in)
 - [16-multi-display](16-multi-display.md) — secondary displays: layers, the feature flag, verification
 - [17-aopc-ui](17-aopc-ui.md) — AOPC UI shell in SystemUI: layout, QS-tile bridge, enable, verify
 - [18-frida](18-frida.md) — host-side Frida + objection: `tools/frida/frida.sh`, the `Java` bridge trap, attach matrix, recipes
-- [19-gl-spoofing](19-gl-spoofing.md) — per-game GL identity spoofing via Mesa `drirc`: the eleven Mesa patches, the config path, the traps
+- [19-gl-spoofing](19-gl-spoofing.md) — per-game GL/Vulkan identity spoofing via Mesa `drirc`: the Mesa patches, the config path, the traps
 - [20-arm-compat](20-arm-compat.md) — ARM compatibility verdict table: what the tree actually does, the CLI bridge, the Panda Mouse case
 - [21-keymapper](21-keymapper.md) — the Game Manager: the native engine in `libinputflinger`, the control surface, the wire format, building, hot-swapping, traps
 - [22-game-gl-version-ab](22-game-gl-version-ab.md) — how to A/B a game's OpenGL ES version on the device: the knobs, the traps, what a freeze looks like in the logs, the recipe, a measured matrix

@@ -6,7 +6,7 @@ actually running on. On this port the real GPU is an Intel iGPU, so a title
 that refuses anything but an Adreno/Mali string renders magenta or takes its
 lowest-quality path.
 
-This page records the shipped mechanism, the eleven Mesa patches it depends on,
+This page records the shipped mechanism, the Mesa patches it depends on,
 and the traps that make it silently do nothing.
 
 **Sources of truth:** the shipped config
@@ -14,7 +14,7 @@ and the traps that make it silently do nothing.
 `/storage/emulated/0/aopc`, the daemon that projects it
 (`android_17/device/aopc/aopc/aopc_control.c`), the seed logic in
 `android_17/device/aopc/aopc/aopc_seed.sh`, the Mesa patches in
-`patches/android/external/mesa3d/0008…0021`, and the measured A/B in
+`patches/android/external/mesa3d/0001…0013`, and the measured A/B in
 [libhoudini/05-mesa-drirc.md](libhoudini/05-mesa-drirc.md).
 
 **The extension list is copied into every game in the drirc, and the copies are
@@ -35,7 +35,7 @@ it: one game edited and eleven left behind is a fault, not a difference.
 | The person's copy | `/storage/emulated/0/aopc/*.conf` | the editable config: a file manager can open it, a text editor can change it, and the Game Manager writes it |
 | The projection | `/data/aopc/dric/*.conf` | the daemon's copy of the person's file: this is the one Mesa parses |
 | The daemon | `android_17/device/aopc/aopc/aopc_control.c` | writes the person's folder and projects it into the runtime directory |
-| Mesa patches | `patches/android/external/mesa3d/0008…0022` | make `drirc` parse on Android, read the runtime directory, add a per-game GLES version, advertise an unbounded extension list, name the `GL_VERSION` tail, answer `EGL_VENDOR`, replace the extension list outright, answer `EGL_VERSION`, and give the app its own Vulkan identity |
+| Mesa patches | `patches/android/external/mesa3d/0001…0013` | make `drirc` parse on Android, read the runtime directory, add a per-game GLES version, advertise an unbounded extension list, name the `GL_VERSION` tail, answer `EGL_VENDOR`, replace the extension list outright, answer `EGL_VERSION`, and give the app its own Vulkan identity and device type across ANV, RADV and NVK |
 | Build flag | `--sysconfdir /system/etc` in `tools/build-mesa.sh` | bakes `SYSCONFDIR/drirc` so the image's file resolves on-device |
 
 **The order is the whole design.** Mesa parses `/system/etc/drirc` **first**
@@ -62,32 +62,26 @@ vendor `Qualcomm`, renderer `Adreno (TM) 740`. The check
 (`tools/check-dric-extensions.py`) holds every copy to the list and reports
 every armed game the drirc does not name.
 
-## 2. Why it needs eleven Mesa patches
+## 2. Why it needs the Mesa patch series
 
 Stock Mesa cannot do this on Android at all. Each problem is a separate
-patch (the rest of the series, 0001–0007 and 0011–0014, is the port's drivers
-and its Soong build, not the spoof):
+patch (the rest of the series -- `0001`–`0007`, `0009`, `0011` and `0012` --
+is the port's drivers, its Soong build, a zink fix and bookkeeping, not the
+spoof):
 
 | Patch | Problem it fixes |
 |---|---|
-| `0008-aopc-enable-xmlconfig-drirc-on-Android.patch` | `meson.build` excludes Android from `use_xmlconfig`, so the `drirc` parser is not even compiled in. The patch drops Android from that exclusion. |
-| `0009-aopc-report-the-real-package-name-on-Android.patch` | On Android `getprogname()` returns `app_process` for every app, so `drirc` could never match a package. The patch reads `/proc/self/cmdline` instead. |
-| `0010-aopc-match-drirc-apps-ignoring-the-suffix.patch` | Upstream has **no** process-suffix handling, so a `com.pkg:plugin` / `com.pkg:push` process silently misses its own config. The patch truncates at the first `:` before the compare. |
-| `0015-aopc-read-the-runtime-drirc-after-the-image-s-on-Android.patch` | On Android, `driParseConfigFiles()` reads either `$DRIRC_CONFIGDIR` **or** `SYSCONFDIR "/drirc"` — an if/else, never a merge. The patch makes Android read the image's file first and the runtime directory second, and ignores the property outright so a stale one cannot skip the image's file. |
-| `0016-aopc-a-per-app-force_gles_version-drirc-option.patch` | Mesa has **no** drirc option for the OpenGL ES version: `MESA_GLES_VERSION_OVERRIDE` is an environment variable, and on Android a global property, so it cannot tell one game from another. The patch adds `force_gles_version`, per game, and applies it after the real version is computed. |
-| `0017-aopc-advertise-any-number-of-drirc-extension-names.patch` | `mesa_extension_override` kept the names Mesa does not recognise in a fixed array of **16** and dropped the rest with one line on stderr, and it logged every faked name (`MESA: Trying to enable unknown extension: …`). The patch makes the list grow, keeps the order the drirc wrote, and logs nothing. |
-| `0018-aopc-a-per-app-force_gl_version_suffix-drirc-option.patch` | `force_gl_vendor` and `force_gl_renderer` name two of the three strings, but `GL_VERSION` still ends in `Mesa 26.3.3 (git-…)` — the one word a title can read to know it is not on a phone. The patch adds `force_gl_version_suffix`, which replaces **only** the vendor-specific tail; the number still comes from `ctx->Version`, so it agrees with `force_gles_version` and with `GL_SHADING_LANGUAGE_VERSION`. |
-| `0019-aopc-answer-EGL_VENDOR-from-the-app-s-drirc.patch` | The EGL **driver's** vendor string was hardcoded to "Mesa Project", so a spoofed app told GL one vendor and EGL another: `GL_VENDOR` said "Qualcomm" and `EGL_ANDROID_query_string` said "Mesa Project", and a title that reads both sees a machine that is neither. LibEGL now asks the driver for the app's drirc vendor. The string that reaches the application is the one `EGL_ANDROID_query_string` gives out — the core `eglQueryString(EGL_VENDOR)` is answered by the platform's loader and is "Android" on every Android device, phone or port. |
-| `0020-aopc-a-per-app-force_gl_extensions-dric-option.patch` | `mesa_extension_override` **appends** names to the list the driver reports, and it caps what it does not recognise at sixteen; the port needs the driver's list to be **replaced** by the phone's own ninety-eight names, in the phone's order. The patch adds `force_gl_extensions`, which replaces the list outright — a name prefixed with `-` still turns an extension off. |
-| `0021-aopc-answer-EGL_VERSION-from-the-app-s-drirc.patch` | The EGL version was whatever the driver computed, so a spoofed app reported one EGL version to GL and another to the host's loader. The patch makes LibEGL answer `EGL_VERSION` from the app's drirc, so the two agree. |
-| `0022-aopc-a-per-app-Vulkan-identity-in-the-driver-s-drirc.patch` | The **Vulkan** half answered nothing: the driver's `vkGetInstanceProperties` reported the real device, so a title that asks Vulkan what it is running on got the host's answer while GL got the phone's. The patch gives the app's own Vulkan identity out of the same drirc, so the two halves of the identity agree. |
+| `0005-aopc-the-driver-reads-the-app-s-own-name-out-of-Android.patch` | On Android `getprogname()` returns `app_process` for every app, so `drirc` could never match a package. The patch reads `/proc/self/cmdline` instead. |
+| `0008-aopc-bring-AOSP-s-Soong-conversion-across-to-26-3-3.patch` | The Android build enables `xmlconfig` (the `drirc` parser) and ships the Soong rules that compile it in. |
+| `0010-aopc-the-app-s-own-identity-in-the-driver-s-drirc.patch` | The whole per-app identity in one patch. It matches an app while ignoring its `:suffix` process suffix (upstream has no suffix handling, so a `com.pkg:plugin` / `com.pkg:push` process silently missed its own config); on Android it reads the image's file first and the runtime directory second and removes the `DRIRC_CONFIGDIR`/`debug.mesa.drirc.configdir` path that would replace the image's file instead of merging; it adds per-app `force_gles_version`, `force_gl_version_suffix` (which replaces only the `GL_VERSION` tail, not the number), `force_gl_extensions` (which replaces the list outright) and an unbounded extension-name list (the old fixed array of 16 is gone, and nothing is logged for a faked name); and it answers `EGL_VENDOR` and `EGL_VERSION` from the app's drirc. It also gives the driver's Vulkan properties the app's vendor, device id/name, driver version/id/name/info from the same entry. |
+| `0013-aopc-the-Vulkan-identity-options-are-common-to-every.patch` | The Vulkan identity fields were Intel-only and had no device-type option. The patch moves all eight options (including `force_vk_device_type`) into the common Vulkan drirc table and applies them in ANV, RADV and NVK, so the Vulkan and GL halves of the identity agree on every driver. |
 
-The third one is the quiet one: without it a PUBG-style title with a
+The suffix rule is the quiet one: without it a PUBG-style title with a
 `:push` process runs **unspoofed and reports no error**.
 
 `os_get_option()` (Mesa's Android property reader) resolves
 `DRIRC_CONFIGDIR`, and that is exactly the trap: the property makes Mesa read
-**only** the directory it names and skip the image's file. Patch 0015 removes
+**only** the directory it names and skip the image's file. Patch 0010 removes
 that path from the Android build altogether, so a leftover property can no
 longer make Mesa skip the image's file.
 
@@ -99,11 +93,16 @@ longer make Mesa skip the image's file.
   `libunity.so` all read the same spoof — they are all asking the same Mesa. The
   suffix replaces the tail only (`OpenGL ES 3.2 V@0610.0 (GIT@5e2a3c1)`); the
   `3.2` still comes from the context, so it cannot disagree with
-  `force_gles_version` or with `GL_SHADING_LANGUAGE_VERSION`. Patch 0019 makes
-  the **driver's** EGL vendor the same string: libEGL asks the driver for the
-  app's drirc entry, so an app with no entry keeps "Mesa Project". What `drirc`
-  still does not cover: `EGL_VERSION` (only `"%d.%d"`), and the Vulkan device
-  name.
+  `force_gles_version` or with `GL_SHADING_LANGUAGE_VERSION`. Patch 0010 makes
+  the **driver's** EGL vendor and EGL version the same strings: libEGL asks the
+  driver for the app's drirc entry, so an app with no entry keeps "Mesa
+  Project" and the driver's own version. The eight Vulkan identity fields --
+  vendor, device id, device type, driver version, driver id, device name,
+  driver name and driver info -- are reported from the same app entry:
+  patch `0010` covers ANV, and patch `0013` makes all eight options common to
+  ANV, RADV and NVK. `force_vk_device_type` uses `-1` (outside the valid
+  `0..4` range) to leave the driver's value alone; the port's drirc sets `1`
+  (integrated GPU) for the Adreno 740 tablet.
 - **There are two EGL vendor strings, and only one of them is the driver's.**
   An application links the **platform's** loader (`/system/lib64/libEGL.so`),
   which owns `eglQueryString` and answers `EGL_VENDOR` with the hardcoded
@@ -113,7 +112,7 @@ longer make Mesa skip the image's file.
   `EGL_ANDROID_query_string` gives out — `eglQueryStringImplementationANDROID`,
   which the platform loader serves from the string it cached from the driver at
   `eglInitialize`. So the driver is asked for the vendor at init, and the
-  platform keeps the answer. The gap patch 0019 closes is the disagreement
+  platform keeps the answer. The gap patch 0010 closes is the disagreement
   *between* the two: without it, `EGL_ANDROID_query_string` says "Mesa Project"
   while `GL_VENDOR` says "Qualcomm", and a title that reads both sees a
   machine that is neither. **Never measure the EGL vendor through
@@ -127,7 +126,7 @@ longer make Mesa skip the image's file.
   `device=` or `screen=` says. Bypassing one of those four and not the others
   splits the two sides, and a conf that names a kernel driver would then be
   read by the GL side and skipped by the EGL side — which is exactly the
-  disagreement patch 0019 exists to remove. The flag is
+  disagreement patch 0010 exists to remove. The flag is
   `driConfigFileParseParams::ignoreDeviceFilters`, and it covers all four.
 - **The EGL side parses the conf once, and the GL side parses it again.** The
   two parses are microseconds apart in the same process, so they read the same
@@ -154,8 +153,8 @@ longer make Mesa skip the image's file.
     without clearing the app's data came back clean, which is exactly the
     trap AGENTS.md warns about. Clear the app's data before believing any
     GLSL result.
-- **`driconf` options only affect GL/GLES contexts.** They do **not** touch
-  Vulkan. See §5.
+- **The GL-only `driconf` options do not affect Vulkan.** The Vulkan identity
+  fields are applied separately in the Vulkan drivers (patch `0013`). See §5.
 - **A name Mesa knows is *enabled*; a name it does not know is only
   *advertised*.** That is the whole difference, and it decides whether a drirc
   line is a string or a feature. A name in `_mesa_extension_table` flips the
@@ -163,7 +162,7 @@ longer make Mesa skip the image's file.
   to the indexed list `glGetStringi(GL_EXTENSIONS, i)` enumerates, without
   touching a capability. The eight `GL_QCOM_*` names are all in the second
   group — none is in Mesa's table — so the port's list is text, not a feature.
-  Since patch 0017 there is no cap on it (it used to be 16, silently) and
+  Since patch 0010 there is no cap on it (it used to be 16, silently) and
   nothing is logged.
 - **An advertised name's entry points are callable, and it is not Mesa that
   makes them so.** The extension names live in the drirc; the functions a game
@@ -178,12 +177,12 @@ longer make Mesa skip the image's file.
   back non-NULL, calling it raises **no** GL error, and a name no registry
   knows (`glNotAnExtensionQCOM`) comes back NULL, so pointer-based feature
   detection keeps working. **A patch that adds a method is not evidence the
-  method is reached**: an earlier version of patch 0019 added a stub for these
+  method is reached**: an earlier version of patch 0010 added a stub for these
   names inside Mesa's own `eglGetProcAddress`, and the platform's loader
   answered every one of them first, so the stub never ran. It was removed
   rather than kept as decoration.
 - **The spoof is per process, for a package that has an entry.** `xmlconfig.c`
-  matches the name that patch 0009 reads out of `/proc/self/cmdline` against
+  matches the name that patch 0005 reads out of `/proc/self/cmdline` against
   `executable=`, so SurfaceFlinger, SystemUI and launcher3 — none of which has
   an `<application>` entry — keep the Intel strings, and the port's own UI is
   never spoofed. The one scope wider than a package is the **process**: the
@@ -214,7 +213,7 @@ editing happens: the Game Manager's Graphics card writes it, and a person can
 open it with any file manager and change it with any text editor.
 
 Mesa parses the image's file first and the runtime directory second (patch
-0015). A later parse overwrites an earlier one for the option it names —
+0010). A later parse overwrites an earlier one for the option it names —
 `parseOptConfAttr()` calls `parseValue()` on the option's cached value — so
 the person's file overrides the image's for the games it names, and every
 other game keeps the image's entry.
@@ -252,7 +251,7 @@ sign was a `dric seed stale: …` line in the log.
 
 **Trap 4 — the property is still the trap it was.** A leftover
 `debug.mesa.drirc.configdir` from an older image silently unspoofs every game,
-because the property makes Mesa read *only* that directory. Patch 0015 ignores
+because the property makes Mesa read *only* that directory. Patch 0010 ignores
 the property on Android, so it cannot do that any more, and
 `aopc_mesa_debug.sh` still reports it and warns when it is set, because a
 leftover property on an *older* image still does.
@@ -316,11 +315,11 @@ In both cases:
    **not forced** when the title cannot cope with a pin (Shadow Fight 2, §3).
    A GLSL version of 0 is how "not forced" is written.
 2. `force_gl_extensions` names the extensions the title must see, and it **replaces**
-   the list rather than adding to it (the port's own option, Mesa patch 0020: the
+   the list rather than adding to it (the port's own option, patch 0010: the
    older `mesa_extension_override` appends, so a game that reads the list sees Mesa's
    own names first). A name Mesa knows is switched on as a capability; one it does
-   not know is only advertised, with its entry points answered by the no-op stub of
-   patch 0019. A name with a `-` in front turns an extension **off**.
+   not know is only advertised, with its entry points answered by the no-op stubs in
+   the platform's GLES loader. A name with a `-` in front turns an extension **off**.
 3. The OpenGL ES version is this port's own option (`force_gles_version`).
    Forcing it **up** is the dangerous direction: a game that asked for 3.0 and
    is told 3.2 may use features it does not have. Measured 2026-11-06:

@@ -25,6 +25,12 @@
 #                                         copied into /vendor/firmware by
 #                                         device.mk.
 #
+# The full GPU firmware trees (nvidia, amdgpu, i915, xe, radeon) are not in
+# this manifest: tools/mkdisk.sh packs them from the build host's /lib/firmware
+# into gpufw.img, the second initrd in every GRUB entry, which built-in drivers
+# read at probe time. The inline GPU set below stays the small pinned set for
+# the measured machines.
+#
 # Upstream is the linux-firmware tree, pinned at one commit below. Each blob's
 # sha256 is recorded next to it, so the pin is the provenance: a blob that does
 # not hash to the recorded digest is not written, whatever the server sends.

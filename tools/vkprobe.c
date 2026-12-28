@@ -95,11 +95,11 @@ int main(void) {
     VkPhysicalDevice *pd = calloc(pd_n, sizeof(*pd));
     vkEnumeratePhysicalDevices(inst, &pd_n, pd);
     for (uint32_t i = 0; i < pd_n; i++) {
-        /* The identity is six fields and they live in two structures: the
-         * vendor id, the device id and the name in VkPhysicalDeviceProperties,
-         * the driver id, the driver name and the driver info in
-         * VkPhysicalDeviceDriverProperties.  A probe that printed only the
-         * first three would miss half of what a game reads. */
+        /* The identity is eight fields and they live in two structures: the
+         * vendor id, device id, device type, driver version and name in
+         * VkPhysicalDeviceProperties, and the driver id, driver name and
+         * driver info in VkPhysicalDeviceDriverProperties.  A probe that
+         * printed only the first three would miss most of what a game reads. */
         VkPhysicalDeviceDriverProperties drv = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
         };

@@ -197,11 +197,12 @@ unsparse() {
 #
 # It is affordable only because these stay COMPRESSED -- the kernel reads
 # firmware/foo.bin.zst directly (see CONFIG_FW_LOADER_COMPRESS_ZSTD). Measured
-# from linux-firmware: nvidia 202 MB, amdgpu 27 MB, i915 9.3 MB, so ~238 MB of
-# a 512 MB ESP against roughly 345 MB expanded. linux-firmware also symlinks
+# from linux-firmware: nvidia 202 MB, amdgpu 27 MB, i915 8.8 MB, xe 5.1 MB,
+# radeon 1.5 MB, so ~245 MB of a 512 MB ESP against roughly 350 MB expanded.
+# linux-firmware also symlinks
 # heavily -- 274 nvidia files share just 4 distinct GSP blobs -- and cp -a plus
 # cpio preserve those, so the archive never carries a blob twice.
-GPU_FW_VENDORS="${GPU_FW_VENDORS:-nvidia amdgpu i915}"
+GPU_FW_VENDORS="${GPU_FW_VENDORS:-nvidia amdgpu i915 xe radeon}"
 GPU_FW_SRC="${GPU_FW_SRC:-/lib/firmware}"
 
 # nvidia/615.78.08 is 112 MB -- 4 files, half the nvidia tree -- and nouveau

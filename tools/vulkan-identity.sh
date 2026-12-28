@@ -3,12 +3,13 @@
 #
 # The port's identity is a Qualcomm tablet (ro.hardware.vulkan=adreno,
 # ro.hardware=kalama, the Adreno 740), and an application that asks for
-# Vulkan reads the GPU's identity out of six fields: the vendor id, the
-# device id, the driver id, the device name, the driver name and the driver
-# info.  Those come out of the driver itself -- VkPhysicalDeviceProperties
-# and VkPhysicalDeviceDriverProperties -- and there is no libc hook in
-# between, so the port's Mesa series carries them (patch 0022, the per-app
-# Vulkan identity in the drirc).
+# Vulkan reads the GPU's identity out of eight fields: the vendor id, the
+# device id, the device type, the driver version, the driver id, the device
+# name, the driver name and the driver info.  Those come out of the driver
+# itself -- VkPhysicalDeviceProperties and
+# VkPhysicalDeviceDriverProperties -- and there is no libc hook in between,
+# so the port's Mesa series carries them (patch 0013, the common per-app
+# Vulkan identity in the drirc, applied by ANV, RADV and NVK).
 #
 # The probe is run TWICE, and the difference between the two runs IS the
 # measurement:

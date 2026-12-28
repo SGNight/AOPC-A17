@@ -1,0 +1,43 @@
+From 035ca96186487718a44bc4a4d7e656b27f2a5ed4 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Mon, 28 Dec 2026 18:15:07 +0530
+Subject: [PATCH] drm/xe: map firmware for Crescent Island and Nova Lake-P
+
+Both platforms are in the PCI ID table and require force probing, but
+uc_fw_auto_select has no entries for them: the GUC list starts at
+NOVALAKE_S, so a force-probed device fails probe with "No GuC firmware
+defined for platform". The blobs are already in linux-firmware.
+
+Map Crescent Island to xe/cri_guc_70.bin, Nova Lake-P's graphics and
+media GTs to xe/nvlpg_guc_70.bin and xe/nvlpm_guc_70.bin, and Nova
+Lake-P's GSC to xe/nvl_gsc_1.bin (shared with Nova Lake-S). Keep the
+entries in descending platform order for the auto-select loop.
+
+Compiled drivers/gpu/drm/xe/xe_uc_fw.o with the port config; the object
+now carries all five firmware names.
+---
+ drivers/gpu/drm/xe/xe_uc_fw.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/gpu/drm/xe/xe_uc_fw.c b/drivers/gpu/drm/xe/xe_uc_fw.c
+index df1a697b6f27..cbfe5f23bb54 100644
+--- a/drivers/gpu/drm/xe/xe_uc_fw.c
++++ b/drivers/gpu/drm/xe/xe_uc_fw.c
+@@ -115,6 +115,9 @@ struct fw_blobs_by_type {
+ #define XE_GT_TYPE_ANY XE_GT_TYPE_UNINITIALIZED
+ 
+ #define XE_GUC_FIRMWARE_DEFS(fw_def, mmp_ver, major_ver)					\
++	fw_def(NOVALAKE_P,	GT_TYPE_MAIN,	major_ver(xe,	guc,	nvlpg,	70, 71, 0))	\
++	fw_def(NOVALAKE_P,	GT_TYPE_MEDIA,	major_ver(xe,	guc,	nvlpm,	70, 71, 0))	\
++	fw_def(CRESCENTISLAND,	GT_TYPE_ANY,	major_ver(xe,	guc,	cri,	70, 71, 0))	\
+ 	fw_def(NOVALAKE_S,	GT_TYPE_ANY,	major_ver(xe,	guc,	nvl,	70, 71, 0))	\
+ 	fw_def(PANTHERLAKE,	GT_TYPE_ANY,	major_ver(xe,	guc,	ptl,	70, 54, 0))	\
+ 	fw_def(BATTLEMAGE,	GT_TYPE_ANY,	major_ver(xe,	guc,	bmg,	70, 54, 0))	\
+@@ -141,6 +144,7 @@ struct fw_blobs_by_type {
+ 
+ /* for the GSC FW we match the compatibility version and not the release one */
+ #define XE_GSC_FIRMWARE_DEFS(fw_def, major_ver)		\
++	fw_def(NOVALAKE_P,	GT_TYPE_ANY,	major_ver(xe,	gsc,	nvl,	108, 1, 0))	\
+ 	fw_def(NOVALAKE_S,	GT_TYPE_ANY,	major_ver(xe,	gsc,	nvl,	108, 1, 0))	\
+ 	fw_def(PANTHERLAKE,	GT_TYPE_ANY,	major_ver(xe,	gsc,	ptl,	105, 1, 0))	\
+ 	fw_def(LUNARLAKE,	GT_TYPE_ANY,	major_ver(xe,	gsc,	lnl,	104, 1, 0))	\

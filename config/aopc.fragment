@@ -112,6 +112,13 @@ CONFIG_DRM_GEM_SHMEM_HELPER=y
 CONFIG_DRM_I915=y
 # Intel Xe / Arc / Lunar Lake and newer
 CONFIG_DRM_XE=y
+# Display support is patched to build as a localized object bundle when Xe is
+# built in; the shared i915 display sources otherwise collide with i915's.
+CONFIG_DRM_XE_DISPLAY=y
+# Xe's force-probe option only matters for devices neither driver binds by
+# default: ATS-M (i915 also force-probes), Crescent Island and Nova Lake-P
+# (Xe only). Newer supported parts (LNL/BMG/PTL/WCL) bind without it.
+CONFIG_DRM_XE_FORCE_PROBE="56c0,56c1,56c2,674c,674d,674e,674f,6750,d750,d751,d752,d753,d754,d755,d756,d757,d75f"
 
 # AMD. DRM_AMD_DC is required for modesetting on any modern part -- without
 # Display Core you get compute and no display.
@@ -120,6 +127,15 @@ CONFIG_DRM_AMDGPU_SI=y
 CONFIG_DRM_AMDGPU_CIK=y
 CONFIG_DRM_AMD_DC=y
 CONFIG_DRM_AMD_DC_FP=y
+CONFIG_DRM_AMD_DC_DCE=y
+CONFIG_DRM_AMD_DC_SI=y
+CONFIG_DRM_AMD_SECURE_DISPLAY=y
+CONFIG_DRM_AMD_ACP=y
+CONFIG_DRM_AMD_ISP=y
+CONFIG_DRM_AMDGPU_USERPTR=y
+# HSA compute needs SVM/P2P only on top of DEVICE_PRIVATE/ZONE_DEVICE, whose
+# memory-hotplug dependency this port deliberately leaves off.
+CONFIG_HSA_AMD=y
 
 # NVIDIA, via nouveau. Mesa's nouveau gallium driver drives Fermi and newer
 # through this; there is no proprietary blob anywhere in the picture.
@@ -137,6 +153,7 @@ CONFIG_DRM_AMD_DC_FP=y
 # Pre-GCN AMD -- Radeon HD 2000..8000, Terascale 1/2/3 -- which amdgpu does not
 # cover. Without it those machines fall to simpledrm and get no GL at all.
 CONFIG_DRM_RADEON=y
+CONFIG_DRM_RADEON_USERPTR=y
 
 CONFIG_DRM_NOUVEAU=y
 CONFIG_NOUVEAU_LEGACY_CTX_SUPPORT=n
@@ -914,6 +931,37 @@ CONFIG_SND_SOC_SOF_AMD_ACP63=y
 CONFIG_SND_SOC_SOF_AMD_ACP70=y
 CONFIG_SND_SOC_SOF_AMD_ACP7X=y
 
+# AMD SoundWire and the non-SOF ACP machine drivers. SOF-AMD covers the DSP
+# path but not the SoundWire controller, nor the APUs that enumerate ACP over
+# PCI without SOF. All of these are plain built-in code; the SOF-AMD firmware
+# gap described above still applies, and the non-SOF paths need no ACP blob.
+CONFIG_SOUNDWIRE_AMD=y
+CONFIG_SND_SOC_AMD_SOUNDWIRE=y
+CONFIG_SND_SOC_AMD_ACP_COMMON=y
+CONFIG_SND_SOC_AMD_ACP_PCI=y
+CONFIG_SND_AMD_ASOC_RENOIR=y
+CONFIG_SND_AMD_ASOC_REMBRANDT=y
+CONFIG_SND_AMD_ASOC_ACP63=y
+CONFIG_SND_AMD_ASOC_ACP70=y
+CONFIG_SND_SOC_AMD_ACP=y
+CONFIG_SND_SOC_AMD_ACP3x=y
+CONFIG_SND_SOC_AMD_ACP5x=y
+CONFIG_SND_SOC_AMD_ACP6x=y
+CONFIG_SND_SOC_AMD_ACP7X=y
+CONFIG_SND_SOC_AMD_PS=y
+CONFIG_SND_SOC_AMD_PS_MACH=y
+CONFIG_SND_SOC_AMD_RENOIR=y
+CONFIG_SND_SOC_AMD_RENOIR_MACH=y
+CONFIG_SND_SOC_AMD_VANGOGH_MACH=y
+CONFIG_SND_SOC_AMD_YC_MACH=y
+CONFIG_SND_SOC_AMD_LEGACY_MACH=y
+CONFIG_SND_SOC_AMD_SOF_MACH=y
+CONFIG_SND_SOC_AMD_SOF_SDW_MACH=y
+CONFIG_SND_SOC_AMD_LEGACY_SDW_MACH=y
+CONFIG_SND_SOC_AMD_CZ_DA7219MX98357_MACH=y
+CONFIG_SND_SOC_AMD_CZ_RT5645_MACH=y
+CONFIG_SND_SOC_AMD_ST_ES8336_MACH=y
+
 # The SOF platforms that are not one of the PCI IDs above: the ACPI
 # enumeration path, for a platform whose DSP is described by ACPI rather
 # than by a PCI ID this kernel knows.
@@ -1111,6 +1159,24 @@ CONFIG_INTEL_HID_EVENT=y
 CONFIG_INTEL_VBTN=y
 # s2idle on Ryzen laptops.
 CONFIG_AMD_PMC=y
+# AMD Zen platform support: sensor hub, thermal/cache/radio/platform-profile
+# drivers, and the AMD-TEE dependency chain PMF requires (all built in).
+CONFIG_AMD_NODE=y
+CONFIG_SENSORS_K10TEMP=y
+CONFIG_AMD_SFH_HID=y
+CONFIG_AMD_3D_VCACHE=y
+CONFIG_AMD_WBRF=y
+CONFIG_AMD_ISP_PLATFORM=y
+CONFIG_AMD_HFI=y
+CONFIG_AMD_HSMP_ACPI=y
+CONFIG_AMD_HSMP_PLAT=y
+CONFIG_TEE=y
+CONFIG_CRYPTO_DEV_CCP=y
+CONFIG_CRYPTO_DEV_CCP_DD=y
+CONFIG_CRYPTO_DEV_CCP_CRYPTO=y
+CONFIG_CRYPTO_DEV_SP_PSP=y
+CONFIG_AMDTEE=y
+CONFIG_AMD_PMF=y
 
 # ------------------------------------------ AMD laptop touchpad / GPIO ----
 # The touchpad did not exist on the AMD laptop: /sys/bus/hid/devices held only

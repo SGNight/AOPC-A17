@@ -3,7 +3,7 @@
 Upstream Mesa is pinned at **26.3.3** (the mirror's archive sha256 is
 `4bc4d2e6…` in `tools/sync-sources.sh`; its tree is byte-for-byte the official
 release tarball, whose own sha256 `36d5dd6f…` upstream publishes in the release
-notes), and the port carries **12** patches on top of it.
+notes), and the port carries **13** patches on top of it.
 
 ## Building Mesa (`./build.sh mesa`, BEFORE `android`)
 
@@ -35,7 +35,7 @@ versioned, the ~20 MB of `.so` gitignored).
 
 ## Patches
 
-The series is twelve patches, and the numbering is the series' own:
+The series is thirteen patches, and the numbering is the series' own:
 
 - `0001`: the PC's EGL — any KMS device, no DRM master, and the GPU that
   drives the display.
@@ -55,6 +55,7 @@ The series is twelve patches, and the numbering is the series' own:
   (see [19-gl-spoofing](19-gl-spoofing.md)).
 - `0011`: the shader cache is on by default on Android too.
 - `0012`: the drirc's own comments point at the patches that carry the work.
+- `0013`: the common per-app Vulkan identity options (including device type) are shared by ANV, RADV and NVK.
 - `patches/android/external/minigbm/0001–0012`: pc platform, virgl context,
   amdgpu dumb/GTT, simpledrm fallback, display-node selection, …
 - `frameworks/native` 0001: SurfaceFlinger composites on the display GPU
@@ -90,8 +91,8 @@ installed: a software Vulkan HAL makes every app that probes Vulkan succeed
 and then render in software, which is worse than having no Vulkan at all
 (the app falls back to OpenGL ES and renders on the real GPU).
 
-So **Vulkan on Android x86 needs Mesa**, and the port needs two of Mesa's
-Vulkan drivers (ANV and NVK) for the two vendors it can drive in Vulkan.
+So **Vulkan on Android x86 needs Mesa**, and the port needs three of Mesa's
+Vulkan drivers (ANV, NVK and RADV) for the vendors a PC can present.
 Zink is the other direction — GLES implemented on top of that same Vulkan
 driver — and it is what the `AOPC (Vulkan mode)` GRUB entry turns on.
 

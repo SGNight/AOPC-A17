@@ -1,0 +1,308 @@
+From e9c604ba178f7c809ed926152dd7239efcea1402 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Mon, 28 Dec 2026 18:05:34 +0530
+Subject: [PATCH] aopc: the Vulkan identity options are common to every driver
+
+The per-application Vulkan identity was Intel-only: the device type had no option at all, and the AMD and Nouveau drivers still reported their own vendor, device, driver id, driver version, driver name and driver info. Move those options into the common Vulkan drirc table, opt all three drivers in, and apply them in radv and nvk where the properties are built. A drirc may now name the device type as well as the other fields.
+---
+ src/amd/vulkan/radv_drirc_gen.py         |  7 +++
+ src/amd/vulkan/radv_physical_device.c    | 31 +++++++++----
+ src/intel/vulkan/anv_drirc_gen.py        | 58 +++---------------------
+ src/intel/vulkan/anv_physical_device.c   |  8 ++--
+ src/nouveau/vulkan/nvk_drirc_gen.py      |  6 +++
+ src/nouveau/vulkan/nvk_physical_device.c | 35 ++++++++++----
+ src/util/drirc_gen.py                    | 26 +++++++++++
+ 7 files changed, 99 insertions(+), 72 deletions(-)
+
+diff --git a/src/amd/vulkan/radv_drirc_gen.py b/src/amd/vulkan/radv_drirc_gen.py
+index 3b1267b..6f1ba31 100644
+--- a/src/amd/vulkan/radv_drirc_gen.py
++++ b/src/amd/vulkan/radv_drirc_gen.py
+@@ -7,6 +7,13 @@ import sys
+ 
+ VALID_COMMON_VK_OPTIONS = {
+     "force_vk_devicename",
++    "force_vk_vendor",
++    "force_vk_device_type",
++    "force_vk_device_id",
++    "force_vk_driver_id",
++    "force_vk_driver_version",
++    "force_vk_driver_name",
++    "force_vk_driver_info",
+     "vk_lower_terminate_to_discard",
+     "vk_require_etc2",
+     "vk_require_astc",
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+index dbc03c9..c3b8091 100644
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -1818,10 +1818,15 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+ #else
+       .apiVersion = pdev->info.gfx_level >= GFX8 ? RADV_API_VERSION : RADV_API_VERSION_1_3,
+ #endif
+-      .driverVersion = vk_get_driver_version(),
+-      .vendorID = ATI_VENDOR_ID,
+-      .deviceID = pdev->info.pci_id,
+-      .deviceType = device_type,
++      .driverVersion = pdev->drirc.debug.force_vk_driver_version != 0 ?
++                       (uint32_t)pdev->drirc.debug.force_vk_driver_version :
++                       vk_get_driver_version(),
++      .vendorID = pdev->drirc.debug.force_vk_vendor != 0 ?
++                  pdev->drirc.debug.force_vk_vendor : ATI_VENDOR_ID,
++      .deviceID = pdev->drirc.debug.force_vk_device_id != 0 ?
++                  pdev->drirc.debug.force_vk_device_id : pdev->info.pci_id,
++      .deviceType = pdev->drirc.debug.force_vk_device_type >= 0 ?
++                    (VkPhysicalDeviceType)pdev->drirc.debug.force_vk_device_type : device_type,
+       .maxImageDimension1D = pdev->image_props.max_dims.width,
+       .maxImageDimension2D = MIN2(pdev->image_props.max_dims.width, pdev->image_props.max_dims.height),
+       .maxImageDimension3D =
+@@ -1935,7 +1940,9 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+       .sparseResidencyStandard3DBlockShape = enable_sparse && pdev->info.has_sparse_image_standard_3d,
+ 
+       /* Vulkan 1.1 */
+-      .driverID = VK_DRIVER_ID_MESA_RADV,
++      .driverID = pdev->drirc.debug.force_vk_driver_id != 0 ?
++                  (VkDriverId)pdev->drirc.debug.force_vk_driver_id :
++                  VK_DRIVER_ID_MESA_RADV,
+       .deviceLUIDValid = false, /* The LUID is for Windows. */
+       .deviceNodeMask = 0,
+       .subgroupSize = RADV_SUBGROUP_SIZE,
+@@ -2424,9 +2431,17 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
+    memcpy(p->driverUUID, pdev->driver_uuid, VK_UUID_SIZE);
+    memset(p->deviceLUID, 0, VK_LUID_SIZE);
+ 
+-   snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE, "radv");
+-   snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "Mesa " PACKAGE_VERSION MESA_GIT_SHA1 "%s",
+-            radv_get_compiler_string(pdev));
++   if (strlen(pdev->drirc.debug.force_vk_driver_name) > 0) {
++      snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE, "%s", pdev->drirc.debug.force_vk_driver_name);
++   } else {
++      snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE, "radv");
++   }
++   if (strlen(pdev->drirc.debug.force_vk_driver_info) > 0) {
++      snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "%s", pdev->drirc.debug.force_vk_driver_info);
++   } else {
++      snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE, "Mesa " PACKAGE_VERSION MESA_GIT_SHA1 "%s",
++               radv_get_compiler_string(pdev));
++   }
+ 
+    p->conformanceVersion = (VkConformanceVersion){
+       .major = 1,
+diff --git a/src/intel/vulkan/anv_drirc_gen.py b/src/intel/vulkan/anv_drirc_gen.py
+index 6f2faa6..5f92343 100644
+--- a/src/intel/vulkan/anv_drirc_gen.py
++++ b/src/intel/vulkan/anv_drirc_gen.py
+@@ -8,6 +8,12 @@ import sys
+ VALID_COMMON_VK_OPTIONS = {
+     "force_vk_devicename",
+     "force_vk_vendor",
++    "force_vk_device_type",
++    "force_vk_device_id",
++    "force_vk_driver_id",
++    "force_vk_driver_version",
++    "force_vk_driver_name",
++    "force_vk_driver_info",
+     "vk_lower_terminate_to_discard",
+     "vk_require_astc",
+ }
+@@ -171,58 +177,6 @@ def declare_options(android_version):
+           "model ties it"),
+         B("anv_xe2_force_simd32_cs", False,
+           "Force this compute shader to dispatch at SIMD32 (Xe2+ only)"),
+-
+-        # AOPC: the identity the application is told about.
+-        #
+-        # A Vulkan application reads the GPU's identity out of six fields:
+-        # the vendor id and the device id (VkPhysicalDeviceProperties), the
+-        # driver id (VkPhysicalDeviceDriverProperties) and the device name,
+-        # the driver name and the driver info (the last two in the same
+-        # structure).  Upstream Mesa lets a drirc change two of them --
+-        # force_vk_vendor and force_vk_devicename are common Vulkan options and
+-        # are already declared -- and the other four are this driver's own and
+-        # were set unconditionally.
+-        #
+-        # These four are the rest of the identity, and they are per
+-        # application like every other drirc option: the option is read for
+-        # the application that opened the device, so an application the drirc
+-        # does not name is told the real driver.
+-        #
+-        # The values are the ones a real Qualcomm driver reports, so a drirc
+-        # that names them gives an application the same answer a phone gives:
+-        #
+-        #     deviceName = Adreno (TM) 740
+-        #     vendorID   = 0x5143
+-        #     deviceID   = 0x43050a01
+-        #     driverID   = VK_DRIVER_ID_QUALCOMM_PROPRIETARY (8)
+-        #     driverName = Qualcomm Technologies Inc.\nAdreno Vulkan Driver
+-        #     driverInfo = Driver Build: ..., ...\nDate: ...\n...
+-        #
+-        # The apiVersion is NOT one of them and is deliberately not an option:
+-        # it is not an identity but a promise about what the driver can do,
+-        # and the instance's own version is a different call
+-        # (vkEnumerateInstanceVersion), so a device that claims 1.1 while the
+-        # instance says 1.4 is a mismatch an application can see.
+-        S("force_vk_driver_name", None,
+-          "Replace the name of the Vulkan driver the application is told about.",
+-          c_name="force_vk_driver_name"),
+-        S("force_vk_driver_info", None,
+-          "Replace the Vulkan driver's build information the application is told about.",
+-          c_name="force_vk_driver_info"),
+-        I("force_vk_device_id", 0, 0, 2147483647,
+-          "Replace the device id the application is told about.",
+-          c_name="force_vk_device_id"),
+-        I("force_vk_driver_id", 0, 0, 2147483647,
+-          "Replace the Vulkan driver id the application is told about.",
+-          c_name="force_vk_driver_id"),
+-        # The driver version is the seventh field, and it is the loudest one:
+-        # Mesa's is the Mesa version (26.3.1), which an application can read
+-        # as a version number and nothing else.  It is a uint64 in the option
+-        # because a Qualcomm driver's version has its top bit set -- 512.576.53
+-        # is 0x802A4035 -- and a signed int would make it negative.
+-        U64("force_vk_driver_version", 0, 0, 4294967295,
+-          "Replace the Vulkan driver version the application is told about.",
+-          c_name="force_vk_driver_version"),
+     ]
+ 
+     perf_options = [
+diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
+index 4659657..2cdbdfd 100644
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -1636,9 +1636,11 @@ get_properties(const struct anv_physical_device *pdevice,
+       .deviceID = pdevice->drirc.debug.force_vk_device_id != 0 ?
+                   pdevice->drirc.debug.force_vk_device_id :
+                   pdevice->info.pci_device_id,
+-      .deviceType = pdevice->info.has_local_mem ?
+-                    VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU :
+-                    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
++      .deviceType = pdevice->drirc.debug.force_vk_device_type >= 0 ?
++                    (VkPhysicalDeviceType)pdevice->drirc.debug.force_vk_device_type :
++                    (pdevice->info.has_local_mem ?
++                     VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU :
++                     VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU),
+ 
+       /* Limits: */
+       .maxImageDimension1D                      = (1 << 14),
+diff --git a/src/nouveau/vulkan/nvk_drirc_gen.py b/src/nouveau/vulkan/nvk_drirc_gen.py
+index f6dc8a6..b660484 100644
+--- a/src/nouveau/vulkan/nvk_drirc_gen.py
++++ b/src/nouveau/vulkan/nvk_drirc_gen.py
+@@ -8,6 +8,12 @@ import sys
+ VALID_COMMON_VK_OPTIONS = {
+     "force_vk_devicename",
+     "force_vk_vendor",
++    "force_vk_device_type",
++    "force_vk_device_id",
++    "force_vk_driver_id",
++    "force_vk_driver_version",
++    "force_vk_driver_name",
++    "force_vk_driver_info",
+     "vk_zero_vram",
+     "heap_memory_percent",
+ }
+diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
+index 17a0dd2..28d00ec 100644
+--- a/src/nouveau/vulkan/nvk_physical_device.c
++++ b/src/nouveau/vulkan/nvk_physical_device.c
+@@ -876,13 +876,18 @@ nvk_get_device_properties(const struct nvk_instance *instance,
+ 
+    *properties = (struct vk_properties) {
+       .apiVersion = nvk_get_vk_version(info),
+-      .driverVersion = vk_get_driver_version(),
++      .driverVersion = instance->drirc.debug.force_vk_driver_version != 0 ?
++                       (uint32_t)instance->drirc.debug.force_vk_driver_version :
++                       vk_get_driver_version(),
+       .vendorID = instance->drirc.debug.force_vk_vendor != 0 ?
+                   instance->drirc.debug.force_vk_vendor : NVIDIA_VENDOR_ID,
+-      .deviceID = info->device_id,
+-      .deviceType = info->type == NV_DEVICE_TYPE_DIS ?
+-                    VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU :
+-                    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
++      .deviceID = instance->drirc.debug.force_vk_device_id != 0 ?
++                  instance->drirc.debug.force_vk_device_id : info->device_id,
++      .deviceType = instance->drirc.debug.force_vk_device_type >= 0 ?
++                    (VkPhysicalDeviceType)instance->drirc.debug.force_vk_device_type :
++                    (info->type == NV_DEVICE_TYPE_DIS ?
++                     VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU :
++                     VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU),
+ 
+       /* Vulkan 1.0 limits */
+       .maxImageDimension1D = nvk_image_max_dimension(info, VK_IMAGE_TYPE_1D),
+@@ -1037,7 +1042,9 @@ nvk_get_device_properties(const struct nvk_instance *instance,
+                                       VK_RESOLVE_MODE_MAX_BIT,
+       .independentResolveNone = true,
+       .independentResolve = true,
+-      .driverID = VK_DRIVER_ID_MESA_NVK,
++      .driverID = instance->drirc.debug.force_vk_driver_id != 0 ?
++                  (VkDriverId)instance->drirc.debug.force_vk_driver_id :
++                  VK_DRIVER_ID_MESA_NVK,
+       .conformanceVersion =
+          nvk_is_conformant(info) ? (VkConformanceVersion) { 1, 4, 3, 0 }
+                                  : (VkConformanceVersion) { 0, 0, 0, 0 },
+@@ -1435,9 +1442,19 @@ nvk_get_device_properties(const struct nvk_instance *instance,
+    STATIC_ASSERT(sizeof(instance->driver_build_sha) >= VK_UUID_SIZE);
+    memcpy(properties->driverUUID, instance->driver_build_sha, VK_UUID_SIZE);
+ 
+-   snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "NVK");
+-   snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
++   if (strlen(instance->drirc.debug.force_vk_driver_name) > 0) {
++      snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE,
++               "%s", instance->drirc.debug.force_vk_driver_name);
++   } else {
++      snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "NVK");
++   }
++   if (strlen(instance->drirc.debug.force_vk_driver_info) > 0) {
++      snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
++               "%s", instance->drirc.debug.force_vk_driver_info);
++   } else {
++      snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
++               "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
++   }
+ }
+ 
+ static void
+diff --git a/src/util/drirc_gen.py b/src/util/drirc_gen.py
+index b1d79fc..2df1890 100644
+--- a/src/util/drirc_gen.py
++++ b/src/util/drirc_gen.py
+@@ -358,6 +358,7 @@ def add_common_vk_options(debug_options, features_options, misc_options, valid_o
+     I = DrircInt
+     F = DrircFloat
+     S = DrircString
++    U64 = DrircUint64
+ 
+     if defaults is None:
+         defaults = {}
+@@ -369,6 +370,31 @@ def add_common_vk_options(debug_options, features_options, misc_options, valid_o
+         S("force_vk_devicename", defaults.get("force_vk_devicename", None),
+           "Override Vulkan deviceName.",
+           c_name="force_vk_devicename"),
++        # AOPC: the rest of the per-application Vulkan identity.  An
++        # application reads the device type, device id, driver id, driver
++        # version and the driver name/info strings out of the physical device
++        # properties; a drirc may name all of them for the application that
++        # opened the device.  The values a real driver reports are the only
++        # ones that belong in a drirc: these options replace identity fields,
++        # they do not add capabilities.
++        I("force_vk_device_type", defaults.get("force_vk_device_type", -1), -1, 4,
++          "Override VkPhysicalDeviceProperties.deviceType",
++          c_name="force_vk_device_type"),
++        I("force_vk_device_id", defaults.get("force_vk_device_id", 0), 0, 2147483647,
++          "Override GPU device id",
++          c_name="force_vk_device_id"),
++        I("force_vk_driver_id", defaults.get("force_vk_driver_id", 0), 0, 2147483647,
++          "Override Vulkan driver id",
++          c_name="force_vk_driver_id"),
++        U64("force_vk_driver_version", defaults.get("force_vk_driver_version", 0), 0, 4294967295,
++          "Override Vulkan driver version",
++          c_name="force_vk_driver_version"),
++        S("force_vk_driver_name", defaults.get("force_vk_driver_name", None),
++          "Override Vulkan driverName",
++          c_name="force_vk_driver_name"),
++        S("force_vk_driver_info", defaults.get("force_vk_driver_info", None),
++          "Override Vulkan driverInfo",
++          c_name="force_vk_driver_info"),
+         B("vk_lower_terminate_to_discard", defaults.get("vk_lower_terminate_to_discard", False),
+           "Lower terminate to discard (which is implicitly demote)",
+           c_name="lower_terminate_to_discard"),

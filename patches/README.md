@@ -37,7 +37,7 @@ spells it, so:
 | `patches/android/build/soong/` | `android_17/build/soong` | 3 |
 | `patches/android/cts/` | `android_17/cts` | 1 |
 | `patches/android/external/libdrm/` | `android_17/external/libdrm` | 1 |
-| `patches/android/external/mesa3d/` | `android_17/external/mesa3d` (Mesa 26.3.3) | 12 |
+| `patches/android/external/mesa3d/` | `android_17/external/mesa3d` (Mesa 26.3.3) | 13 |
 | `patches/android/external/minigbm/` | `android_17/external/minigbm` | 6 |
 | `patches/android/frameworks/base/` | `android_17/frameworks/base` | 35 |
 | `patches/android/frameworks/native/` | `android_17/frameworks/native` | 20 |
@@ -48,12 +48,12 @@ spells it, so:
 | `patches/android/system/core/` | `android_17/system/core` | 1 |
 | `patches/android/system/sepolicy/` | `android_17/system/sepolicy` | 1 |
 | `patches/android/system/vold/` | `android_17/system/vold` | 1 |
-| `patches/linux/` | `linux/` (mainline v7.3.11) | 21 |
+| `patches/linux/` | `linux/` (mainline v7.3.11) | 23 |
 | `patches/libnb/` | `android_17/device/aopc/aopc/libnb` (base v0.3.0) | 23 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| **Total** | | **147** |
+| **Total** | | **150** |
 
-(`102` Android patches across 18 projects, `21` kernel patches, `23` libnb
+(`103` Android patches across 18 projects, `23` kernel patches, `23` libnb
 patches, and `1` GRUB patch.)
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -143,7 +143,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 
 ## Current series
 
-### `linux/` (21 patches — mainline `v7.3.11`)
+### `linux/` (23 patches — mainline `v7.3.11`)
 
 - `0001` — `drm/virtio`: accept `ABGR8888` and `XBGR8888` framebuffers
 - `0002` — `firmware_loader`: default fallback timeout to 5s instead of 60s
@@ -166,6 +166,8 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 - `0030` — `fs`: serve phone `/proc/cpuinfo` to armed apps
 - `0031` — `net/unix`: hide `adbd`'s socket from armed apps
 - `0032` — `aopc`: default static boot flags on in the kernel
+- `0033` — `drm/xe`: build display support into the built-in driver
+- `0034` — `drm/xe`: map Crescent Island and Nova Lake-P firmware
 
 ### `libnb/` (23 patches — base `v0.3.0`)
 
@@ -197,7 +199,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 
 - `0001` — `gfxmenu`: do not present the cleared screen before repaint
 
-### `android/` (101 patches across 18 projects)
+### `android/` (103 patches across 18 projects)
 
 - **`art/` (3):** `0001` `loadLibraryExt` fallback for native bridge; `0002` app-ABI naming for install artifacts; `0003` drop unused `this` capture in app-ISA test lambda (`-Werror`).
 - **`bionic/` (3):** `0001` identity table, cores, enumeration, and CPU file; `0002` per-process property area for armed apps; `0003` UID-based arming and port guest CPU file.
@@ -206,7 +208,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 - **`build/soong/` (3):** `0001` release slot uses release number; `0002` forward `GOMEMLIMIT` / `GOGC` into `soong_build`; `0003` the build writes the port's own `ro.build.description`, on one line.
 - **`cts/` (1):** `0001` platform codename theme assets.
 - **`external/libdrm/` (1):** `0001` Android build glue for `libdrm` 2.4.134.
-- **`external/mesa3d/` (12 — Mesa 26.3.3):** `0001` PC EGL (any KMS device, no DRM master, display GPU); `0002` `softpipe` dmabuf import; `0003` `nouveau` display target & pushbuf dump; `0004` `zink` dma-buf plane offset; `0005` read app name out of Android; `0006` vendor meson subprojects for offline build; `0007` drop NDK `Android.mk` glue; `0008` Soong conversion for Mesa 26.3.3; `0009` `zink` survive missing validation layer; `0010` per-app identity in `drirc`; `0011` enable shader cache by default on Android; `0012` update `drirc` comments to match folded patch numbers.
+- **`external/mesa3d/` (13 — Mesa 26.3.3):** `0001` PC EGL (any KMS device, no DRM master, display GPU); `0002` `softpipe` dmabuf import; `0003` `nouveau` display target & pushbuf dump; `0004` `zink` dma-buf plane offset; `0005` read app name out of Android; `0006` vendor meson subprojects for offline build; `0007` drop NDK `Android.mk` glue; `0008` Soong conversion for Mesa 26.3.3; `0009` `zink` survive missing validation layer; `0010` per-app identity in `drirc`; `0011` enable shader cache by default on Android; `0012` update `drirc` comments to match folded patch numbers; `0013` share the Vulkan identity options across Intel, AMD and Nouveau drivers.
 - **`external/minigbm/` (6):** `0001` linear-only `pc` platform & virgl context first; `0002` dumb-buffer backend for `amdgpu` and `simpledrm`; `0003` DRM node selection logging and connected-connector preference; `0004` AMD `GEM_MMAP`, GTT allocation, 256-byte stride; `0005` vendor naming for gralloc and library; `0006` the allocator service declares its AIDL interface, so init can start it on demand.
 - **`frameworks/base/` (35):**
   - Shell, lock screen & desktop: `0001` desktop shell/keys & `sys.aopc.keyguard_shown`; `0002` empty top bar & stock `QSTiles`; `0005` macOS-style lock screen; `0007` desktop windows/caption/policy; `0008` unlock hint above padlock; `0009` switchable stock top bar/shade; `0010` opt-in console warning; `0011` lock-screen pull-down opens Action Center; `0012` default second display `POSITION_RIGHT`; `0014` `aapt2` knows platform name; `0015` insets leash returns source; `0019` shell panels survive immersive apps; `0020` white-fill cursor palette; `0021` null-return on bitmap OOM; `0022` macOS default wallpaper; `0024` UI patch audit for r2; `0025` boot message font map; `0026` padlock content-scope alpha; `0027` single date & notification column on lock screen; `0028` ICU context for lock-screen date; `0030` shade window sized by state; `0031` attach stock top bar only when window succeeded; `0032` retry boot message after failure; `0034` notification column cap scoped to lock screen; `0035` expose Alarm QS tile.

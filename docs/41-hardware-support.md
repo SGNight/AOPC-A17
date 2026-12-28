@@ -44,6 +44,13 @@ a working driver).
 | Alder Lake laptop | The generation between the two above |
 | AMD Ryzen laptop | An **MT7922** radio, a SYNA3115 touchpad, a CS35L41 on **I2C** |
 
+The added **Intel Xe** driver path (Lunar Lake, Battlemage, Panther Lake,
+Wildcat Lake, Nova Lake, plus the force-probed ATS-M/Crescent Island/Nova
+Lake-P IDs, with their GUC/GSC firmware mapped in patch `0034` to the
+linux-firmware blobs) and the additional **AMD Zen** platform/audio options are built
+into the image but have not yet been booted on hardware in this tree; treat
+them as built, not measured.
+
 The AMD laptop is the important row: it is the machine that forced the
 fragment to stop being "whatever the Intel laptop needed" and start being the
 distro answer — every vendor a PC actually ships, the way Ubuntu's generic
@@ -233,6 +240,16 @@ setting, which is what makes "one image for every x86 machine" work.
 | NVIDIA Turing and newer | `nouveau` | `NVK` | **zink** | **yes** |
 | virtio-gpu (QEMU) | `virgl` | none | native | no |
 | no driver at all | `softpipe` | none | software | no |
+
+The **kernel** side matches the same table: `i915` binds Intel Gen8–12 (Tiger
+Lake through Meteor Lake/Arrow Lake), `xe` binds Xe/Xe2/Xe3 (Lunar Lake,
+Battlemage, Panther Lake, Wildcat Lake, Nova Lake) and force-probes the Xe-only
+pre-release IDs ATS-M, Crescent Island and Nova Lake-P; both Intel drivers
+build display support built-in (patch `0033`). `amdgpu` covers GCN and newer
+(with `SI`/`CIK` enabled for older GCN parts), `radeon` covers pre-GCN. Firmware
+comes from `gpufw.img` (full compressed `i915`, `xe`, `amdgpu`, `radeon` and
+`nvidia` trees in the second initrd), with the measured inline set also in
+`CONFIG_EXTRA_FIRMWARE`.
 
 Two rows in that table are gaps, and they should be read as gaps:
 

@@ -19,7 +19,7 @@ the two disagree, `AGENTS.md` and the scripts win — see
 |---|---|---|
 | 0 | Baseline (AOSP sync, kernel clone, host deps) | ✅ done |
 | 1 | Cuttlefish reference build | ⏭️ **skipped by design** — the target was real hardware from the start |
-| 2 | Kernel (config, patches, firmware) | ✅ done — v7.3.11, 20 patches |
+| 2 | Kernel (config, patches, firmware) | ✅ done — v7.3.11, 23 patches |
 | 3 | Device target, boot to shell | ✅ done |
 | 4 | Boot to UI (SwiftShader first) | ✅ done, then superseded by Mesa GLES on the Intel GPU |
 | 5 | minigbm + Intel GPU | ✅ done — `iris` builds and runs on hardware |
@@ -206,8 +206,8 @@ What it needs instead is **GSP firmware**. From Turing onward, display and
 memory init live behind the GPU System Processor, and nouveau drives them by
 handing it signed firmware. Without that the driver binds and then cannot
 light a display — which reads as a nouveau bug and is not one. The blobs are
-tens of MB per generation, so they go through the userspace firmware helper
-already enabled for wifi, not `CONFIG_EXTRA_FIRMWARE`.
+tens of MB per generation, so they are packed compressed into `gpufw.img` and
+passed as a second initrd, not linked through `CONFIG_EXTRA_FIRMWARE`.
 
 Expect NVIDIA to be **slower than AMD**, not equal. nouveau cannot reclock
 most cards, so the GPU may sit at boot clocks. That is a driver limitation,

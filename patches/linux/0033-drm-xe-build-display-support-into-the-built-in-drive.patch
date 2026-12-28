@@ -1,0 +1,108 @@
+From e0cb71435d6a5c5675219efbafb8a2a92f9164f4 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Mon, 28 Dec 2026 18:02:00 +0530
+Subject: [PATCH] drm/xe: build display support into the built-in driver
+
+The port has no module loading: DRM_XE is built-in, but upstream's DRM_XE_DISPLAY depends on DRM_XE=m because xe and i915 compile the same display sources and would collide when both are built-in.
+
+Allow DRM_XE_DISPLAY with DRM_XE=y and link the display objects into one relocatable composite, localizing every symbol except the xe_display_* entry points. This keeps one kernel carrying both Intel drivers.
+---
+ drivers/gpu/drm/xe/Kconfig  |  2 +-
+ drivers/gpu/drm/xe/Makefile | 38 +++++++++++++++++++++++++++++++------
+ 2 files changed, 33 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/xe/Kconfig b/drivers/gpu/drm/xe/Kconfig
+index 64bbfa88b27a..e8a5f097965a 100644
+--- a/drivers/gpu/drm/xe/Kconfig
++++ b/drivers/gpu/drm/xe/Kconfig
+@@ -55,7 +55,7 @@ config DRM_XE
+ 
+ config DRM_XE_DISPLAY
+ 	bool "Enable display support"
+-	depends on DRM_XE && DRM_XE=m && HAS_IOPORT
++	depends on DRM_XE && HAS_IOPORT
+ 	select FB_IOMEM_HELPERS if DRM_FBDEV_EMULATION
+ 	select I2C
+ 	select I2C_ALGOBIT
+diff --git a/drivers/gpu/drm/xe/Makefile b/drivers/gpu/drm/xe/Makefile
+index c92468cb9b89..7a8023cb5e1d 100644
+--- a/drivers/gpu/drm/xe/Makefile
++++ b/drivers/gpu/drm/xe/Makefile
+@@ -218,7 +218,7 @@ $(obj)/i915-display/%.o: $(srctree)/drivers/gpu/drm/i915/display/%.c FORCE
+ 	$(call if_changed_rule,cc_o_c)
+ 
+ # Display code specific to xe
+-xe-$(CONFIG_DRM_XE_DISPLAY) += \
++xe_display_objs := \
+ 	display/xe_display.o \
+ 	display/xe_display_bo.o \
+ 	display/xe_display_pcode.o \
+@@ -234,7 +234,7 @@ xe-$(CONFIG_DRM_XE_DISPLAY) += \
+ 	display/xe_tdf.o
+ 
+ # Display code shared with i915
+-xe-$(CONFIG_DRM_XE_DISPLAY) += \
++xe_display_objs += \
+ 	i915-display/icl_dsi.o \
+ 	i915-display/intel_alpm.o \
+ 	i915-display/intel_atomic.o \
+@@ -344,13 +344,13 @@ xe-$(CONFIG_DRM_XE_DISPLAY) += \
+ 	i915-display/vlv_sideband.o
+ 
+ ifeq ($(CONFIG_ACPI),y)
+-	xe-$(CONFIG_DRM_XE_DISPLAY) += \
++	xe_display_objs += \
+ 		i915-display/intel_acpi.o \
+ 		i915-display/intel_opregion.o
+ endif
+ 
+ ifeq ($(CONFIG_DRM_FBDEV_EMULATION),y)
+-	xe-$(CONFIG_DRM_XE_DISPLAY) += i915-display/intel_fbdev.o
++	xe_display_objs += i915-display/intel_fbdev.o
+ endif
+ 
+ ifeq ($(CONFIG_DEBUG_FS),y)
+@@ -365,15 +365,41 @@ ifeq ($(CONFIG_DEBUG_FS),y)
+ 
+ 	xe-$(CONFIG_PCI_IOV) += xe_gt_sriov_pf_debugfs.o
+ 
+-	xe-$(CONFIG_DRM_XE_DISPLAY) += \
++	xe_display_objs += \
+ 		i915-display/intel_display_debugfs.o \
+ 		i915-display/intel_display_debugfs_params.o \
+ 		i915-display/intel_pipe_crc.o
+ endif
+ 
+-xe-$(CONFIG_DRM_XE_DP_TUNNEL) += \
++xe_display_objs-$(CONFIG_DRM_XE_DP_TUNNEL) += \
+ 	i915-display/intel_dp_tunnel.o
+ 
++# Display code is compiled from the same sources as i915's copy. When both
++# drivers are built in, the shared code's global symbols collide. ld -r gives
++# xe one composite object and objcopy localizes every object's internals except
++# the xe_display_* entry points the rest of xe calls.
++ifeq ($(CONFIG_DRM_XE_DISPLAY),y)
++xe-y += xe-display.o
++xe_display_objs += $(xe_display_objs-$(CONFIG_DRM_XE_DP_TUNNEL))
++targets += $(xe_display_objs)
++xe_display_objs := $(addprefix $(obj)/, $(xe_display_objs))
++$(xe_display_objs): private part-of-builtin := $(if $(filter y,$(CONFIG_DRM_XE)),y)
++$(xe_display_objs): private part-of-module := $(if $(filter m,$(CONFIG_DRM_XE)),y)
++$(xe_display_objs): private modname := xe
++$(xe_display_objs): $(obj)/generated/xe_wa_oob.h $(obj)/generated/xe_device_wa_oob.h
++
++quiet_cmd_ld_xe_display = LD      $@
++      cmd_ld_xe_display = \
++	$(LD) $(ld_flags) -r -o $@.raw $(xe_display_objs) && \
++	$(NM) -g --defined-only $@.raw | \
++		$(AWK) '$$2 ~ /^[A-Z]$$/ && $$3 ~ /^(__pfx_)?xe_display_/ {print $$3}' > $@.keep && \
++	$(OBJCOPY) --keep-global-symbols=$@.keep $@.raw $@ && \
++	rm -f $@.raw $@.keep
++
++$(obj)/xe-display.o: $(xe_display_objs) FORCE
++	$(call if_changed,ld_xe_display)
++endif
++
+ obj-$(CONFIG_DRM_XE) += xe.o
+ obj-$(CONFIG_DRM_XE_KUNIT_TEST) += tests/
+ ifeq ($(CONFIG_DRM_XE_DISPLAY),y)
