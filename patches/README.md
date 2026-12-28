@@ -143,7 +143,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 
 ## Current series
 
-### `linux/` (23 patches — mainline `v7.3.11`)
+### `linux/` (24 patches — mainline `v7.3.11`)
 
 - `0001` — `drm/virtio`: accept `ABGR8888` and `XBGR8888` framebuffers
 - `0002` — `firmware_loader`: default fallback timeout to 5s instead of 60s
@@ -168,6 +168,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 - `0032` — `aopc`: default static boot flags on in the kernel
 - `0033` — `drm/xe`: build display support into the built-in driver
 - `0034` — `drm/xe`: map Crescent Island and Nova Lake-P firmware
+- `0035` — `tracing`: default BPF event attachment off for the port
 
 ### `libnb/` (23 patches — base `v0.3.0`)
 

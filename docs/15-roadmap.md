@@ -19,7 +19,7 @@ the two disagree, `AGENTS.md` and the scripts win — see
 |---|---|---|
 | 0 | Baseline (AOSP sync, kernel clone, host deps) | ✅ done |
 | 1 | Cuttlefish reference build | ⏭️ **skipped by design** — the target was real hardware from the start |
-| 2 | Kernel (config, patches, firmware) | ✅ done — v7.3.11, 23 patches |
+| 2 | Kernel (config, patches, firmware) | ✅ done — v7.3.11, 24 patches |
 | 3 | Device target, boot to shell | ✅ done |
 | 4 | Boot to UI (SwiftShader first) | ✅ done, then superseded by Mesa GLES on the Intel GPU |
 | 5 | minigbm + Intel GPU | ✅ done — `iris` builds and runs on hardware |

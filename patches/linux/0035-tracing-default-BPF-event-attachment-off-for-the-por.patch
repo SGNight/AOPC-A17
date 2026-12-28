@@ -1,0 +1,21 @@
+From eef0a74852f6976da2aad62e7ef63544cd51624f Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Mon, 28 Dec 2026 19:19:09 +0530
+Subject: [PATCH 35/35] tracing: default BPF event attachment off for the port
+
+---
+ kernel/trace/Kconfig | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/kernel/trace/Kconfig b/kernel/trace/Kconfig
+index 6587450cfcd1..f7441b703a39 100644
+--- a/kernel/trace/Kconfig
++++ b/kernel/trace/Kconfig
+@@ -866,7 +866,6 @@ config BPF_EVENTS
+ 	depends on BPF_SYSCALL
+ 	depends on (KPROBE_EVENTS || UPROBE_EVENTS) && PERF_EVENTS
+ 	bool
+-	default y
+ 	help
+ 	  This allows the user to attach BPF programs to kprobe, uprobe, and
+ 	  tracepoint events.

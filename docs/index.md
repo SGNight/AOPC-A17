@@ -5,7 +5,7 @@ The LLM maintains these pages; humans and agents read them. Sources:
 `ARCHITECTURE_SPEC.md`, `AGENTS.md`, `patches/README.md`, `tools/*.sh`,
 `./build.sh` (the executable truth — it outranks every doc when in doubt).
 
-Live configuration: mainline kernel **v7.3.11** + 23 patches (KernelSU built in),
+Live configuration: mainline kernel **v7.3.11** + 24 patches (KernelSU built in),
 **Mesa 26.3.3**, adb over TCP on guest port **33445** (the host IP moves — use
 `tools/port-device.sh`).
 

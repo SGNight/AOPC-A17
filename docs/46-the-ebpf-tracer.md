@@ -5,6 +5,11 @@ The port's second syscall tracer: an **eBPF program** and a small static user si
 **invisible** to the app the way the port's own kernel tracer is — and, unlike that one, it
 needs no reboot.
 
+> **Status since 2026-12-28:** the kernel is built without `CONFIG_BPF_EVENTS`, so this
+> tracer cannot attach to pre-existing tracepoints on current images. Stock ftrace and
+> `perf_event` remain for Android Perfetto; the measurements below were taken on the
+> 2026-12-14 kernel.
+
 ## Why it exists
 
 The port already has a syscall tracer: `kernel/aopc_trace.c`, a kprobe on the syscall

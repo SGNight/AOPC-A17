@@ -583,6 +583,13 @@ CONFIG_IFB=y
 list is long, the failure mode is obscure, and `xt_quota2` is the only entry
 you cannot satisfy on mainline.
 
+Kernel tracing keeps stock `CONFIG_FTRACE`, `CONFIG_TRACEPOINTS` and
+`CONFIG_PERF_EVENTS` for Android Perfetto, but not eBPF event attachment:
+`config/aopc.fragment` sets `# CONFIG_BPF_EVENTS is not set` and
+`patches/linux/0035` removes `BPF_EVENTS`' `default y`. `CONFIG_BPF_SYSCALL`,
+`CONFIG_BPF_JIT` and `CONFIG_CGROUP_BPF` stay because Android's `netd` uses
+them.
+
 ### 5.7 Graphics — Intel and AMD in one kernel
 
 All confirmed present in 7.2. Build **both vendors in**; runtime PCI-ID

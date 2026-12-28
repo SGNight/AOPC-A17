@@ -10604,3 +10604,8 @@ The running kernel still carries the bug.
 
 - **Checked.** `bash -n tools/mkdisk.sh tools/fetch-firmware.sh`; `./tools/precheck.sh` clean; `./tools/check-patch-series.sh` every series lands; `aopc-spoof/tools/check-drift.sh` agree; `tools/fetch-firmware.sh --check` all 27 blobs match; `git diff --check -- . ':(exclude)patches'` clean; all three Mesa drirc generators still emit the eight options.
 - **Not claimed:** that an image was assembled or any hardware was booted with these changes.
+
+## [2026-12-28] port | **the kernel keeps stock ftrace and Android Perfetto, with eBPF event attachment off** | *`config/aopc.fragment` sets `# CONFIG_BPF_EVENTS is not set` and `patches/linux/0035-tracing-default-BPF-event-attachment-off-for-the-por.patch` removes `BPF_EVENTS`' `default y` so `olddefconfig` cannot turn it back on. `CONFIG_BPF_SYSCALL`, `CONFIG_BPF_JIT` and `CONFIG_CGROUP_BPF` stay because Android's `netd` uses them; `CONFIG_FTRACE`, `CONFIG_TRACING`, `CONFIG_TRACEPOINTS`, `CONFIG_PERF_EVENTS`, `CONFIG_KPROBE_EVENTS` and `CONFIG_UPROBE_EVENTS` stay for stock ftrace and Android Perfetto. With `BPF_EVENTS` off, the `__bpf_trace_*` callbacks that collided between the built-in i915 and xe display objects are gone, so the kernel also builds its BTF and `resolve_btfids` cleanly.*
+
+- **Checked.** `JOBS=16 ./build.sh kernel` — `Kernel: arch/x86/boot/bzImage is ready (#131)`, `resolve_btfids` clean; `linux/.config` has no `CONFIG_BPF_EVENTS`; `./tools/check-patch-series.sh` lands every series on the tree; `./tools/precheck.sh` clean (13 warn).
+- **Not claimed:** that the Android/image rebuild has finished or that a port has booted with the kernel; the Android build was started after the kernel build.
