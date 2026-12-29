@@ -48,12 +48,12 @@ spells it, so:
 | `patches/android/system/core/` | `android_17/system/core` | 1 |
 | `patches/android/system/sepolicy/` | `android_17/system/sepolicy` | 1 |
 | `patches/android/system/vold/` | `android_17/system/vold` | 1 |
-| `patches/linux/` | `linux/` (mainline v7.3.11) | 23 |
+| `patches/linux/` | `linux/` (mainline v7.3.11) | 24 |
 | `patches/libnb/` | `android_17/device/aopc/aopc/libnb` (base v0.3.0) | 23 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| **Total** | | **150** |
+| **Total** | | **151** |
 
-(`103` Android patches across 18 projects, `23` kernel patches, `23` libnb
+(`103` Android patches across 18 projects, `24` kernel patches, `23` libnb
 patches, and `1` GRUB patch.)
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -143,7 +143,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 
 ## Current series
 
-### `linux/` (23 patches — mainline `v7.3.11`)
+### `linux/` (24 patches — mainline `v7.3.11`)
 
 - `0001` — `drm/virtio`: accept `ABGR8888` and `XBGR8888` framebuffers
 - `0002` — `firmware_loader`: default fallback timeout to 5s instead of 60s
@@ -168,6 +168,7 @@ fetched after the patches, and its check reads `libnb`'s patch table.
 - `0032` — `aopc`: default static boot flags on in the kernel
 - `0033` — `drm/xe`: build display support into the built-in driver
 - `0034` — `drm/xe`: map Crescent Island and Nova Lake-P firmware
+- `0035` — `platform/x86/ideapad-laptop`: ignore bogus EC rfkill state on Legion Pro 5 16IRX9 (83DF)
 
 ### `libnb/` (23 patches — base `v0.3.0`)
 
