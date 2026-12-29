@@ -1,0 +1,41 @@
+From 99aa57d6f9a3ffa8bb0815cc727413a3eeccdb43 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Tue, 29 Dec 2026 21:45:35 +0100
+Subject: [PATCH] runtime: supply ARM64 direct-jump patcher for AOSP 17 r2
+
+AOSP 17 r2 added berberis_entry_PatchDirectJump and references berberis_PatchDirectJump from cpu_emulation_library_x86_64.cc, with the implementation in cpu_emulation/translator/all_to_x86_64/patch_direct_jump.cc.  The ARM64 runtime module did not compile that source and its translator did not export TranslateRegionAtFirstGear.  Reuse the translator filegroup in libberberis_runtime_arm64 and add the first-gear wrapper.
+
+Change-Id: Id424611987d4115fa40f434e446a2d2e2f7fc749
+---
+ runtime/arm64/Android.bp           | 1 +
+ runtime/arm64/translator_x86_64.cc | 5 +++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/runtime/arm64/Android.bp b/runtime/arm64/Android.bp
+index bf8471cb..ddb56ad2 100644
+--- a/runtime/arm64/Android.bp
++++ b/runtime/arm64/Android.bp
+@@ -32,6 +32,7 @@ cc_library_static {
+         x86_64: {
+             srcs: [
+                 "translator_x86_64.cc",
++                ":libberberis_translator_all_to_x86_64_srcs",
+             ],
+             header_libs: [
+                 "libberberis_heavy_optimizer_arm64_headers",
+diff --git a/runtime/arm64/translator_x86_64.cc b/runtime/arm64/translator_x86_64.cc
+index 823a9a38..99b63403 100644
+--- a/runtime/arm64/translator_x86_64.cc
++++ b/runtime/arm64/translator_x86_64.cc
+@@ -350,6 +350,11 @@ void TranslateRegion(GuestAddr pc) {
+   }
+ }
+ 
++// A wrapper to export the template function for direct-jump patching.
++void TranslateRegionAtFirstGear(GuestAddr pc) {
++  TranslateRegion<TranslationGear::kFirst>(pc);
++}
++
+ // ATTENTION: This symbol gets called directly, without PLT. To keep text
+ // sharable we should prevent preemption of this symbol, so do not export it!
+ extern "C" __attribute__((used, __visibility__("hidden"))) void berberis_HandleNotTranslated(

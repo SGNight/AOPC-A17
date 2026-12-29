@@ -10974,3 +10974,11 @@ at **L3**.
 - **Fix.** Added `libberberis_cpu_emulation_library_arm_or_arm64` to `libberberis_runtime_arm64`'s `whole_static_libs` (the module compiles `cpu_emulation_library_x86_64.cc` and `host_entries.cc` against the ARM64 guest state via `berberis_arm_or_arm64_defaults`); exported as `patches/android/frameworks/libs/binary_translation/0006-runtime-link-the-AOSP-17-cpu_emulation_library-into-.patch` (commit `ac9a2c76` in the project tree).
 - **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 6 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
 - **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
+
+
+## 2026-12-30 - Digitalis build failure: undefined berberis_PatchDirectJump
+- **Failure.** Sixth `JOBS=4 ./build.sh android` run (21:33-21:44) compiled 1,325 targets then failed linking `libberberis_arm64.so`: `undefined hidden symbol: berberis_PatchDirectJump`, referenced by `berberis_entry_PatchDirectJump` in `cpu_emulation_library_x86_64.cc:331`.
+- **Cause.** AOSP 17 r2 commit `d5c5a73b` ("Dispatch opt: direct linking under a flag") added `cpu_emulation/cpu_emulation_library`'s `berberis_entry_PatchDirectJump` calling `berberis_PatchDirectJump`, defined in `cpu_emulation/translator/all_to_x86_64/patch_direct_jump.cc`, plus a `TranslateRegionAtFirstGear` entry point. The riscv translator module compiles that source and exports the function; Digitalis's `libberberis_runtime_arm64` (which predates the change) did neither.
+- **Fix.** Added the existing `libberberis_translator_all_to_x86_64_srcs` filegroup to `runtime/arm64/Android.bp`'s x86_64 source list and added the `TranslateRegionAtFirstGear(GuestAddr)` wrapper around `TranslateRegion<TranslationGear::kFirst>` in `runtime/arm64/translator_x86_64.cc`; exported as `patches/android/frameworks/libs/binary_translation/0007-runtime-supply-ARM64-direct-jump-patcher-for-AOSP-17.patch` (commit `99aa57d6` in the project tree).
+- **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 7 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
+- **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
