@@ -10950,3 +10950,11 @@ at **L3**.
 - **Fix.** Changed the include in `runtime/arm64/init_guest_arch.cc` to `"../init_guest_arch.h"`, matching the repository's relative-parent include pattern for subdirectory modules, and exported it as `patches/android/frameworks/libs/binary_translation/0003-runtime-include-local-init_guest_arch.h-from-the-ARM.patch` (commit `6340b4e3` in the project tree).
 - **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 3 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
 - **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
+
+
+## 2026-12-30 - Digitalis build failure: const Label in Lite translator
+- **Failure.** Third `JOBS=4 ./build.sh android` run compiled 326 more targets then failed building `libberberis_lite_translator_arm64_to_x86_64`: 13 errors `no matching member function for call to 'Jcc'` at `cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.h:747-805`. The candidates require `Label&`; the helper passed `const Assembler::Label& not_met`.
+- **Cause.** AOSP 17 r2's optimizing assembler changed `Jcc`/`Jmp` (and `LabelOperand`) from `const Label&` to non-const `Label&` because jump optimization rewrites labels. The merge properly took AOSP's assembler, but Digitalis's new `EmitJumpIfCondNotMet(Decoder::Condition, const Assembler::Label&)` still had the old const signature.
+- **Fix.** Changed the helper signature to `Assembler::Label&` (its three callers already pass a dereferenced non-const `Label*`); exported as `patches/android/frameworks/libs/binary_translation/0004-lite_translator-take-non-const-Label-in-EmitJumpIfCo.patch` (commit `daffcc28` in the project tree).
+- **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 4 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
+- **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
