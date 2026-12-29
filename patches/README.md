@@ -37,7 +37,7 @@ spells it:
 | `patches/android/external/mesa3d/` | `android_17/external/mesa3d` (Mesa 26.3.3) | 13 |
 | `patches/android/external/minigbm/` | `android_17/external/minigbm` | 6 |
 | `patches/android/frameworks/base/` | `android_17/frameworks/base` | 35 |
-| `patches/android/frameworks/libs/binary_translation/` | `android_17/frameworks/libs/binary_translation` (Digitalis) | 5 |
+| `patches/android/frameworks/libs/binary_translation/` | `android_17/frameworks/libs/binary_translation` (Digitalis) | 6 |
 | `patches/android/frameworks/native/` | `android_17/frameworks/native` | 20 |
 | `patches/android/hardware/interfaces/` | `android_17/hardware/interfaces` | 1 |
 | `patches/android/packages/apps/Launcher3/` | `android_17/packages/apps/Launcher3` | 7 |
@@ -50,7 +50,7 @@ spells it:
 | `patches/grub/` | GRUB gfxmenu build | 1 |
 | Total | | 130 |
 
-That is 108 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
+That is 109 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
 patch.
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -165,7 +165,7 @@ patches, and its check reads `libnb`'s patch table.
 
 - `0001`: `gfxmenu`: do not present the cleared screen before repaint
 
-### `android/` (108 patches across 19 projects)
+### `android/` (109 patches across 19 projects)
 
 - **`art/` (3):** `0001` `loadLibraryExt` fallback for native bridge; `0002` app-ABI naming for install artifacts; `0003` drop unused `this` capture in app-ISA test lambda (`-Werror`).
 - **`bionic/` (3):** `0001` identity table, cores, enumeration, and CPU file; `0002` per-process property area for armed apps; `0003` UID-based arming and AOPC guest CPU file.
@@ -180,7 +180,7 @@ patches, and its check reads `libnb`'s patch table.
   - Shell, lock screen and desktop: `0001` desktop shell/keys & `sys.aopc.keyguard_shown`; `0002` empty top bar & stock `QSTiles`; `0005` macOS-style lock screen; `0007` desktop windows/caption/policy; `0008` unlock hint above padlock; `0009` switchable stock top bar/shade; `0010` opt-in console warning; `0011` lock-screen pull-down opens Action Center; `0012` default second display `POSITION_RIGHT`; `0014` `aapt2` knows platform name; `0015` insets leash returns source; `0019` shell panels survive immersive apps; `0020` white-fill cursor palette; `0021` null-return on bitmap OOM; `0022` macOS default wallpaper; `0024` UI patch audit for r2; `0025` boot message font map; `0026` padlock content-scope alpha; `0027` single date & notification column on lock screen; `0028` ICU context for lock-screen date; `0030` shade window sized by state; `0031` attach stock top bar only when window succeeded; `0032` retry boot message after failure; `0034` notification column cap scoped to lock screen; `0035` expose Alarm QS tile.
   - Keymapper, input and translated apps: `0003` 10-minute input leash; `0004` native game key mapper `IInputManager` bridge; `0006` long bind-application timeout; `0013` ordered mapper state delivery; `0016` tablet touch screen; `0017` mouse blindfold; `0033` renamed touch screen treated as new request.
   - Identity and hiding: `0018` zygote arms fork and carries identity; `0023` PackageManager hides configured packages; `0029` redact `ADB_ENABLED` for third-party apps (cached & direct provider paths).
-- **`frameworks/libs/binary_translation/` (5, Digitalis):** `0001` Digitalis ARM64-to-x86_64 backend merged onto AOSP 17 r2; `0002` AOPC guest cpuinfo path and `berberis.rc` gated on `ro.dalvik.vm.native.bridge=libberberis_arm64.so`; `0003` `runtime/arm64` finds AOSP 17 r2's local `init_guest_arch.h`; `0004` `EmitJumpIfCondNotMet` follows AOSP 17 r2's non-const assembler `Label&` API; `0005` drops the removed `MachineEdge::insn_list()` check in the equality-edge NZCV optimization.
+- **`frameworks/libs/binary_translation/` (6, Digitalis):** `0001` Digitalis ARM64-to-x86_64 backend merged onto AOSP 17 r2; `0002` AOPC guest cpuinfo path and `berberis.rc` gated on `ro.dalvik.vm.native.bridge=libberberis_arm64.so`; `0003` `runtime/arm64` finds AOSP 17 r2's local `init_guest_arch.h`; `0004` `EmitJumpIfCondNotMet` follows AOSP 17 r2's non-const assembler `Label&` API; `0005` drops the removed `MachineEdge::insn_list()` check in the equality-edge NZCV optimization; `0006` links AOSP 17 r2's `libberberis_cpu_emulation_library_arm_or_arm64` into the ARM64 runtime.
 - **`frameworks/native/` (20):**
   - Input and PC mouse: `0001` middle-button drag & hover ANR fix; `0009` loader answers with AOPC names; `0010` touch screen on i2c bus; `0011` SurfaceFlinger compositing on display GPU under PRIME offload; `0014` blindfold property omits emulator wording.
   - Native keymapper (`GameKeyMapper.{cpp,h}`): `0002` core C++ engine in `libinputflinger`; `0003` focused-window gate, aim, modifiers, refused-lift retry, focus change; `0004` mouse side buttons, lock, zoom; `0005` control ID, state blob, push & frame rate; `0006` free look, stick touch & look area; `0007` timeline/run/order; `0008` unified sliding stick; `0012` mouse/tap/rapid tick/aim/reset/cursor switch; `0013` recoil & precise aim; `0015` gamepad axes drive bound stick; `0016` hotkey requests mapper; `0017` 21-field pan bounds (`>= 19`), separate analog stick, modifier-aware click swallowing; `0018` publish focus package outside dispatcher lock; `0019` rename shadowing `count` to `controlCount` (`-Wshadow`); `0020` cursor unfades when shown, disabled mapper suppresses tap, POV/look touch starts on first movement.

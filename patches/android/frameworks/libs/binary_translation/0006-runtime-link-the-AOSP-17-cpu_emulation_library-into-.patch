@@ -1,0 +1,29 @@
+From ac9a2c76e9b61a83615e0ce4a702d84b8511e657 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Tue, 29 Dec 2026 21:28:32 +0100
+Subject: [PATCH] runtime: link the AOSP 17 cpu_emulation_library into ARM64
+ runtime
+
+AOSP 17 r2 split the host entry/exit trampolines out of runtime/runtime_library into cpu_emulation/cpu_emulation_library (runtime_library_x86_64.cc became cpu_emulation_library_x86_64.cc, and host_entries.cc landed there).  The Digitalis libberberis_runtime_arm64 module still only pulled libberberis_runtime_library_arm64, so libberberis_arm64.so linked without any of the entry symbols (InitHostEntries, kEntry*, berberis_RunGeneratedCode).  Pull libberberis_cpu_emulation_library_arm_or_arm64 in whole alongside the runtime library.
+
+Change-Id: I0eb2ca52fadcf9bf4bb37bb4f82c32cf9cc6fb19
+---
+ runtime/arm64/Android.bp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/arm64/Android.bp b/runtime/arm64/Android.bp
+index fc2b833d..bf8471cb 100644
+--- a/runtime/arm64/Android.bp
++++ b/runtime/arm64/Android.bp
+@@ -24,7 +24,10 @@ cc_library_static {
+         "libberberis_runtime_defaults",
+     ],
+     host_supported: true,
+-    whole_static_libs: ["libberberis_runtime_library_arm64"],
++    whole_static_libs: [
++        "libberberis_cpu_emulation_library_arm_or_arm64",
++        "libberberis_runtime_library_arm64",
++    ],
+     arch: {
+         x86_64: {
+             srcs: [

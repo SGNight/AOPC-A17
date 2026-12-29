@@ -10966,3 +10966,11 @@ at **L3**.
 - **Fix.** Dropped the obsolete clause from `IsEqualSubtractionNZCV`; with edge instructions gone the check is vacuously true. Exported as `patches/android/frameworks/libs/binary_translation/0005-backend-drop-removed-MachineEdge-instruction-list-ch.patch` (commit `095f24f3` in the project tree).
 - **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 5 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
 - **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
+
+
+## 2026-12-30 - Digitalis build failure: ARM64 runtime missing cpu_emulation_library
+- **Failure.** Fifth `JOBS=4 ./build.sh android` run (21:17-21:26) compiled 755 targets then failed linking `out/soong/.intermediates/frameworks/libs/binary_translation/libberberis_arm64/android_x86_64_shared/unstripped/libberberis_arm64.so`: undefined `berberis::InitHostEntries()`, `berberis::kEntryStop`, `berberis::kEntryExitGeneratedCode`, `berberis::kEntryPatchDirectJump`, `berberis::kEntryInterpret`, `berberis::kEntryNotTranslated`, `berberis::kEntryTranslating`, `berberis::kEntryInvalidating`, `berberis::kEntryWrapping`, and `berberis_RunGeneratedCode`.
+- **Cause.** AOSP 17 r2's split moved the host entry/exit trampolines (`runtime_library_x86_64.cc` -> `cpu_emulation_library_x86_64.cc`) and `host_entries.cc` into `cpu_emulation/cpu_emulation_library`, where `libberberis_riscv64` links `libberberis_cpu_emulation_library_riscv64`. Digitalis's `runtime/arm64/Android.bp` predates the split and only linked `libberberis_runtime_library_arm64`, so none of those objects reached `libberberis_arm64.so`.
+- **Fix.** Added `libberberis_cpu_emulation_library_arm_or_arm64` to `libberberis_runtime_arm64`'s `whole_static_libs` (the module compiles `cpu_emulation_library_x86_64.cc` and `host_entries.cc` against the ARM64 guest state via `berberis_arm_or_arm64_defaults`); exported as `patches/android/frameworks/libs/binary_translation/0006-runtime-link-the-AOSP-17-cpu_emulation_library-into-.patch` (commit `ac9a2c76` in the project tree).
+- **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 6 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
+- **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
