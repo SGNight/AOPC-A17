@@ -1,1 +1,0 @@
-savedcmd_Module.symvers :=  /run/media/lenovo/Dev/android17/AOPC-A17/linux/scripts/mod/modpost -M -m -b        -o Module.symvers -n -T modules.order -i /run/media/lenovo/Dev/android17/AOPC-A17/linux/Module.symvers -e 
