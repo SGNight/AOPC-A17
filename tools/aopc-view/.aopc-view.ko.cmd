@@ -1,1 +1,0 @@
-savedcmd_aopc-view.ko := ld.lld -r -m elf_x86_64 --fatal-warnings -z noexecstack --build-id=sha1 --force-group-allocation  -T /run/media/lenovo/Dev/android17/AOPC-A17/linux/scripts/module.lds -o aopc-view.ko aopc-view.o aopc-view.mod.o .module-common.o
