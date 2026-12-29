@@ -10942,3 +10942,11 @@ at **L3**.
 - **Fix.** `enabled: false` on `houdini_prebuilt_defaults` (inherited by every Houdini prebuilt) and on `libnb` (it links the disabled `libhoudini`). Files/blobs and libnb release rollback scripts remain in the tree; only the Soong modules are off.
 - **Checked.** `./tools/precheck.sh` -> `precheck clean (13 warn)`; `git diff --check` clean.
 - **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
+
+
+## 2026-12-30 - Digitalis build failure: missing local init_guest_arch.h
+- **Failure.** Second `JOBS=4 ./build.sh android` run (20:23-20:44) compiled 3,803 targets then failed in `libberberis_runtime_arm64`: `frameworks/libs/binary_translation/runtime/arm64/init_guest_arch.cc:17:10: fatal error: 'init_guest_arch.h' file not found`.
+- **Cause.** AOSP 17 r2 commit `8b16e40b` ("runtime: make init_guest_arch.h local") moved the header from `runtime/include/berberis/runtime/init_guest_arch.h` to `runtime/init_guest_arch.h` and changed includes to `"init_guest_arch.h"`. That works for modules declared in the `runtime` package, whose local include dir is `runtime/`, but Digitalis's new `libberberis_runtime_arm64` is declared in `runtime/arm64/Android.bp`, whose local include dir is only `runtime/arm64/`.
+- **Fix.** Changed the include in `runtime/arm64/init_guest_arch.cc` to `"../init_guest_arch.h"`, matching the repository's relative-parent include pattern for subdirectory modules, and exported it as `patches/android/frameworks/libs/binary_translation/0003-runtime-include-local-init_guest_arch.h-from-the-ARM.patch` (commit `6340b4e3` in the project tree).
+- **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 3 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
+- **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.

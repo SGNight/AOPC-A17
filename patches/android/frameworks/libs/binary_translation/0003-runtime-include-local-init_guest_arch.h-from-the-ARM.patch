@@ -1,0 +1,26 @@
+From 6340b4e3cbc0d6c327b27f9bb8c5e7b617f1bce4 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Tue, 29 Dec 2026 20:45:50 +0100
+Subject: [PATCH] runtime: include local init_guest_arch.h from the ARM64
+ module
+
+AOSP 17 r2 moved init_guest_arch.h to runtime/, while Digitalis's libberberis_runtime_arm64 lives in the runtime/arm64 package.  Include the parent header explicitly so the subdirectory module finds it.
+
+Change-Id: I9d689e9ed48d1e62b7a250fd481fd1dffc47fe7d
+---
+ runtime/arm64/init_guest_arch.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/runtime/arm64/init_guest_arch.cc b/runtime/arm64/init_guest_arch.cc
+index 7a6a6d98..4f46755b 100644
+--- a/runtime/arm64/init_guest_arch.cc
++++ b/runtime/arm64/init_guest_arch.cc
+@@ -14,7 +14,7 @@
+  * limitations under the License.
+  */
+ 
+-#include "init_guest_arch.h"
++#include "../init_guest_arch.h"
+ 
+ #include "berberis/base/mmap.h"
+ 
