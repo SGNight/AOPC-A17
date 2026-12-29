@@ -21,6 +21,10 @@ package {
 
 cc_defaults {
     name: "houdini_prebuilt_defaults",
+    // Digitalis owns /system/lib64/arm64 through its native_bridge variants;
+    // leaving the Houdini guest prebuilts enabled makes every shared path a
+    // duplicate install target.  The blob and the rollback scripts stay here.
+    enabled: false,
     compile_multilib: "64",
     strip: {
         none: true,
