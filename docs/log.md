@@ -10958,3 +10958,11 @@ at **L3**.
 - **Fix.** Changed the helper signature to `Assembler::Label&` (its three callers already pass a dereferenced non-const `Label*`); exported as `patches/android/frameworks/libs/binary_translation/0004-lite_translator-take-non-const-Label-in-EmitJumpIfCo.patch` (commit `daffcc28` in the project tree).
 - **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 4 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
 - **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
+
+
+## 2026-12-30 - Digitalis build failure: MachineEdge::insn_list() removed upstream
+- **Failure.** Fourth `JOBS=4 ./build.sh android` run failed in `libberberis_backend_arm64_to_x86_64`: `cpu_emulation/backend/x86_64/machine_ir_opt.cc:118:51: error: no member named 'insn_list' in 'berberis::MachineEdge'`.
+- **Cause.** AOSP 17 r2 commit `86c5e45e` ("Remove instructions from the edges.") deleted `MachineEdge::insn_list()` and the `insn_list_` member because no pass actually uses edge instructions. Digitalis commit `76ff3c2d` introduced `IsEqualSubtractionNZCV` against the older API and checked `!edge->insn_list().empty()` to ensure an edge carried no extra work before propagating NZCV from an integer equality edge.
+- **Fix.** Dropped the obsolete clause from `IsEqualSubtractionNZCV`; with edge instructions gone the check is vacuously true. Exported as `patches/android/frameworks/libs/binary_translation/0005-backend-drop-removed-MachineEdge-instruction-list-ch.patch` (commit `095f24f3` in the project tree).
+- **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 5 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
+- **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
