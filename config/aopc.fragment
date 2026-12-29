@@ -1458,12 +1458,6 @@ CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y
 CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y
 CONFIG_DEBUG_INFO_BTF=y
 
-# --- Kernel tracing ----------------------------------------------------------
-# Keep stock ftrace events and perf_event (Android Perfetto); drop eBPF
-# attachment to tracepoints/kprobes/uprobes. BPF itself stays because netd's
-# Android BPF programs need BPF_SYSCALL/JIT and cgroup hooks.
-# CONFIG_BPF_EVENTS is not set
-
 # --- Clang's context analysis -----------------------------------------------
 # Off. The pass rewrites the sparse lock annotations into clang's capability
 # attributes, and clang 23 parses the attribute's argument where the name it

@@ -1,15 +1,22 @@
-From e0cb71435d6a5c5675219efbafb8a2a92f9164f4 Mon Sep 17 00:00:00 2001
+From db5bf8ecb8ea75c52e05bcdf332b194c5f8bce60 Mon Sep 17 00:00:00 2001
 From: Ni8 <thisismycoolid@gmail.com>
 Date: Mon, 28 Dec 2026 18:02:00 +0530
 Subject: [PATCH] drm/xe: build display support into the built-in driver
 
-The port has no module loading: DRM_XE is built-in, but upstream's DRM_XE_DISPLAY depends on DRM_XE=m because xe and i915 compile the same display sources and would collide when both are built-in.
+The port has no module loading: DRM_XE is built-in, but upstream's
+DRM_XE_DISPLAY depends on DRM_XE=m because xe and i915 compile the same
+display sources and would collide when both are built-in.
 
-Allow DRM_XE_DISPLAY with DRM_XE=y and link the display objects into one relocatable composite, localizing every symbol except the xe_display_* entry points. This keeps one kernel carrying both Intel drivers.
+Allow DRM_XE_DISPLAY with DRM_XE=y and link the display objects into one
+relocatable composite, localizing every symbol except the xe_display_*
+entry points. Omit xe's copy of intel_display_trace.o so xe reuses the
+i915 display tracepoints: both built-in copies otherwise define
+duplicate __bpf_trace_* callbacks and BTF IDs, which makes resolve_btfids
+fail when CONFIG_BPF_EVENTS=y.
 ---
  drivers/gpu/drm/xe/Kconfig  |  2 +-
- drivers/gpu/drm/xe/Makefile | 38 +++++++++++++++++++++++++++++++------
- 2 files changed, 33 insertions(+), 7 deletions(-)
+ drivers/gpu/drm/xe/Makefile | 39 ++++++++++++++++++++++++++++++-------
+ 2 files changed, 33 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/gpu/drm/xe/Kconfig b/drivers/gpu/drm/xe/Kconfig
 index 64bbfa88b27a..e8a5f097965a 100644
@@ -25,7 +32,7 @@ index 64bbfa88b27a..e8a5f097965a 100644
  	select I2C
  	select I2C_ALGOBIT
 diff --git a/drivers/gpu/drm/xe/Makefile b/drivers/gpu/drm/xe/Makefile
-index c92468cb9b89..7a8023cb5e1d 100644
+index c92468cb9b89..05cbbfbd8287 100644
 --- a/drivers/gpu/drm/xe/Makefile
 +++ b/drivers/gpu/drm/xe/Makefile
 @@ -218,7 +218,7 @@ $(obj)/i915-display/%.o: $(srctree)/drivers/gpu/drm/i915/display/%.c FORCE
@@ -46,7 +53,15 @@ index c92468cb9b89..7a8023cb5e1d 100644
  	i915-display/icl_dsi.o \
  	i915-display/intel_alpm.o \
  	i915-display/intel_atomic.o \
-@@ -344,13 +344,13 @@ xe-$(CONFIG_DRM_XE_DISPLAY) += \
+@@ -271,7 +271,6 @@ xe-$(CONFIG_DRM_XE_DISPLAY) += \
+ 	i915-display/intel_display_reset.o \
+ 	i915-display/intel_display_rpm.o \
+ 	i915-display/intel_display_rps.o \
+-	i915-display/intel_display_trace.o \
+ 	i915-display/intel_display_utils.o \
+ 	i915-display/intel_display_wa.o \
+ 	i915-display/intel_dkl_phy.o \
+@@ -344,13 +343,13 @@ xe-$(CONFIG_DRM_XE_DISPLAY) += \
  	i915-display/vlv_sideband.o
  
  ifeq ($(CONFIG_ACPI),y)
@@ -62,7 +77,7 @@ index c92468cb9b89..7a8023cb5e1d 100644
  endif
  
  ifeq ($(CONFIG_DEBUG_FS),y)
-@@ -365,15 +365,41 @@ ifeq ($(CONFIG_DEBUG_FS),y)
+@@ -365,15 +364,41 @@ ifeq ($(CONFIG_DEBUG_FS),y)
  
  	xe-$(CONFIG_PCI_IOV) += xe_gt_sriov_pf_debugfs.o
  

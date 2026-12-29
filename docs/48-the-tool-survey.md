@@ -1,6 +1,6 @@
 # 48. The tool survey
 
-The survey behind the tracer ([46](46-the-ebpf-tracer.md)) and the three channels
+The survey behind the port's (now removed) eBPF tracer and the three channels
 ([47](47-the-three-channels.md)): **which existing tools could do this work on this
 port**, and what each of them is actually good for. The sources were the projects'
 own documentation (read through a code-index service), and the verdict for each is
@@ -23,8 +23,9 @@ tool.
 | **radare2** | disassembly | for the **offline** work; the port's own IDA sessions cover the same ground |
 
 The conclusion the survey reached: **eBPF is the right technology and bpftrace is the
-wrong program.** The port gets a small tracer of its own that speaks the kernel's
-`bpf()` syscall and nothing else, which is what `tools/aopc-ebpf/` is.
+wrong program.** That led to a small tracer of its own that spoke the kernel's
+`bpf()` syscall and nothing else; it has since been removed from the tree (2026-12-29),
+while the kernel's stock BPF support stays for Android's own BPF users.
 
 ## For the spoof
 
@@ -50,7 +51,7 @@ noticing.
 
 ## What the survey changed about the port
 
-1. the tracer became **eBPF** ([46](46-the-ebpf-tracer.md));
+1. the tracer became **eBPF** (that tracer was later removed from the tree);
 2. the tracer was **armed at runtime**, because a measurement that costs a reboot is a
    measurement that is not made;
 3. the port stopped using **ptrace** for the game's own measurement, because ptrace is

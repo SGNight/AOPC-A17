@@ -1,4 +1,4 @@
-From 035ca96186487718a44bc4a4d7e656b27f2a5ed4 Mon Sep 17 00:00:00 2001
+From 1a93efe56ece112d749d749830d38a31705b6819 Mon Sep 17 00:00:00 2001
 From: Ni8 <thisismycoolid@gmail.com>
 Date: Mon, 28 Dec 2026 18:15:07 +0530
 Subject: [PATCH] drm/xe: map firmware for Crescent Island and Nova Lake-P

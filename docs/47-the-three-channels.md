@@ -127,8 +127,8 @@ and wants a rebuild; the kernel's one wants a patch of its own:
 
 1. **The packer's watchdog child.** It probes `ptrace` from the inside, and the patch
    written for it does not close it. The way to close it is to **not use ptrace at all**:
-   the eBPF tracer ([46](46-the-ebpf-tracer.md)) is kernel-side, so a child that probes
-   ptrace finds nothing to find.
+   the port's eBPF tracer (removed from the tree; the tool was kernel-side) ran outside
+   ptrace, so a child that probes ptrace finds nothing to find.
 2. **The KernelSU manager *package*.** The *path* channel is closed above, and the
    *package* channel — the last one — is now a **patch**:
    `patches/android/frameworks/base/0032-aopc-the-package-manager-hides-a-package-from-the-apps.patch`
@@ -165,7 +165,7 @@ And the two that the **command line** has answered:
   answers **-1**. The eBPF channel's own gate came with it:
   `sysctl.kernel.unprivileged_bpf_disabled=0` — the kernel's default is **2** on a kernel
   built from this tree (`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`). The two of them are what the
-  port's own tracer runs on ([46](46-the-ebpf-tracer.md)).
+  port's eBPF tracer (removed from the tree) ran on.
 
 ## The two doors of the adb channel (2026-12-24)
 

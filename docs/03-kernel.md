@@ -583,12 +583,14 @@ CONFIG_IFB=y
 list is long, the failure mode is obscure, and `xt_quota2` is the only entry
 you cannot satisfy on mainline.
 
-Kernel tracing keeps stock `CONFIG_FTRACE`, `CONFIG_TRACEPOINTS` and
-`CONFIG_PERF_EVENTS` for Android Perfetto, but not eBPF event attachment:
-`config/aopc.fragment` sets `# CONFIG_BPF_EVENTS is not set` and
-`patches/linux/0035` removes `BPF_EVENTS`' `default y`. `CONFIG_BPF_SYSCALL`,
-`CONFIG_BPF_JIT` and `CONFIG_CGROUP_BPF` stay because Android's `netd` uses
-them.
+Kernel BPF stays enabled because Android's `netd` and `bpfloader` use it
+(`BPF_SYSCALL`, `BPF_JIT`, `CGROUP_BPF`, `BPF_EVENTS`, `NET_CLS_BPF`,
+`NET_ACT_BPF`, `NETFILTER_XT_MATCH_BPF`, `DEBUG_INFO_BTF`); the port's own
+user-space eBPF syscall tracer was removed from the tree on 2026-12-29, not
+the kernel's BPF support. With `BPF_EVENTS` on, the built-in `xe` driver
+reuses the `i915` display tracepoints instead of compiling a second copy of
+`intel_display_trace.o` (`patches/linux/0033`), avoiding duplicate
+`__bpf_trace_*` BTF IDs.
 
 ### 5.7 Graphics — Intel and AMD in one kernel
 

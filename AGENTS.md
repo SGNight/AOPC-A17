@@ -50,7 +50,6 @@ Incremental paths:
 - **Native engine (`libinputflinger`)**: `tools/build-native-module.sh --device libinputflinger`.
 - **Desktop shell**: `tools/typecheck-aopc-ui.sh`, `tools/typecheck-java.sh`, `tools/check-aopc-rules.sh` (all offline); device check `tools/test-aopc-ui.sh`.
 - **Identity at runtime**: `tools/identity-hotswap.sh`, `tools/hot-swap-keymapper.sh` (push to live port, no image).
-- **eBPF tracer**: `tools/aopc-ebpf/build.sh` (artifacts gitignored).
 - **Keymapper tests on host** need the AOSP tree built (`prebuilts/jdk`, `prebuilts/sdk`, `external/kotlinc`).
 - **Other checks**: `tools/host-tests/run-setupwizard-tests.sh`, `tools/check-app-list-view.sh`, `tools/aopc-path-policy.sh --check`, `aopc-spoof/tools/check-drift.sh`, `tools/check-houdini-blob.sh`, `tools/check-kernel-fixes.sh`.
 - **Kernel config audit**: `./build.sh kernel-config` — a DROPPED-symbol baseline is expected; anything else is a regression.
@@ -135,7 +134,7 @@ Fetched or generated (never committed): `android_17/` (pinned AOSP), `linux/` (v
 - **The GPU identity is not what the anti-cheat reads** (it reads memory maps, `/proc/cpuinfo`, brand strings); do not re-run the GPU lever for the verdict.
 - **Frida's agent kills a Houdini guest process** (`/memfd:frida-agent-64.so`, `SEGV_MAPERR` at `0x58`, even with zero hooks) but works on system processes. For guest work, instrumentation must be in place from the app's first instruction (port source/patches), not attached later. One command checks it: `tools/frida/frida-guest-check.sh`; see `docs/18-frida.md`.
 - **Frida Java traps**: multi-overload methods reject `.implementation` (iterate `cls[name].overloads`); `this[name].apply(this, arguments)` calls the original once; `Java.enumerateLoadedClasses()` only sees loaded classes (enumerate from a list with `Java.use`); install hooks in small batches with event-loop turns (hooking ~1700 methods kills apps); the control daemon has no Java bridge (read statically); use `tools/frida/frida-run.py`, not `frida -e`.
-- **Tracers**: the kernel file-syscall tracer is off by default (`aopc_trace=` on the command line); the runtime-armed eBPF tracer lives in `tools/aopc-ebpf/` and hooks raw tracepoint `raw_syscalls/sys_enter` (no libbpf BTF). Keep `/proc/cmdline`, `/proc/version` and tracing paths hidden from armed apps, and remember `TracerPid` in `/proc/<pid>/status` is visible unless the kernel filter is enabled.
+- **Tracers**: the kernel file-syscall tracer is off by default (`aopc_trace=` on the command line); the user-space eBPF tracer was removed from the tree on 2026-12-29, and the kernel keeps stock BPF because Android's `netd`/`bpfloader` need it. Keep `/proc/cmdline`, `/proc/version` and tracing paths hidden from armed apps, and remember `TracerPid` in `/proc/<pid>/status` is visible unless the kernel filter is enabled.
 
 ### Desktop shell
 
