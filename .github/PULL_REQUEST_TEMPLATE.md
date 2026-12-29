@@ -6,7 +6,7 @@
 
 - [ ] `./tools/precheck.sh` is clean
 - [ ] `./tools/check-patch-series.sh` passes (if patches/ changed)
-- [ ] Measured on the live port over adb TCP 33445, or say plainly what was not run
+- [ ] Measured on live AOPC hardware over adb TCP 33445, or state plainly what was not run
 
 ## Repo hygiene
 

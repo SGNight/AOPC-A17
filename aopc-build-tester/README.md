@@ -1,11 +1,11 @@
 # AOPC Build Tester
 
 An ARM APK (`aopc.osarch.probe`) that reports what an Android app actually
-sees on an AOPC device: the system identity (`android.os.Build`, properties,
+sees on AOPC: the system identity (`android.os.Build`, properties,
 `/proc` files and path policy), the native bridge, GPU/Vulkan/EGL/OpenGL
-answers, the DRM plugin, and the common x86 host scans. It runs in an ARM
-process — the process an ARM game runs in, where the native bridge is
-initialised — rather than in an x86_64 system process.
+answers, the DRM plugin, and the common x86_64 system scans. It runs in an
+ARM process, the process an ARM game runs in, where the native bridge is
+initialised, rather than in an x86_64 system process.
 
 Package `aopc.osarch.probe`, label **AOPC Build Tester**, min SDK 28, target
 SDK 36 by default (37 with `TARGET_SDK=37`). The app is standalone apart from
@@ -27,9 +27,9 @@ The probe therefore ships a tiny no-libc ARM native library
 - DRM plugin identity (Widevine, ClearKey), algorithms, provisioning model/IDs, HDCP/session limits, supported crypto schemes, and a Widevine session attempt (auto-provisions L3 on first use)
 - Houdini/native bridge version and LLNDK API level
 - `/proc/cpuinfo`, core count, `/proc/self/maps`, property enumeration and
-  host-revealing paths
+  x86_64-revealing paths
 - Whether `android.os.Build` static-final fields can be rewritten through
-  JNI `SetStaticObjectField`, reflection, `Unsafe` or `VarHandle` — the last
+  JNI `SetStaticObjectField`, reflection, `Unsafe` or `VarHandle` - the last
   two vary with target SDK 36 vs 37 (trusted-final rule)
 - Files, properties and paths the identity layer exposes or hides
 - Every touch event the probe receives (`dispatchTouchEvent`, label `touch:`),
@@ -42,7 +42,7 @@ reported separately.
 
 ## Build
 
-Host prerequisites: `clang` with ARM Android targets, `python3.11`, `zip`,
+Build prerequisites: `clang` with ARM Android targets, `python3.11`, `zip`,
 `readelf`, `sha256sum`, `java`, and an AOSP checkout for prebuilts (JDK, SDK
 tools, `android.jar`, JNI and Vulkan headers). Set `AOSP_ROOT` if the script
 does not find an `android_17/` sibling; otherwise it uses the repository's
@@ -67,7 +67,7 @@ the build if they drift. Outside the tree the checks are skipped with a
 warning.
 
 AOPC provides only an arm64 guest bridge, so the armv7a APK is built for
-real 32-bit ARM devices; it is not runnable on AOPC's arm64-only bridge.
+real 32-bit ARM hardware; it is not runnable on AOPC's arm64-only bridge.
 
 ## Install and run
 
@@ -80,7 +80,8 @@ adb logcat -d -s AOPC-OSARCH:I
 On AOPC the tester must be an armed package: the identity and path policy
 apply to packages listed in `/data/aopc/identity/identity.apps` (and their
 uids in `identity.uids`). The tester ships on the apps list, so a normal build
-is armed; an unarmed install measures the host and produces a false failure.
+is armed; an unarmed install measures the real x86_64 system and produces a
+false failure.
 
 The maps comparison is saved to files rather than logcat:
 
@@ -94,7 +95,7 @@ The maps comparison is saved to files rather than logcat:
 | File | Purpose |
 |---|---|
 | `build.sh` | Standalone APK build and signing. |
-| `probe.c` | Native library: JNI `Build` inspection/rewrite probes, x86 scans, raw property/maps reads. |
+| `probe.c` | Native library: JNI `Build` inspection/rewrite probes, x86_64 scans, raw property/maps reads. |
 | `src/aopc/osarch/probe/ProbeActivity.java` | Report screen, DRM checks/provisioning, property/path tests, touch logging. |
 | `src/aopc/osarch/probe/Vulkan10Activity.java` | Separate-process Vulkan 1.0 check. |
 | `check-policy-copy.py`, `check-identity-copy.py` | Copy checks against AOPC identity source files. |
@@ -109,6 +110,6 @@ Published test builds use a self-signed test key (`CN=osarch probe`) generated
 outside this repository; a clone builds with its own key, so an installed
 package signed with another key must be uninstalled before upgrading.
 
-[AOPC Non-Commercial Share-Alike 1.0](LICENSE) — source-available,
+[AOPC Non-Commercial Share-Alike 1.0](LICENSE) - source-available,
 non-commercial, share-alike; not OSI open source. The surrounding AOPC
 repository is Apache-2.0; this license covers this directory.

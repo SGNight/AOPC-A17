@@ -2,7 +2,7 @@
 
 The first-boot setup flow (`com.aopc.setupwizard`, module `AopcSetupWizard`).
 It is a platform-signed, privileged app using Compose Material 3 from the
-tree's prebuilts. While the device is unprovisioned it is the single HOME and
+tree's prebuilts. While the system is unprovisioned it is the single HOME and
 `SETUP_WIZARD` activity, so the framework launches it at `systemReady` before
 the lock screen.
 
@@ -10,13 +10,13 @@ the lock screen.
 
 Five screens in `MainActivity`:
 
-1. **Welcome** — choose the system language from the framework's locale list.
-2. **Theme** — light/dark theme, one of five accent seeds (purple, blue, green,
+1. **Welcome** - choose the system language from the framework's locale list.
+2. **Theme** - light/dark theme, one of five accent seeds (purple, blue, green,
    amber, red) and one of two wallpapers. The theme previews locally; accent
    and wallpaper are applied at the end.
-3. **Region** — choose the timezone.
-4. **Device name** — optional; blank keeps the current name.
-5. **Finish** — summary, then a Material 3 progress indicator while the write
+3. **Region** - choose the timezone.
+4. **Device name** - optional; blank keeps the current name.
+5. **Finish** - summary, then a Material 3 progress indicator while the write
    plan runs in the background, before exiting on success.
 
 The choices are held in `WizardState` and saved across activity recreation
@@ -37,20 +37,20 @@ because changing theme, accent or language reconfigures the activity.
 11. Raise the lock screen
 
 Failures on individual actions do not stop the rest, but an unprovisioned
-device keeps the wizard enabled so the desktop is not left without HOME.
+system keeps the wizard enabled so the desktop is not left without HOME.
 
 ## Source layout
 
 | Path | Responsibility |
 |---|---|
-| `app/src/main/java/com/aopc/setupwizard/MainActivity.kt` | Activity host, screen switching, background apply with spinner. |
+| `app/src/main/java/com/aopc/setupwizard/MainActivity.kt` | Activity entry point, screen switching, background apply with spinner. |
 | `WizardState.kt` | Step enum and saved instance state. |
 | `model/Choices.kt` | Choice values, accent seeds, wallpapers, keyboards. |
 | `model/WritePlan.kt` | Ordered list of write actions. |
 | `model/Locales.kt`, `Layouts.kt`, `Subtypes.kt`, `Zones.kt` | Locale/layout/subtype/timezone models. |
 | `apply/Applier.kt`, `AccentApplier.kt`, `ThemeApplier.kt`, `LocaleApplier.kt`, `Keyboard.kt` | Platform writes and error handling. |
 | `ui/*.kt` | Compose screens and theme. |
-| `app/tests/` | Host-JVM tests for the model. |
+| `app/tests/` | Offline JVM tests for the model. |
 
 The app uses hidden framework APIs (`platform_apis: true`), holds
 `WRITE_SECURE_SETTINGS`, `SET_KEYBOARD_LAYOUT`, `CHANGE_CONFIGURATION`,
@@ -74,5 +74,5 @@ image. `./tools/precheck.sh` reports staging drift.
 
 ## License
 
-[AOPC Non-Commercial Share-Alike 1.0](LICENSE) — source-available,
+[AOPC Non-Commercial Share-Alike 1.0](LICENSE) - source-available,
 non-commercial, share-alike; not OSI open source.

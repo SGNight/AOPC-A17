@@ -1,0 +1,25 @@
+# Native bridge exec path for libnb.so.
+#
+# The bridge is libnb.so: ART dlopen()s it and it loads libhoudini.so and
+# patches it in memory (README.md).  The binfmt entries below are registered
+# for the SAME property, so they follow the bridge name -- if the property in
+# device.mk changes, this has to change with it, or the standalone arm64
+# executable path stops being registered and only the JNI path keeps working.
+#
+# The two registration strings live at /etc/aopc/ and come from the
+# translator repo, not from here: they name /system/bin/aopchd64 as the
+# interpreter, and that binary is the translator's (the runner's own name,
+# which the port's rename gave it).  They sit in the port's own directory,
+# which the path policy hides from the games: a game that reads them
+# learns the runner's path, and that path is the one the anti-cheat's own
+# rule set names.
+#
+# AOSP's own init.rc does not mount binfmt_misc, so the mount below is ours to
+# do.  It needs two SELinux permissions that the policy has to grant init --
+# see sepolicy/libnb_binfmt.te.
+on early-init
+    mount binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+
+on property:ro.dalvik.vm.native.bridge=libnb.so
+    copy /etc/aopc/arm64_exe /proc/sys/fs/binfmt_misc/register
+    copy /etc/aopc/arm64_dyn /proc/sys/fs/binfmt_misc/register

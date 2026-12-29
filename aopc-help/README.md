@@ -21,7 +21,7 @@ the tree's own prebuilts.
 | `ArticleScreen.kt`, `ArticleFooter.kt` | Article renderer and previous/next links. |
 | `HelpScreens.kt`, `HelpTheme.kt` | Table of contents, section and search screens; role colours and type scale. |
 | `app/src/main/assets/help/*.md` | The 30 articles, one asset per article; the file stem is the catalog id. |
-| `app/tests/MarkdownTest.kt` | Host-JVM tests for the Markdown reader. |
+| `app/tests/MarkdownTest.kt` | Offline JVM tests for the Markdown reader. |
 
 The reader deliberately handles only the constructs listed above: no tables,
 images, links or HTML. Wrapped list continuation lines are joined into one
@@ -33,7 +33,7 @@ an asset file plus a `HelpCatalog.kt` entry.
 ```sh
 ./tools/stage-aopchelp.sh           # copy the app into android_17/vendor/aopc/aopchelp
 ./tools/typecheck-java.sh           # Kotlin/resources against the platform jar
-./tools/test-help-markdown.sh       # host JVM Markdown reader tests
+./tools/test-help-markdown.sh       # offline JVM Markdown reader tests
 ./tools/build-aopchelp-apk.sh       # fast app-only build -> out/aopc-help/AopcHelp.apk
 ./build.sh android                  # shipping build
 ```
@@ -45,5 +45,5 @@ app in the image. `./tools/precheck.sh` checks for staging drift.
 
 ## License
 
-[AOPC Non-Commercial Share-Alike 1.0](LICENSE) — source-available,
+[AOPC Non-Commercial Share-Alike 1.0](LICENSE) - source-available,
 non-commercial, share-alike; not OSI open source.

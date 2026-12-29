@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Forward-apply every patch series the port carries onto the pristine upstream
 # base of its tree with a throwaway index, and compare each result with that
-# tree's HEAD. The series are the fifteen AOSP projects, the two vendored
-# graphics trees, the kernel and the shim.
+# tree's HEAD. The series are the AOSP projects, the two vendored graphics
+# trees and the kernel. libnb is tracked directly in the device tree and has
+# no patch series.
 # This is the reproducibility gate: a fresh sync applies the patches in
 # filename order, so each series has to apply in that order and has to land on
 # the tree that the build compiles.
@@ -38,11 +39,6 @@ MANIFEST="${MANIFEST:-$X86_ROOT/manifests/aosp-android17-pinned.xml}"
 # The kernel's own base: the upstream tag the tree was cloned at (v7.3.11).
 # The kernel does not move with the AOSP base, so its base stays a constant.
 LINUX_BASE="${LINUX_BASE:-5e357b17c0c27529e0b1b9f1cf9abac3050b4d6f}"
-
-# The shim's base: the upstream tag the port's series against the shim was
-# written.  It is a tag and not a moving branch, so it stays a constant the
-# way the kernel's base does.
-LIBNB_BASE="${LIBNB_BASE:-ca12f499ba67395810d61e0b8308a908160e2f64}"
 
 # The two vendored trees: their baseline is the pristine upstream tarball,
 # committed as one by tools/sync-sources.sh. That commit's sha changes on
@@ -206,11 +202,6 @@ run_series libdrm "android_17/external/libdrm" "patches/android/external/libdrm"
 # The kernel's own series: the tree it lands on is the one the kernel is built
 # from.
 run_series linux "linux" "patches/linux" "$LINUX_BASE"
-
-# The shim: the port's own repository, fetched rather than tracked, and the
-# port's work in it is a patch series like every other tree's.  Its base is
-# the upstream tag the series was written against.
-run_series libnb "android_17/device/aopc/aopc/libnb" "patches/libnb" "$LIBNB_BASE"
 
 if [ -n "$failed" ]; then
     echo "FAILED: the $failed series did not land on the tree that is being built"

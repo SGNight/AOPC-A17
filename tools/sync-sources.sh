@@ -655,30 +655,13 @@ apply_patches() {
         #
         #   patches/linux/*.patch                  -> the kernel clone
         #   patches/android/<project>/*.patch      -> android_17/<project>
-        #   patches/libnb/*.patch                  -> android_17/device/aopc/aopc/libnb
         #
         # <project> is the repo manifest project path verbatim, e.g.
         # patches/android/external/minigbm/ applies to external/minigbm. The
         # kernel is separate because it is a plain clone rather than a manifest
         # project, so it does not live under android_17/.
-        #
-        # The shim is separate for a third reason: it is the port's OWN
-        # repository, and it is FETCHED rather than tracked (the .gitignore
-        # keeps it out of this repo so it cannot be recorded as an embedded
-        # repository).  So it has to be there before it can be patched, and
-        # the series under patches/libnb/ is what turns upstream's shim into
-        # the port's -- the same model as every other tree here: upstream's
-        # code plus the port's patches.  Without the series the tree builds a
-        # bridge nobody patches, which is the silent failure this repo keeps
-        # paying for.
         if [[ "$rel" == linux/* ]]; then
             project="$KERNEL_SRC"
-        elif [[ "$rel" == libnb/* ]]; then
-            project="$AOSP_ROOT/device/aopc/aopc/libnb"
-            if [ ! -d "$project/.git" ]; then
-                info "fetching the shim, which the port's patches go onto"
-                "$X86_ROOT/tools/fetch-libnb.sh" --if-missing
-            fi
         elif [[ "$rel" == android/*/* ]]; then
             local sub="${rel#android/}"
             project="$AOSP_ROOT/${sub%/*}"
@@ -694,9 +677,9 @@ apply_patches() {
             continue
         else
             die "patch in an unexpected place: patches/$rel
-     Expected patches/linux/<patch>, patches/libnb/<patch>,
-     patches/grub/<patch> or patches/android/<project path>/<patch>, where
-     <project path> is the repo manifest path (e.g. external/minigbm)."
+     Expected patches/linux/<patch>, patches/grub/<patch> or
+     patches/android/<project path>/<patch>, where <project path> is the repo
+     manifest path (e.g. external/minigbm)."
         fi
         [[ -d "$project/.git" ]] || die "no such project for $rel: $project
      Run './build.sh sync aosp' first."
@@ -752,16 +735,13 @@ apply_patches() {
 }
 
 # ------------------------------------------------------------ payloads ----
-# The things the build needs that are NOT in this repository: the
-# native-bridge shim, the Intel translator payload and (optionally) the
-# Widevine tree.  They are fetched rather than tracked, so a clone has none
-# of them until this runs -- and a clone that skips it cannot build.
-#
-# The shim comes first: the payload's fetch bridges the binfmt runner with
-# libnb's own tool, so it cannot run without it.
+# The things the build needs that are NOT in this repository: the Intel
+# translator payload and (optionally) the Widevine tree. They are fetched
+# rather than tracked, so a clone has none of them until this runs -- and a
+# clone that skips it cannot build. libnb is tracked in the device tree and
+# its tool bridges the binfmt runner during the payload fetch.
 sync_payloads() {
     info "the fetched parts of the build"
-    "$X86_ROOT/tools/fetch-libnb.sh" --if-missing
     "$X86_ROOT/tools/fetch-houdini.sh"
     # Widevine is optional: device.mk inherits the CDM only when the tree is
     # there, so the port builds with it and without it.  The warning is not

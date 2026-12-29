@@ -276,9 +276,9 @@ PY
 # it cannot drift apart.
 info "bridging $BRIDGE_FILE through libnb"
 [ -f "$LIBNB/tools/patch-houdini64-bridge.py" ] \
-    || die "libnb is not fetched yet.
-  The bridge patch is libnb's own tool, so the shim has to be there first:
-      ./tools/fetch-libnb.sh"
+    || die "libnb is missing from the source tree.
+  The bridge patch is libnb's own tool, so the shim source has to be present:
+      android_17/device/aopc/aopc/libnb/tools/patch-houdini64-bridge.py"
 install_one "$BRIDGE_FILE"
 got=$(sha256sum "$TARGET/$BRIDGE_FILE" | cut -d' ' -f1)
 [ "$got" = "$BRIDGE_BEFORE" ] \

@@ -1,0 +1,20 @@
+# Build output
+build/
+cmake-build-*/
+*.o
+*.so
+compile_commands.json
+
+# The NDK build's CMake cache
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+
+# Editors
+*.swp
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc

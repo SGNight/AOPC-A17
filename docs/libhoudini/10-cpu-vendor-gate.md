@@ -1,58 +1,55 @@
-# 10 — Is there an AMD blocker in `libhoudini.so`?
+# CPU vendor gate in `libhoudini.so`
 
-**Question.** This port runs ARM64 games through Intel's Houdini translator. The
-host is an Intel PC today. If the port is to run on an **AMD APU**, does
-`libhoudini.so` have a blocker that makes it work only on an Intel CPU?
+Question: AOPC runs ARM64 games through Intel Houdini on an Intel x86_64 PC.
+If AOPC is to run on an AMD APU, does `libhoudini.so` have a blocker that makes
+it work only on Intel CPUs?
 
-**Answer. Yes, and it is not subtle.** The donor blob compares the host CPU's
-vendor string against **`"GenuineIntel"`** in **four** places, and there is
-**no** `"AuthenticAMD"` anywhere in the binary — not as a constant, not as a
-string. On a non-Intel CPU the translator does not fall back to a slower path
-or a reduced feature set: it **reports an error and stops**, and in the first
-of the four it **hangs before it translates a single block**.
+Answer: yes. The donor blob compares the CPU vendor string against
+`"GenuineIntel"` in four places, and there is no `"AuthenticAMD"` anywhere in
+the binary, neither as a constant nor as a string. On a non-Intel CPU the
+translator does not fall back to a slower path or reduced feature set; it
+reports an error and stops, and in the first of the four it hangs before
+translating a single block.
 
-The rest of this page is the evidence, the four sites with their addresses,
-what each one does on a non-Intel CPU, and a **24-byte patch** that removes
-the gate — expressed in libnb's own patch-table format, and verified offline
-against the pristine donor.
+The rest of this note covers the evidence, the four sites and their addresses,
+what each does on a non-Intel CPU, and a 24-byte patch that removes the gate,
+expressed in libnb's patch-table format and verified offline against the
+pristine donor.
 
-| Artefact | Value |
+| Artifact | Value |
 |---|---|
 | Donor blob | sha256 `a252c506ea7435d99839f8ae741908f8c19e2d67a445919146128eabe7fee9cb` |
-| Size | 7 391 632 B (`.text` = 0xB9B60 + 0x3DC995 = **4 049 301 B**) |
+| Size | 7 391 632 B (`.text` = 0xB9B60 + 0x3DC995 = 4 049 301 B) |
 | Analysis copy + IDB | `/run/media/lenovo/Dev/libhoudini/lib64/` (`libhoudini.so.i64`) |
 | IDA | 9.4, headless (`idat -A -S…`), 5042 functions |
 | Scripts + raw output | `/run/media/lenovo/Dev/libhoudini/cpu-vendor-gate/` |
-| Host CPU of the analysis machine | `GenuineIntel`, Intel Core i7-14650HX |
+| Analysis machine CPU | `GenuineIntel`, Intel Core i7-14650HX |
 
----
-
-## 1. The census: every vendor comparison in the whole blob
+## 1. Vendor comparison census
 
 A byte-level sweep of the entire `.text` for the three CPUID-leaf-0 vendor
-dwords, cross-checked against IDA's instruction list, is **exhaustive** — the
-constants are distinctive enough that a raw search cannot miss them:
+dwords, cross-checked against IDA's instruction list, is exhaustive because the
+constants are distinctive:
 
-| constant | meaning | raw hits in `.text` | sites |
+| Constant | Meaning | Raw hits in `.text` | Sites |
 |---|---|---:|---|
 | `0x756E6547` | `"Genu"` (EBX) | 4 | 4, all accounted for below |
 | `0x49656E69` | `"ineI"` (EDX) | 4 | 4 |
 | `0x6C65746E` | `"ntel"` (ECX) | 4 | 4 |
-| `0x68747541` | `"Auth"` (AMD EBX) | **0** | — |
-| `0x69746E65` | `"enti"` (AMD EDX) | **0** | — |
-| `0x444D4163` | `"cAMD"` (AMD ECX) | **0** | — |
+| `0x68747541` | `"Auth"` (AMD EBX) | 0 | - |
+| `0x69746E65` | `"enti"` (AMD EDX) | 0 | - |
+| `0x444D4163` | `"cAMD"` (AMD ECX) | 0 | - |
 
-So the blob knows exactly one vendor string. There is no AMD branch, no
-"unknown vendor" branch, and no feature-table entry for AMD.
+The blob knows exactly one vendor string. There is no AMD branch, no "unknown
+vendor" branch, and no feature-table entry for AMD.
 
-The same sweep on the **strings**: no `"GenuineIntel"`, no `"AuthenticAMD"`,
-no `vendor_id`. The only `Intel` strings in 7.4 MB are `"INTEL_ISA_DISABLE"`
-and the `Intel(R) oneAPI DPC++/C++ Compiler` banner of the disassembler it
-embeds.
+The string sweep finds no `"GenuineIntel"`, no `"AuthenticAMD"`, and no
+`vendor_id`. The only `Intel` strings in 7.4 MB are `"INTEL_ISA_DISABLE"` and
+the `Intel(R) oneAPI DPC++/C++ Compiler` banner of the embedded disassembler.
 
-### The shape of the check
+### Shape of the check
 
-Every one of the four sites is the same code, three times over:
+All four sites use the same three comparisons:
 
 ```
     cpuid                      ; leaf 0: EAX = max leaf, EBX/ECX/EDX = vendor
@@ -64,7 +61,7 @@ Every one of the four sites is the same code, three times over:
     jnz  <mismatch>
 ```
 
-and the **first** three of the four are wrapped in a self-decaying counter:
+The first three of the four are wrapped in a decaying counter:
 
 ```
     if ( ++counter > threshold ) {
@@ -74,42 +71,38 @@ and the **first** three of the four are wrapped in a self-decaying counter:
     }
 ```
 
-The counter/threshold pairs live in **`.data`**, not `.bss`, and are
-**pre-initialised to 10**:
+The counter/threshold pairs live in `.data`, not `.bss`, and are
+pre-initialized to 10:
 
-| counter | threshold | initial value |
+| Counter | Threshold | Initial value |
 |---|---|---|
 | `0x67BBAC` | `0x67BBB0` | `0x0A` |
 | `0x67BC00` | `0x67BC04` | `0x0A` |
 | `0x674670` | `0x674674` | `0x0A` |
 
-`++counter > threshold` is therefore `11 > 10` — **true on the very first
-call**. The check is not something the translator might reach only later; it
-is the first thing each of these functions does. (After that it repeats at
-calls 11, 101, 1001, … — the threshold grows tenfold each time and is capped
-at 1 000 000.)
+`++counter > threshold` is `11 > 10`, true on the first call. The check runs as
+the first action in each of these functions. It then repeats at calls 11, 101,
+1001, …, with the threshold growing tenfold each time capped at 1 000 000.
 
-The fourth site, in the CPU-feature library, is the same comparison but it
-**already has an escape hatch**: the caller's first argument lands in `ebp`
+The fourth site, in the CPU-feature library, has the same comparison but also
+has an escape hatch: the caller's first argument lands in `ebp`
 (`mov ebp, eax` at `0x494756`) and the vendor compares are skipped when
-`ebp == 0`. The only caller passes **zero** (`xor eax, eax` at `0x43E624`
-before the call at `0x43E648`), so the escape hatch is **not** used.
+`ebp == 0`. The only caller passes zero (`xor eax, eax` at `0x43E624` before
+the call at `0x43E648`), so the escape hatch is not used.
 
----
+## 2. The four sites and their non-Intel behavior
 
-## 2. The four sites, and what each does on a non-Intel CPU
-
-| # | function | what it is | on a non-Intel CPU |
+| # | Function | Purpose | On a non-Intel CPU |
 |---|---|---|---|
-| 1 | `sub_291CF0` (`0x291CF0`) | pool / CPU bring-up | reports an error, then **returns early** — the pool work is skipped |
-| 2 | `sub_292B40` (`0x292B40`) | per-CPU pool init, called once per core through the `s_000024…s_000041` chain | reports an error, then **returns early** — that core's pool is not initialised |
-| 3 | `sub_445B70` (`0x445B70`) | **the translation dispatcher** — the hot path | reports an error, then `sub_D9F80` → `sub_446AF0(3,1)` → `sub_1A0520` → `sub_D2700(3,1,0)` (`__noreturn`) → `jmp short loc_D9FA0`, a **self-loop**: fatal error and an infinite spin |
-| 4 | `sub_4946B1` (`0x4946B1`) | the CPU-feature library that feeds the translator's CPU-capability tier | returns **without publishing the feature bitmap**, so its caller spins forever — see below |
+| 1 | `sub_291CF0` (`0x291CF0`) | pool / CPU bring-up | reports an error, then returns early, skipping pool work |
+| 2 | `sub_292B40` (`0x292B40`) | per-CPU pool init, called once per core via the `s_000024…s_000041` chain | reports an error, then returns early; that core's pool is not initialized |
+| 3 | `sub_445B70` (`0x445B70`) | translation dispatcher, hot path | reports an error, then `sub_D9F80` → `sub_446AF0(3,1)` → `sub_1A0520` → `sub_D2700(3,1,0)` (`__noreturn`) → `jmp short loc_D9FA0`, a self-loop: fatal error and infinite spin |
+| 4 | `sub_4946B1` (`0x4946B1`) | CPU-feature library feeding the translator's CPU-capability tier | returns without publishing the feature bitmap, so its caller spins forever |
 
-### Site 4 is the first one that bites, and it is a hang
+### Site 4 bites first, as a hang
 
-The feature library publishes its result into `xmmword_9F9C90` (`.bss`) on the
-**success** path only:
+The feature library publishes its result into `xmmword_9F9C90` (`.bss`) only on
+the success path:
 
 ```
 0x495267  mov  rax, qword ptr [rsp+var_3A8+8]
@@ -123,7 +116,7 @@ loc_495295:
 0x4952A7  jmp  loc_494CDF               ; -> epilogue
 ```
 
-The **mismatch** path writes a *different* global and returns:
+The mismatch path writes a different global and returns:
 
 ```
 loc_494CD4:                              ; the vendor mismatch lands here
@@ -133,8 +126,8 @@ loc_494CD4:                              ; the vendor mismatch lands here
 0x494CE1  <restore xmm0..xmm15> ... retn
 ```
 
-`xmmword_9F9C90` is therefore **never written** on a non-Intel CPU. Its
-caller is a spin loop:
+`xmmword_9F9C90` is never written on a non-Intel CPU. Its caller is a spin
+loop:
 
 ```
 0x43E639  lea  rcx, xmmword_9F9C90
@@ -145,14 +138,13 @@ caller is a spin loop:
 0x43E64D  jmp  short loc_43E640          ; <- and again, forever
 ```
 
-So on an AMD APU the translator **hangs in CPU-feature detection**, calling
-the feature library in a tight loop, and never reaches translation at all.
-That is the first of the four failures, and it is not a crash — it is a
-100 %-CPU spin.
+On an AMD APU the translator hangs in CPU-feature detection, calling the
+feature library in a tight loop, and never reaches translation. This is a
+100% CPU spin, not a crash.
 
-### The wait is doubled, and it is at init
+### Nested waits and init-time failure
 
-The spin is not one loop but **two**, nested:
+The spin is two nested loops:
 
 ```
 sub_43E610:   while (*(qword*)&xmmword_9F9C90 == 0)  feature_library();   ; the bitmap
@@ -160,8 +152,8 @@ sub_43E4E0:   while (dword_9F9C00[0] == 0)           sub_43E610();       ; the t
 sub_43E560:   while (dword_9F9C00[0] == 0)           sub_43E610();       ; the tier
 ```
 
-`dword_9F9C00` is the **CPU capability tier**, and it is what selects the
-translator's code-generation strategy — the tier table is indexed directly:
+`dword_9F9C00` is the CPU capability tier, which selects the translator's
+code-generation strategy; the tier table is indexed directly:
 
 ```
 0x43E4E0  sub_43E4E0:
@@ -174,13 +166,12 @@ translator's code-generation strategy — the tier table is indexed directly:
 ```
 
 Neither `xmmword_9F9C90` nor `dword_9F9C00` is ever written on a non-Intel
-CPU, because both are published only on the feature library's **success**
-path. The tier dispatchers live in the translator's init path
-(`off_70D080` / `off_70D0C0` are installed function-pointer slots), so the
-hang happens **before any translation happens at all** — it is not a
-per-block failure, it is a failure to start.
+CPU, because both are published only on the feature library's success path. The
+tier dispatchers live in the translator's init path (`off_70D080` /
+`off_70D0C0` are installed function-pointer slots), so the hang happens before
+any translation, not per block.
 
-### Site 3 is the one that would bite if site 4 were fixed
+### Site 3 is the next failure after site 4
 
 `sub_445B70` is the dispatcher every translated block goes through. Its
 mismatch path is terminal:
@@ -193,7 +184,7 @@ loc_4466ED:
 0x4466FA  call sub_D9F80                 ; -> the trap below
 ```
 
-and the trap ends in a jump to itself:
+The trap ends in a self-jump:
 
 ```
 sub_D9F80:
@@ -208,93 +199,82 @@ sub_D9F80:
 ```
 
 `sub_446AF0(3,1)` calls `sub_1A0520` → `sub_D2700(3,1,0)`, which IDA marks
-`__noreturn`: it builds an internal error object with a handler and hands it
-to the translator's own exception machinery (`sub_D2730`).
+`__noreturn`: it builds an internal error object with a handler and passes it
+to the translator's exception machinery (`sub_D2730`).
 
-### Why the blob cannot simply call `abort()`
+### Why the blob cannot call `abort()`
 
-The import table is worth quoting because it constrains what the failure can
-look like: 82 imports, and **not one** of `abort`, `exit`, `_exit`,
-`raise`, `kill`, `abort_message`, `exit_group` or `quick_exit`. What it does
-import is `syscall@@LIBC` (used only by three thunks next to the feature
-library), `__cxa_throw`, `std::terminate`, `__system_property_get`,
-`dlopen`/`dlsym` and `setenv`.
+The import table constrains the failure mode: 82 imports, and not one of
+`abort`, `exit`, `_exit`, `raise`, `kill`, `abort_message`, `exit_group` or
+`quick_exit`. It does import `syscall@@LIBC` (used only by three thunks near
+the feature library), `__cxa_throw`, `std::terminate`, `__system_property_get`,
+`dlopen`/`dlsym`, and `setenv`.
 
-So the mismatch path cannot abort the process the ordinary way. It reports
-through the translator's internal error framework and then **spins**. Which
-is exactly what the machine code says.
+The mismatch path cannot abort the process normally. It reports through the
+translator's internal error framework and spins.
 
----
+## 3. Non-Intel-specific parts
 
-## 3. What is **not** Intel-specific (so the fix is not a dead end)
+The rest of the blob is vendor-neutral:
 
-A gate that can be removed is only useful if the rest of the blob is
-vendor-neutral. Measured, not assumed:
+- **No MSR access.** A byte sweep finds seven `0F 32` (`rdmsr`) and three
+  `0F 30` (`wrmsr`) candidates, and IDA decodes none as an instruction; every
+  hit is an immediate operand, jump-table entry, or data. There is no
+  Intel-only MSR dependency: no `IA32_TSC_ADJUST` (0x3B),
+  `IA32_MISC_ENABLE` (0x1A0), `IA32_PERF_CTL` (0x199),
+  `IA32_TSC_DEADLINE` (0x6E0), or `APERF`/`MPERF` (0xE7/0xE8), none of which
+  AMD implements and each would raise `#GP` on an AMD part. The translator never
+  touches a model-specific register.
+- **No x86 CPU identity parsing.** The blob opens `/proc/cpuinfo` in two places
+  (`sub_2B6340`, `sub_2C14D0`), both for ARM process interception: they answer the
+  ARM process's `open("/proc/cpuinfo")` with `/system/etc/houdini/cpuinfo.arm64.txt`.
+  Neither reads `vendor_id`. A third `/proc/cpuinfo` string (`0x67F728`) has
+  zero code references.
+- **The `AMD3DNOW` / `AMD_K10` / `SYSCALL_AMD` / `WRMSRNS` strings are not
+  gates.** They are Intel XED name tables used by the embedded disassembler
+  (`AMD3DNOW` and `AMD_K10` are XED CPU-model names; `SYSCALL_AMD` is XED's
+  name for AMD's `SYSCALL` alias). They are referenced from `.data.rel.ro` name
+  tables at `0x646E60`, `0x649050`, `0x643BE0`, `0x4961AB` as data, not
+  decisions.
+- **One `xgetbv`** (`0x494F8F`) is the standard XCR0 read, guarded by `OSXSAVE`.
+- **ISA floor** is a feature question, not a vendor question: SSE4.2, SSSE3,
+  MOVBE, and POPCNT are used unconditionally (see
+  `/run/media/lenovo/Dev/libhoudini/ANALYSIS-2026-10-23.md` §4 in the donor's
+  own directory), and every AMD APU of the last decade has all four. The vendor
+  string is the only blocker.
 
-* **No MSR access at all.** A raw byte sweep finds seven `0F 32` (`rdmsr`)
-  and three `0F 30` (`wrmsr`) candidates, and **IDA decodes none of them as
-  an instruction** — every hit is an immediate operand, a jump-table entry or
-  data. There is therefore **no Intel-only MSR dependency**: no
-  `IA32_TSC_ADJUST` (0x3B), `IA32_MISC_ENABLE` (0x1A0), `IA32_PERF_CTL`
-  (0x199), `IA32_TSC_DEADLINE` (0x6E0), `APERF`/`MPERF` (0xE7/0xE8) — none of
-  which AMD implements, and each of which would raise `#GP` on an AMD part.
-  The translator never touches a model-specific register.
-* **No host CPU identity parsing.** The blob opens `/proc/cpuinfo` in two
-  places (`sub_2B6340`, `sub_2C14D0`), and **both are the guest
-  interception**: they answer the *guest's* `open("/proc/cpuinfo")` with
-  `/system/etc/houdini/cpuinfo.arm64.txt`. Neither reads `vendor_id`. A third
-  `/proc/cpuinfo` string (`0x67F728`) has **zero** code references.
-* **The `AMD3DNOW` / `AMD_K10` / `SYSCALL_AMD` / `WRMSRNS` strings are not
-  gates.** They are the **Intel XED** name tables that the embedded
-  disassembler uses (`AMD3DNOW` and `AMD_K10` are XED *CPU-model* names,
-  `SYSCALL_AMD` is XED's name for AMD's `SYSCALL` alias). They are
-  referenced from `.data.rel.ro` name tables at `0x646E60`, `0x649050`,
-  `0x643BE0`, `0x4961AB` — data, not decisions.
-* **The one `xgetbv`** (`0x494F8F`) is the standard XCR0 read, guarded by
-  `OSXSAVE` exactly as it should be.
-* The **ISA floor** the translator needs is a feature question, not a vendor
-  question: SSE4.2, SSSE3, MOVBE and POPCNT are used unconditionally
-  (see `/run/media/lenovo/Dev/libhoudini/ANALYSIS-2026-10-23.md` §4, in the
-  donor's own directory), and every AMD APU of the last decade has all four.
-  The **vendor string is the only thing standing in the way**.
+## 4. The patch: 24 bytes in libnb format
 
----
+Status: in the table. These 24 sites are in
+`android_17/device/aopc/aopc/libnb/src/patches/houdini_17_39885/` (one file
+per patch; the table was one file until 2026-12-23), built, installed on AOPC,
+and measured; see section 5.
 
-## 4. The patch: 24 bytes, in libnb's own format
-
-> **Status: in the table.** These 24 sites are in
-> `android_17/device/aopc/aopc/libnb/src/patches/houdini_17_39885/`
-> (one file per patch; the table was one file until 2026-12-23), built,
-> installed on the port and measured — see
-> [§5](#5-the-patch-built-installed-and-measured-2026-11-29).
-
-The gate can be removed the same way the port removes everything else from
-this blob: **a byte patch applied in memory by `libnb.so`**, with the table
-saying what each byte does.
+The gate is removed the same way AOPC removes other changes from this blob: a
+byte patch applied in memory by `libnb.so`, with the table documenting each
+byte.
 
 ### Why these bytes
 
-Each of the twelve branches is a `jnz rel32` (`0F 85`). Writing the `rel32`
-to **zero** turns it into `jnz $+0`, which jumps to the instruction
-immediately after it — **exactly where the not-taken path goes**. The branch
-becomes a no-op, the comparison stops deciding anything, and the "Intel"
-path is taken unconditionally on whatever CPU the host has.
+Each of the twelve branches is `jnz rel32` (`0F 85`). Writing `rel32` to zero
+turns it into `jnz $+0`, which jumps to the next instruction, the same place
+as the not-taken path. The branch becomes a no-op and the "Intel" path is taken
+unconditionally on any CPU.
 
-That was chosen over the alternatives deliberately:
+Alternatives rejected:
 
-| candidate | why not |
+| Candidate | Reason |
 |---|---|
-| flip `jnz` → `jz` (`0F 85` → `0F 84`) | it inverts the sense: on **Intel** the comparison *is* equal, so `jz` would be taken and the Intel host would take the mismatch path. It breaks the port as it stands today. |
-| NOP the leading `0F` (`0F 85` → `90 85 …`) | the instruction becomes `test eax, [rbp+disp32]`: a **memory read at an unpredictable address**. It decodes cleanly, but it can fault. |
-| rewrite the `cmp` immediates to `"AuthenticAMD"` | it makes the patch **vendor-specific**: it would work on AMD and break the port on Intel. |
-| NOP the whole 6-byte `jnz` | correct, but 12 × 6 = 72 bytes and it destroys the instruction's alignment padding; `rel32 = 0` is the same effect in 24 bytes and keeps every instruction in place. |
+| flip `jnz` → `jz` (`0F 85` → `0F 84`) | inverts the sense: on Intel the comparison is equal, so `jz` would take the mismatch path and break AOPC on Intel |
+| NOP the leading `0F` (`0F 85` → `90 85 …`) | becomes `test eax, [rbp+disp32]`, a memory read at an unpredictable address that can fault |
+| rewrite the `cmp` immediates to `"AuthenticAMD"` | makes the patch vendor-specific: works on AMD and breaks AOPC on Intel |
+| NOP the whole 6-byte `jnz` | correct, but 12 × 6 = 72 bytes and destroys alignment padding; `rel32 = 0` has the same effect in 24 bytes and preserves instruction layout |
 
-### The table
+### Patch table
 
-`rel32` is little-endian, and only the **non-zero** bytes need to be written,
-so each `jnz` costs exactly **two** single-byte edits. The whole patch is
-**24 bytes**, and it fits `libnb`'s existing `PatchSite` struct
-(`vaddr`, `expect`, `replace`, `name`, `what`) unchanged:
+`rel32` is little-endian, and only non-zero bytes need writing, so each `jnz`
+costs two single-byte edits. The patch is 24 bytes and fits libnb's existing
+`PatchSite` struct (`vaddr`, `expect`, `replace`, `name`, `what`) unchanged:
 
 ```c
 // vaddr, expect, replace, name, what
@@ -324,28 +304,25 @@ so each `jnz` costs exactly **two** single-byte edits. The whole patch is
 {0x004947D8, 0x04, 0x00, "vnd_feat_ecx", "cpu feature library: GenuineIntel branch neutralised"},
 ```
 
-The twelve `jnz` instructions and their targets, before the patch:
+The twelve `jnz` instructions and targets before the patch:
 
-| vaddr | target | meaning |
+| vaddr | Target | Meaning |
 |---|---|---|
 | `0x291DBF` / `0x291DCB` / `0x291DD7` | `0x292008` | pool init, EBX/EDX/ECX |
 | `0x292B95` / `0x292BA1` / `0x292BAD` | `0x292E29` | per-CPU pool init, EBX/EDX/ECX |
 | `0x445BD1` / `0x445BDD` / `0x445BE9` | `0x4466ED` | translation dispatcher, EBX/EDX/ECX |
 | `0x4947B9` / `0x4947C7` / `0x4947D5` | `0x494CD4` | CPU feature library, EBX/EDX/ECX |
 
-### The offline verification
+### Offline verification
 
 `/run/media/lenovo/Dev/libhoudini/cpu-vendor-gate/verify-patch.py` applies the
-table to the **pristine donor** and checks the result with capstone:
+table to the pristine donor and checks with capstone:
 
-1. every one of the twelve sites is a `0F 85` in the pristine file (the
-   script asserts it);
-2. after the patch, every one of them is a jump to **the next instruction**
-   — a no-op;
-3. the surrounding instruction stream still decodes, and the three `cmp`s are
-   still there, just no longer able to decide anything;
-4. the three vendor constants are still in the binary, untouched — only the
-   branches were.
+1. every one of the twelve sites is `0F 85` in the pristine file (asserted);
+2. after the patch, each jumps to the next instruction (a no-op);
+3. surrounding instructions still decode, and the three `cmp`s remain, just
+   unable to decide anything;
+4. the three vendor constants remain untouched; only branches changed.
 
 ```
   0000000000291DBF  pool init #1 / vendor ebx    jne 0x291dc5   no-op (falls through)
@@ -362,42 +339,38 @@ table to the **pristine donor** and checks the result with capstone:
   00000000004947D5  cpu feature library / ecx     jne 0x4947db   no-op (falls through)
 ```
 
-The bytes the patch expects are the bytes of the **pristine donor**, so
-`libnb/tools/check-patches.py` keeps its meaning: a new Intel blob that does
-not hold these bytes **fails the build** instead of shipping an unpatchable
-bridge. The patch also does not touch the file on disk — the blob that ships
-stays the donor, byte for byte.
+The expected bytes are the pristine donor's, so `libnb/tools/check-patches.py`
+keeps its meaning: a new Intel blob lacking these bytes fails the build instead
+of shipping an unpatchable bridge. The patch does not touch the file on disk;
+the shipped blob remains the donor byte for byte.
 
----
+## 5. Patch built, installed, and measured (2026-11-29)
 
-## 5. The patch, built, installed and measured (2026-11-29)
-
-The 24 sites are in **libnb's patch table**
-(`android_17/device/aopc/aopc/libnb/src/patches/houdini_17_39885/`), the
-shim was rebuilt, installed on the port and measured. This is what happened.
+The 24 sites are in libnb's patch table
+(`android_17/device/aopc/aopc/libnb/src/patches/houdini_17_39885/`), the shim
+was rebuilt, installed on AOPC, and measured.
 
 ### In the tree
 
-| | |
+| Item | Value |
 |---|---|
-| The table | `libnb/src/patches/houdini_17_39885/` — one file per patch; the four vendor sites are in `vendor_gate.cpp` |
-| The names | `vnd_pool_*`, `vnd_cpu_*`, `vnd_disp_*`, `vnd_feat_*` — the four sites, the three registers |
-| The build gate | `libnb/tools/check-patches.py` — **all 27 sites** match the blob that ships |
-| The host tests | `libnb/test/` — `patchhex_test` and `patch_engine_test`, both pass |
-| The shim | rebuilt: 53 512 B → **69 904 B**; `DT_NEEDED` unchanged (`liblog`, `libhoudini`, `libc`, `libm`, `libdl`) |
-| The export surface | unchanged: `NativeBridgeItf` and nothing else — **zero** exported functions |
+| Table | `libnb/src/patches/houdini_17_39885/` - one file per patch; the four vendor sites are in `vendor_gate.cpp` |
+| Names | `vnd_pool_*`, `vnd_cpu_*`, `vnd_disp_*`, `vnd_feat_*` - the four sites, three registers |
+| Build gate | `libnb/tools/check-patches.py` - all 27 sites match the shipped blob |
+| PC-side tests | `libnb/test/` - `patchhex_test` and `patch_engine_test`, both pass |
+| Shim size | rebuilt: 53 512 B → 69 904 B; `DT_NEEDED` unchanged (`liblog`, `libhoudini`, `libc`, `libm`, `libdl`) |
+| Export surface | unchanged: `NativeBridgeItf` and nothing else - zero exported functions |
 
-The build gate is the important one. The expected bytes are the **donor's own**
-bytes, so a new Intel blob that moves any of them **fails the build** instead
-of shipping a bridge nobody patched — the same guarantee the first three
-sites have.
+The build gate matters most. Expected bytes are the donor's own, so a new Intel
+blob that moves any fails the build instead of shipping a bridge nobody
+patched, the same guarantee the first three sites have.
 
-### On the device
+### On AOPC
 
-Installed with `tools/libnb-install.sh install`, rebooted, and verified with
-`tools/libnb-verify.sh`. The file on the device is still the **stock donor**
-(`a252c506…`) and the **mapping** holds the patched bytes — the two disagree
-at all 27 sites, which is the proof that the patch is in memory only:
+Installed with `tools/libnb-install.sh install`, rebooted, verified with
+`tools/libnb-verify.sh`. The file on the system is still the stock donor
+(`a252c506…`) and the mapping holds the patched bytes; the two differ at all
+27 sites, proving the patch is memory-only:
 
 ```
     ok       @0x291357  file=01 (stock blob)  memory=10 (patched)
@@ -409,95 +382,85 @@ at all 27 sites, which is the proof that the patch is in memory only:
     ok       @0x004947d8  file=04 (stock blob)  memory=00 (patched)
 ```
 
-and the shim's own log, from the zygote at boot:
+Shim log from the zygote at boot:
 
 ```
 libnb: patch summary: 27 applied, 0 already present, 0 failed, 27/27 verified live
 libnb: pool_b_count   = 0x0 (expected before initialize: 0x0)
 ```
 
-**27 applied, 0 failed, 27/27 verified live.** The `pool_b_count = 0x0` line
-still holds, so the pool was not sized by the unpatched code before the patch
-landed.
+27 applied, 0 failed, 27/27 verified live. `pool_b_count = 0x0` still holds:
+the pool was not sized by unpatched code before the patch landed.
 
-### The port still works
+### AOPC still works
 
-The 24 new bytes are supposed to be **inert on Intel** — the comparison
-already matches there, so the branch was never taken. That is now measured
-rather than argued: Angry Birds 2 (`com.rovio.baba`) was launched fullscreen
-and immersive with `tools/game-first-load.sh`:
+The 24 new bytes should be inert on Intel because the comparison already
+matches and the branch was never taken. That was measured: Angry Birds 2
+(`com.rovio.baba`) was launched fullscreen and immersive with
+`tools/game-first-load.sh`:
 
 ```
   ok  com.rovio.baba fully drawn in ? (first try, clear=none)
 ==>  poolBmap=0xffff cpu=216 screenshot=/tmp/first-load.png
 ```
 
-Exit status **0** (the UI was reached and was still alive), `poolBmap=0xffff`
-is the known-good signature, and the screenshot is the game's **animated menu
-scene**. The translation is working with all 27 patches in place.
+Exit status 0 (UI reached and still alive), `poolBmap=0xffff` is the known-good
+signature, and the screenshot is the game's animated menu scene. Translation
+works with all 27 patches in place.
 
-### What is still unproven
+### Still unproven
 
-* **It has not been run on an AMD APU.** There is no AMD machine on this
-  bench — the port's one host is `GenuineIntel` (i7-14650HX). The patch is
-  proven to *land* and to be *harmless*; it is not yet proven to *enable*
-  translation on AMD, because that needs AMD silicon. §7 has the bundle that
-  settles it: the shim, an installer and a verifier, so the test is a
-  hot-swap on an AMD machine and a log, not a rebuild.
-* **The four sites are the complete set** for *this* blob, because the census
-  was over the whole `.text` for the only vendor constants the comparison can
-  use. A future Intel build could add a fifth — the `check-patches.py` gate
-  is what catches that.
-* **Whether an AMD APU is fast enough** for this port is a separate question.
-  The translator's ISA floor (SSE4.2, SSSE3, MOVBE, POPCNT) is met by every
-  AMD part of the last decade, but the port's measurement of translation
-  throughput was taken on an Intel CPU, and nothing here says the numbers
-  transfer.
+- **Not run on an AMD APU.** There is no AMD machine on this bench; the one
+  system is `GenuineIntel` (i7-14650HX). The patch is proven to land and be
+  harmless; it is not yet proven to enable translation on AMD, which requires
+  AMD silicon. Section 7 has the bundle for that test: the shim, an installer,
+  and a verifier, so testing is a hot-swap on an AMD machine and a log, not a
+  rebuild.
+- **The four sites are complete for this blob.** The census covered the entire
+  `.text` for the only vendor constants the comparison can use. A future Intel
+  build could add a fifth; `check-patches.py` catches that.
+- **AMD performance is separate.** The translator's ISA floor (SSE4.2, SSSE3,
+  MOVBE, POPCNT) is met by every AMD part of the last decade, but translation
+  throughput was measured on Intel and nothing here says those numbers transfer.
 
----
-
-## 6. How this was measured
+## 6. Measurement method
 
 IDA Pro 9.4, headless, against the existing IDB
-(`/run/media/lenovo/Dev/libhoudini/lib64/libhoudini.so.i64`, copied to
-`/tmp` so the original is not touched — **never run two IDA instances on
-the same IDB**). Every script and its raw output are in
+(`/run/media/lenovo/Dev/libhoudini/lib64/libhoudini.so.i64`, copied to `/tmp`
+so the original is untouched; never run two IDA instances on the same IDB).
+Scripts and raw output are in
 `/run/media/lenovo/Dev/libhoudini/cpu-vendor-gate/`:
 
-| script | what it answered |
+| Script | What it answered |
 |---|---|
-| `s1_sites.py` | every `cpuid` / `rdmsr` / `wrmsr` / `xgetbv` site, with the leaf or MSR number |
-| `s2_decomp.py` | the decompilation of the three vendor-check functions and the bridge callbacks |
+| `s1_sites.py` | every `cpuid` / `rdmsr` / `wrmsr` / `xgetbv` site, with leaf or MSR number |
+| `s2_decomp.py` | decompilation of the three vendor-check functions and bridge callbacks |
 | `s3_reporters.py` | who reports the error (`sub_47B050`) and what it calls |
-| `s4_fatal.py` | the counter globals' initial values and the reporter's callees |
+| `s4_fatal.py` | counter globals' initial values and the reporter's callees |
 | `s5_report.py` | the reporting framework |
 | `s6_trap.py` | the trap and the feature library's bypass flag |
-| `s7_census.py` | the exhaustive vendor-constant census and the `/proc/cpuinfo` readers |
-| `s8_final.py` | the feature library's caller and the trap handlers |
+| `s7_census.py` | exhaustive vendor-constant census and `/proc/cpuinfo` readers |
+| `s8_final.py` | the feature library's caller and trap handlers |
 | `s9_fatalpath.py` | the import table and the trap's call graph |
-| `s10_trap2.py` | `syscall()` users, the feature bitmap's writers |
+| `s10_trap2.py` | `syscall()` users and feature-bitmap writers |
 | `s11_fatal.py` | `sub_D2700`, the fatal-error handler |
-| `s12_feat.py` | the feature library's publish path — the hang |
-| `s13_order.py` | the two nested spin loops and the CPU-tier dispatch table |
-| `verify-patch.py` | the offline proof of the patch table |
+| `s12_feat.py` | the feature library's publish path (the hang) |
+| `s13_order.py` | the two nested spin loops and CPU-tier dispatch table |
+| `verify-patch.py` | offline proof of the patch table |
 
-The IDA listing is de-obfuscated and occasionally disagrees with the bytes
-that actually execute, so the byte-accurate reference for every claim above
-is `objdump`/capstone on the donor file itself — the patch table in §4 was
-generated from the **file**, not from IDA.
+The IDA listing is de-obfuscated and can disagree with executed bytes, so the
+byte-accurate reference is `objdump`/capstone on the donor file. The patch table
+in section 4 was generated from the file, not IDA.
 
----
+## 7. Hot-swap bundle for AMD testing
 
-## 7. The hot-swap bundle: how the patch gets tested on AMD
-
-The patch is proven to *land* and to be *inert on Intel*. It is not proven to
-*enable* translation on AMD, and it cannot be, on this bench. So the shim's
-repository carries a **bundle**: everything somebody needs to put the patch on
-an AMD machine and see whether it works, without rebuilding an image.
+The patch is proven to land and be inert on Intel. It is not proven to enable
+translation on AMD, and cannot be on this bench. The shim repository carries a
+bundle for testing the patch on an AMD machine without rebuilding an image:
 
 ```
 release/
-├── install.sh              hot-swap the shim onto a running device
+├── install.sh              hot-swap the shim onto a running system
 ├── rollback.sh             put everything back
 ├── verify.sh               prove the patch is live IN MEMORY
 ├── collect-logs.sh         gather everything needed to diagnose a failure
@@ -507,57 +470,50 @@ release/
 └── PORTING.md              how to add the shim to another tree
 ```
 
-`make-bundle.sh` writes `libnb-amd-v0.2.0.tar.gz` (**32 KB, 11 files**): the
-patched shim, the binfmt runner, the guest cpuinfo, the two binfmt
-registration strings, `patch-sites.txt`, the four scripts, the readme and the
-digests.
+`make-bundle.sh` writes `libnb-amd-v0.2.0.tar.gz` (32 KB, 11 files): the patched
+shim, the binfmt runner, the ARM cpuinfo, the two binfmt registration strings,
+`patch-sites.txt`, the four scripts, the readme, and the digests.
 
-**Binaries only — no source.** The first bundle carried the shim's whole
-source tree (`src/`, `include/`, `test/`, `tools/`, `docs/`) next to the
-payload, and that was wrong: the tester is hot-swapping files onto a device,
-and a source tree invites him to read the program instead of testing the
-binary. The source stays in the shim's repository, where it belongs.
+**Binaries only, no source.** An earlier bundle included the shim's source
+tree (`src/`, `include/`, `test/`, `tools/`, `docs/`) next to the payload,
+which invited reading the program instead of testing the binary. Source stays
+in the shim repository.
 
-`verify.sh` used to read the patch sites out of the C++ table it shipped, so
-the sites are exported as **data** now: `patch-sites.txt`, one line per site
-(address, stock byte, patched byte), generated by `make-bundle.sh` from the
-same table. The table in `src/` stays the one source of truth.
+`verify.sh` previously read patch sites out of the C++ table it shipped, so the
+sites are exported as data: `patch-sites.txt`, one line per site (address,
+stock byte, patched byte), generated by `make-bundle.sh` from the same table.
+The table in `src/` remains the single source of truth.
 
-**The Intel blob is not in it.** It is Intel's proprietary binary, the device
-already has it, and the installer checks the device's copy against the stock
-digest (`a252c506…`) and **refuses to continue** if it is not that build —
-because a blob the byte checks reject would fail the test for a reason that
-has nothing to do with the CPU.
+**The Intel blob is not included.** It is Intel's proprietary binary and
+already on the system. The installer checks the installed copy against the
+stock digest (`a252c506…`) and refuses to continue on a mismatch, because a
+blob rejected by byte checks would fail the test for reasons unrelated to
+CPU.
 
-### What the installer does, and what it checks
+### Installer behavior and checks
 
-It asks for a root shell **and waits for it** (`adb root` restarts adbd, and a
-command sent before that finishes runs as the shell user and fails quietly),
-remounts `/system` read-write and **checks that it is writable**, backs the
-files it is about to replace up into
-`/data/local/tmp/libnb-amd-backup` — keeping an existing backup rather than
-overwriting it with the files the last run installed — writes the shim and
-its neighbours, sets the SELinux labels, points
-`ro.dalvik.vm.native.bridge` at `libnb.so` **in `/system/build.prop` and in
-the init script that registers the binfmt entries**, remounts `/system` back
-read-only and checks that too.
+It requests a root shell and waits for it (`adb root` restarts adbd, and a
+command sent before it finishes runs as shell and fails quietly), remounts
+`/system` read-write and checks that it is writable, backs up replaced files
+into `/data/local/tmp/libnb-amd-backup` (keeping an existing backup rather
+than overwriting it), writes the shim and neighbours, sets SELinux labels,
+points `ro.dalvik.vm.native.bridge` at `libnb.so` in `/system/build.prop` and
+in the init script that registers binfmt entries, remounts `/system`
+read-only, and checks that too.
 
-Every step checks its **result**, not its exit status: a `sed` that matched
-nothing still exits 0, and a remount that silently failed leaves `/system`
-writable for the rest of the session.
+Every step checks the result, not the exit status: a `sed` that matches nothing
+still exits 0, and a failed remount leaves `/system` writable for the session.
 
-One trap the scripts had to be taught: under `set -e`, a failed `test` inside
-a command substitution is **fatal**, so `RC_NB=$(shq 'test -f … && echo yes')`
-aborted the installer on the first file that was not there. A query that finds
-nothing is an answer, not an error.
+Under `set -e`, a failed `test` inside command substitution is fatal, so
+`RC_NB=$(shq 'test -f … && echo yes')` aborted the installer on the first
+missing file. A query that finds nothing is an answer, not an error.
 
-### The boot log has to be captured on the host
+### Boot log captured on the PC
 
-The shim logs its patch summary from its constructor, which runs while the
-**zygote** starts — at boot. logcat's main buffer on this device is 256 KiB
-and the boot fills it within a couple of minutes, so by the time a human runs
-`verify.sh` the summary is usually **gone**. The installer therefore captures
-it on the **host** across the reboot:
+The shim logs its patch summary from its constructor while the zygote starts at
+boot. logcat's main buffer is 256 KiB and the boot fills it in a couple of
+minutes, so by the time `verify.sh` runs the summary is usually gone. The
+installer captures it on the PC across the reboot:
 
 ```
 11-29 04:08:21.184   621   621 I libnb   : real bridge /system/lib64/libhoudini.so loaded, NativeBridgeItf version 8
@@ -565,30 +521,27 @@ it on the **host** across the reboot:
 11-29 04:08:21.196   621   621 I libnb   : pool_b_count   = 0x0 (expected before initialize: 0x0)
 ```
 
-The **evidence** is not that line, though. It is `verify.sh`: it reads every
-one of the 27 sites out of the **running zygote's memory** and out of the
-**file on disk**, and the two must disagree in the right way.
+The evidence is `verify.sh`: it reads all 27 sites from the running zygote's
+memory and from the file on disk, and they must differ in the expected way.
 
-### What the AMD tester has to know
+### Requirements for an AMD tester
 
-Two host requirements are the translator's own, and they are not obvious:
+Two requirements come from the translator:
 
-* **no hypervisor.** The feature library refuses to run when CPUID leaf 1 ECX
-  bit 30 is set, so the test must be on bare metal, not in a VM.
-* **BMI1 and BMI2 present, SGX / HLE / RTM absent.** Every AMD CPU of the
-  last decade has the first two and none of the other three — the translator
-  *requires* BMI1/BMI2 and *refuses* the other three, so this is the one
-  place where the AMD part happens to be exactly right.
+- **No hypervisor.** The feature library refuses to run when CPUID leaf 1 ECX
+  bit 30 is set, so testing must be on bare metal, not in a VM.
+- **BMI1 and BMI2 present, SGX / HLE / RTM absent.** Every AMD CPU of the last
+  decade has the first two and none of the other three. The translator requires
+  BMI1/BMI2 and refuses the other three.
 
-And the one thing nobody can promise: on AMD the translator takes **Intel's**
-code path. The patch does not make it AMD-aware, it stops it refusing to run.
-The translator then reads the same CPUID leaves it reads on Intel — but it
-*also* queries the AMD-specific leaves `0x80000001` and `0x80000008` and
-carries quirk handling for them, so it was never Intel-only in its feature
-detection, only in its refusal. A feature bit that means something different
-on AMD could still select an optimisation that is wrong there.
+Uncertainty: on AMD the translator takes Intel's code path. The patch does not
+make it AMD-aware; it stops it refusing to run. The translator reads the same
+CPUID leaves as on Intel, but it also queries AMD-specific leaves `0x80000001`
+and `0x80000008` and has quirk handling for them, so its feature detection was
+never Intel-only, only its refusal. A feature bit with different meaning on AMD
+could still select an optimization that is wrong there.
 
-Related: [01-google-device-gate.md](01-google-device-gate.md) (the device/OS
-gate — negative), [09-libnb-the-runtime-shim.md](09-libnb-the-runtime-shim.md)
-(the shim this patch belongs in), [07-translation-mode-switch.md](07-translation-mode-switch.md)
+Related: [01-google-device-gate.md](01-google-device-gate.md) (device/OS gate,
+negative), [09-libnb-the-runtime-shim.md](09-libnb-the-runtime-shim.md) (the
+shim this patch belongs in), [07-translation-mode-switch.md](07-translation-mode-switch.md)
 (the other three bytes the shim patches).

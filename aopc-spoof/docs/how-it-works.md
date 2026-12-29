@@ -18,9 +18,9 @@ carries the identity?
 The list is `/data/aopc/identity/identity.apps`. The process can be matched
 two ways:
 
-- **by name** — the zygote passes the package name plus `:remote` for a
+- **by name**: the zygote passes the package name plus `:remote` for a
   secondary process;
-- **by uid** — `/data/aopc/identity/identity.uids`, written by the control
+- **by uid**: `/data/aopc/identity/identity.uids`, written by the control
   daemon from `/data/system/packages.list`.
 
 The uid matters because game packers rename their process (`PR_SET_NAME` and
@@ -60,9 +60,9 @@ absent.ro.arch
 ```
 
 `name=value` answers a property. `absent.name` removes the property from the
-identity entirely — it is not an empty value, so property reads return not
+identity entirely: it is not an empty value, so property reads return not
 found and an area enumeration does not list it. The table also carries the
-`absent.` forms of host-only properties that would reveal the x86 system.
+`absent.` forms of x86_64-only properties that would reveal the system.
 
 The image's table lives at `/system/etc/aopc/identity.env`. The seed copies
 it over the live table at each boot; the daemon preserves an applied player
@@ -86,7 +86,7 @@ the image's shared memory.
 
 Armed processes also get:
 
-- CPU core count from the guest CPU file instead of the host's count;
+- CPU core count from the guest CPU file instead of the real core count;
 - libc reads of `/proc/cpuinfo` redirected to the tablet CPU file
   (`/system/etc/aopccpu/cpuinfo.arm64.txt`, the path the translator uses);
 - table metadata and arm-source counters for the run record.
@@ -125,7 +125,7 @@ path policy.
 
 ## Kernel: files, memory and CPU
 
-The guest's libc performs syscalls directly through Houdini, so the host
+The guest's libc performs syscalls directly through Houdini, so the system
 bionic is not on the file-read path. File surfaces are therefore enforced in
 the kernel.
 
@@ -154,7 +154,7 @@ write and when the package list changes.
 
 The checked-in `policy.paths` has 76 paths, including 3 `!aopc.osarch.probe`
 exceptions that let the test app use its own Houdini binaries while the other
-rules still hide host details from it.
+rules still hide x86_64 details from it.
 
 ### `/proc` and memory (patches `0006`, `0017`, `0018`, `0030`)
 
@@ -173,14 +173,14 @@ rules still hide host details from it.
 The kernel can answer a configured release string and `aarch64` machine name
 for armed apps, via the opt-in command-line parameters `aopc_release=` and
 `aopc_fake_uname`. The banner is derived from the configured release rather
-than the host kernel, and `/proc/sys/kernel/version` is root-only. Unarmed
-processes keep the host's real answers so system tools keep working.
+than the running kernel, and `/proc/sys/kernel/version` is root-only. Unarmed
+processes keep their real answers so system tools keep working.
 
 ### Maps filter (patch `0008`)
 
 Optional and off unless the command line carries `aopc_maps_filter=<uid>` or
 `aopc_maps_filter=1`. It hides x86 binaries from `/proc/self/maps` while
-keeping host libraries Houdini needs. It is not required for the other
+keeping x86_64 libraries Houdini needs. It is not required for the other
 layers and does not by itself decide anti-cheat verdicts.
 
 ## CPU file and DRM/GL identity
@@ -233,25 +233,25 @@ Replies are `OK\n`, `OK\n<LENGTH>\n<body>`, or `ERR <message>\n`.
 
 ### Verbs and boundaries
 
-- `PING` — liveness.
-- `READ <path>` — reads inside `/data/aopc` or `/storage/emulated/0/aopc`;
+- `PING`: liveness.
+- `READ <path>`: reads inside `/data/aopc` or `/storage/emulated/0/aopc`;
   refuses `..` and symlinked paths out of the roots.
-- `LIST <dir>` — lists `.conf` files only in `/storage/emulated/0/aopc`.
-- `WRITE <path> <body>` — writes allowed files under those roots. It always
+- `LIST <dir>`: lists `.conf` files only in `/storage/emulated/0/aopc`.
+- `WRITE <path> <body>`: writes allowed files under those roots. It always
   refuses `control.uids`, `identity.env` and `applied.env` as root-written
   boundaries. Writing `identity.apps` validates package names, force-stops
   packages that just entered the list, rewrites `identity.uids` and
   republishes the path policy and input blindfolds.
-- `APPLY <path>` — reads a table only from
+- `APPLY <path>`: reads a table only from
   `/data/user/0/com.aopc.keymapper/files`, validates it, merges mandatory
   image hygiene (image `absent.` entries cannot be removed and image defaults
   fill missing names), installs `identity.env` and `applied.env` as `0600`,
   and installs or restores the CPU override. At boot the daemon re-applies
   `applied.env` after the seed rewrites the image table.
-- `REVERT` — restores the image table, removes `applied.env` and restores the
+- `REVERT`: restores the image table, removes `applied.env` and restores the
   default CPU body.
-- `CLOSE <package>` — force-stops an installed package.
-- `CLEAR <package>` — runs `pm clear` as root; handled on a worker thread so
+- `CLOSE <package>`: force-stops an installed package.
+- `CLEAR <package>`: runs `pm clear` as root; handled on a worker thread so
   other requests continue, replying when erasure finishes.
 
 The daemon also publishes input blindfolds: for each armed package uid it
@@ -267,7 +267,7 @@ before writing. A failed publication is logged and leaves the previous table
 intact. The app list is also validated before write, so an invalid list
 cannot silently drop coverage.
 
-## What is not covered
+## Uncovered cases
 
 - **The self-memory probe.** ACE's scan of the process's own memory is not a
   file or property read. Attaching Frida kills Houdini guest processes, so
@@ -275,5 +275,5 @@ cannot silently drop coverage.
 - **Anti-cheat verdicts are intermittent.** Compare rates across clean runs
   (see `tools/identity-ab.sh`), not a single run. The GPU/GL identity is not
   the verdict lever by itself.
-- **Host system processes.** Layers here are per armed package; unarmed
-  Android services and shell tools still see the real x86 host.
+- **Unarmed system processes.** Layers here are per armed package; unarmed
+  Android services and shell tools still see the real x86_64 system.
