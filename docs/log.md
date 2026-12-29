@@ -10982,3 +10982,9 @@ at **L3**.
 - **Fix.** Added the existing `libberberis_translator_all_to_x86_64_srcs` filegroup to `runtime/arm64/Android.bp`'s x86_64 source list and added the `TranslateRegionAtFirstGear(GuestAddr)` wrapper around `TranslateRegion<TranslationGear::kFirst>` in `runtime/arm64/translator_x86_64.cc`; exported as `patches/android/frameworks/libs/binary_translation/0007-runtime-supply-ARM64-direct-jump-patcher-for-AOSP-17.patch` (commit `99aa57d6` in the project tree).
 - **Checked.** `./tools/check-patch-series.sh` -> every series lands, `btrans` now 7 patches; `python3 tools/check-patch-placement.py` -> passes; `git diff --check` clean.
 - **Next.** Commit on `test/digitalis-a17-r2`, rerun `JOBS=4 ./build.sh android`.
+
+
+## 2026-12-30 - Digitalis Android build succeeds
+- **Result.** Seventh `JOBS=4 ./build.sh android` run finished with `ninja: 8m02.11s Build Succeeded: 4397 steps` and `build completed successfully (16:53 (mm:ss))`; the build script's end checks reported `android build complete` and all staged AOPC apps present. No further build errors occurred after `0007`.
+- **Artifacts verified in `android_17/out/target/product/aopc/`.** `system/lib64/libberberis_arm64.so` (3,214,288 bytes), `system/lib64/libberberis_exec_region.so`, `system/bin/berberis_program_runner_arm64`, `system/bin/berberis_program_runner_binfmt_misc_arm64`, `system/etc/init/berberis.rc`, `system/etc/binfmt_misc/arm64_dyn`, `system/etc/binfmt_misc/arm64_exe`, `system/etc/ld.config.arm64.txt`, `system/bin/arm64/linker64`, `system/lib64/arm64/libc.so` and `system/etc/aopccpu/cpuinfo.arm64.txt` are present. `system/build.prop` contains `ro.dalvik.vm.native.bridge=libberberis_arm64.so` and no ARM ISA/exec properties.
+- **Not claimed.** Image assembly (`./build.sh image`), flashing and hardware boot have not been run; device-level Digitalis translation, identity serving and path-policy checks remain pending.
