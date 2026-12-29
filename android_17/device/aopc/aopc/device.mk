@@ -1525,76 +1525,25 @@ PRODUCT_PACKAGES += \
     Mpv.preload \
     GamesManager
 
-# --- Native translation (ARM64 on x86_64): Intel Houdini ---------------------
-# Replaces the berberis/libndk_translation bridge (kept in ndk/ for reference).
-# Translator + runner are proprietary Intel blobs (houdini/, staged from the
-# recovery image), so they are prebuilt -- same situation as mesa/ and the
-# prior ndk/. See houdini/Android.bp and the README in /run/media/lenovo/Dev/
-# libhoudini for the full analysis.
-#
-# Everything here is prebuilt: the translator (libhoudini), its init
-# companion (installed as libdvb.so -- the donor's own name string is
-# patched to that name, because libtcb.so is a name the anti-cheat's rule set
-# knows; missing it aborts every ARM process, Fatal 0x0190017f), the binfmt
-# runner (houdini64), guest libc, and the full
-# tested donor guest set in /system/lib64/arm64 (houdini/guest-libs.mk,
-# GENERATED). No source-built guest libs (see below).
-#
-# libnb is the ONE thing here that is NOT a prebuilt: it is the native
-# bridge ART loads. It loads libhoudini.so, patches three bytes of it in
-# memory (the pool-B workspace count and the shared-ring translation path)
-# and forwards every callback to it. That way the Intel blob ships
-# UNMODIFIED, and the patch lives in source with a table that says what each
-# byte does -- see libnb/README.md.
-#
-# The blob therefore has to be the DONOR. tools/check-houdini-blob.sh refuses
-# an image that ships a patched blob, and libnb/tools/check-patches.py
-# refuses an image whose blob does not match libnb's patch table.
-PRODUCT_PACKAGES += \
-    libnb \
-    libhoudini \
-    houdini_companion \
-    houdini64 \
-    houdini_guest_libc
+# --- Native translation (ARM64 on x86_64): Digitalis ------------------------
+# Source-built Berberis fork in frameworks/libs/binary_translation: ARM64
+# guest libraries are Soong native_bridge variants (TARGET_NATIVE_BRIDGE_ARCH),
+# and the bridge library, proxy libraries, runners and berberis.rc come from
+# BERBERIS_PRODUCT_PACKAGES_ARM64_TO_X86_64.
+include frameworks/libs/binary_translation/berberis_config.mk
+PRODUCT_PACKAGES += $(BERBERIS_PRODUCT_PACKAGES_ARM64_TO_X86_64)
+PRODUCT_SOONG_NAMESPACES += \
+    frameworks/libs/native_bridge_support/android_api/libc
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+    $(BERBERIS_DISTRIBUTION_ARTIFACTS_ARM64)
+BUILD_BERBERIS := true
+BUILD_BERBERIS_ARM64_TO_X86_64 := true
+$(call soong_config_set,berberis,translation_arch,arm64_to_x86_64)
 
-# Guest libs ship ENTIRELY as donor prebuilts (houdini/guest-libs.mk,
-# GENERATED from the tested donor set). No source-built guest libs: the
-# berberis shims need linux-vdso.so.1 and segfault under Houdini, and any
-# source/prebuilt path overlap is a hard fsgen packaging conflict (Soong
-# installs guest variants along shared-dep edges no matter what
-# PRODUCT_PACKAGES says). Verified live 2026-10-15: donor set runs games.
-
-# Generated ARM64 guest-lib prebuilts (houdini/guest-libs.mk).
-include $(LOCAL_PATH)/houdini/guest-libs.mk
-
-# Non-ELF support files for Houdini. cc_prebuilt_* (Android.bp) installs only
-# the ELF above; these text/rc files are copied with PRODUCT_COPY_FILES.
-#   cpuinfo.arm64.txt : faked guest /proc/cpuinfo (what the translator
-#                       presents).  It goes to /system/etc/aopccpu/ -- the
-#                       port's own name, because the directory that carried
-#                       the translator's name was a tell of its own.
-#   binfmt_misc/*     : the registration strings the init rc feeds to
-#                       /proc/sys/fs/binfmt_misc/register (arm64, e_machine
-#                       0xb7) -> handler /system/bin/aopchd64.  They go to
-#                       /system/etc/aopc/, which the path policy hides from
-#                       the games.
-#
-# The init rc comes from the libnb repo, NOT from the translator repo: the
-# translator's own init.houdini.rc registers the binfmt entries on
-# ro.dalvik.vm.native.bridge=libhoudini.so, so with the bridge renamed to
-# libnb.so it registers nothing and the standalone arm64-executable path
-# silently stops working while the JNI path carries on.  libnb ships its own
-# rc for exactly that reason -- see libnb/README.md.
-#
-# It keeps the DESTINATION name init.houdini.rc: the port's disk-install and
-# libnb-install tooling sed that exact path on the device (tools/
-# port-disk-install.sh, tools/libnb-install.sh), and the file on the device
-# is the houdini bridge's rc either way.
+# The guest's /proc/cpuinfo file (reads by the translator's cpuinfo hook in
+# kernel_api/arm64/open_emulation.cc). Kept under its historic source path.
 PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/houdini/etc/houdini/cpuinfo.arm64.txt:$(TARGET_COPY_OUT_SYSTEM)/etc/aopccpu/cpuinfo.arm64.txt \
-    $(LOCAL_PATH)/houdini/etc/houdini/binfmt_misc/arm64_exe:$(TARGET_COPY_OUT_SYSTEM)/etc/aopc/arm64_exe \
-    $(LOCAL_PATH)/houdini/etc/houdini/binfmt_misc/arm64_dyn:$(TARGET_COPY_OUT_SYSTEM)/etc/aopc/arm64_dyn \
-    $(LOCAL_PATH)/libnb/etc/init/init.libnb.rc:$(TARGET_COPY_OUT_SYSTEM)/etc/init/init.houdini.rc
+    $(LOCAL_PATH)/houdini/etc/houdini/cpuinfo.arm64.txt:$(TARGET_COPY_OUT_SYSTEM)/etc/aopccpu/cpuinfo.arm64.txt
 
 # The port's identity: the property table and the list of packages that carry
 # it.  The two files are GENERATED (tools/identity-templates.py) and committed,
@@ -1622,48 +1571,13 @@ PRODUCT_COPY_FILES += \
 # app list.  The daemon publishes them for every package on that list, so the
 # lever is in force after every boot and is not something to arm by hand.
 
-# Bridge properties: select the native bridge. Only ro.dalvik.vm.native.bridge
-# is set, and it names libnb.so -- ART dlopen()s this name and resolves one
-# symbol from it, so the bridge has to keep it.
-#
-# The bridge is libnb.so, NOT libhoudini.so: ART dlopen()s this name and
-# resolves one symbol from it. libnb loads the real translator and patches it
-# in memory. init.libnb.rc registers the binfmt entries on the same property,
-# so it follows the rename.
-#
-# The three that used to be here are gone (2026-12-05):
-#
-#   ro.dalvik.vm.isa.arm=x86
-#   ro.dalvik.vm.isa.arm64=x86_64
-#   ro.enable.native.bridge.exec=1
-#
-# They were set for parity with the donor's setup.  The exec flag has no reader
-# at all in this stack (it is the flag AOSP's own riscv bridge gates its binfmt
-# rc on), and the port's own init does not use it: the binfmt entries come from
-# init.houdini.rc, whose content is the libnb repo's, and it registers on the
-# bridge's NAME.
-#
-# One reader, and what it costs (2026-12-05, measured):
-# art/libartservice/service/java/com/android/server/art/utils/Utils.java:242
-# reads one of them -- "ro.dalvik.vm.isa." + isa -- to map an app's ABI to the
-# ISA its code is compiled for.  It is the ART service's only reader, and the
-# port's behaviour does not change without it: the device's ABI list is
-# "x86_64,arm64-v8a", so the fallback (the device's preferred ABI) and the
-# property give the SAME abi, the SAME dexopt target and the SAME oat
-# directory (measured on the device: /data/app/.../oat/x86_64).  What changes
-# is the service's bookkeeping: it stops calling the app's primary ABI
-# "arm64-v8a, translated to x86_64" and calls it x86_64.
-#
-# They are gone because of what they ARE, not because of what reads them: the
-# anti-cheat's rule VM walks the property AREA with find_nth + read, and the area
-# is global -- one area for the whole device.  A property in it cannot be
-# per-app, so a property that says "x86" there is a property every app sees.
-# Absent is what a phone has, and the port's own runtime module already
-# answered "absent" for them (spoof.json: ro.dalvik.vm.isa.arm, .arm64 and
-# ro.enable.native.bridge.exec are all null there).  See
-# docs/superpowers/specs/2026-12-05-in-tree-spoof-design.md section 4.1.1.
+# Bridge properties: only ro.dalvik.vm.native.bridge is set. ART dlopen()s
+# libberberis_arm64.so and resolves one symbol; berberis.rc registers the
+# binfmt entries (and mounts binfmt_misc) on the same property. The x86 ISA
+# and ro.enable.native.bridge.exec properties stay absent on purpose (global
+# property area, anti-cheat rule VM, identity table).
 PRODUCT_SYSTEM_PROPERTIES += \
-    ro.dalvik.vm.native.bridge=libnb.so
+    ro.dalvik.vm.native.bridge=libberberis_arm64.so
 
 # Desktop window shape, per package.
 #

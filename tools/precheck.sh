@@ -1426,12 +1426,11 @@ else
     # docs/codm/data/measured-live-marks.txt), and a phone answers none of
     # them, so they belong here.  So the shipped set has to hold every
     # measured path, and any path beyond them has to be one of the port's own.
-    # The TRANSLATOR'S marks are the port's own too: the runner is the
-    # port's own binfmt handler (a phone runs arm64 natively and has no
-    # such interpreter), and the kernel's own registration for it names it.
-    # The runner's name is the port's own rename -- "/system/bin/houdini64"
-    # is a path the anti-cheat's rule set knows, so the port ships
-    # "aopchd64" and the rule can never fire.
+    # The TRANSLATOR'S marks are the port's own too: Digitalis registers
+    # arm64 binfmt handlers (a phone runs arm64 natively and registers
+    # nothing), and the registration strings, rc file and runner binaries
+    # name the translator.  The runners carry the instrument's exception;
+    # the registration directory and rc are hidden outright.
     #
     # The PORT'S OWN FILES, measured against a real phone (a LineageOS Poco
     # F5 over USB, 2026-12-11, docs/codm/data/measured-phone-vs-port-files
@@ -1484,10 +1483,10 @@ else
 # The DEVICE-PROTECTED store of the same manager app: the port's own root.
 # The reason is in the port's own policy.paths.
 /data/user_de/0/me.weishu.kernelsu
-/system/bin/aopchd64
-/system/bin/houdini64
-/system/lib64/libhoudini.so
-/system/lib64/libnb.so
+/system/etc/binfmt_misc
+/system/etc/init/berberis.rc
+/system/bin/berberis_program_runner_binfmt_misc_arm64
+/system/bin/berberis_program_runner_arm64
 /system/bin/kcmdlinemodprobe
 /system/lib64/libclang_rt.asan-x86_64-android.so
 /system/lib64/libclang_rt.ubsan_standalone-x86_64-android.so

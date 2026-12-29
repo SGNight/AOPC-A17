@@ -24,17 +24,13 @@ TARGET_2ND_CPU_ABI := x86
 # for the boot loop this prevents.
 
 # --- Native bridge (ARM64 translation) ---------------------------------------
-# Berberis/NDK translation: ARM64 apps run on this x86_64 device. Same four
-# Only TARGET_NATIVE_BRIDGE_ABI is set: it appends arm64-v8a to
-# ro.product.cpu.abilist (build/make/core/board_config.mk) so ARM apps stay
-# installable and Houdini (selected at runtime via
-# ro.dalvik.vm.native.bridge) translates them. The ARCH/VARIANT lines are
-# DELIBERATELY absent: they feed Soong's NativeBridgeArch config, which
-# auto-builds a source guest twin for every installed host lib -- each twin
-# collides with the tested donor prebuilt in houdini/ (hard kati/fsgen
-# error), and the berberis shims segfault under Houdini at runtime anyway.
-# Net: x86_64 builds from source, arm64 ships donor blobs only. 64-bit
-# guest only, so no TARGET_NATIVE_BRIDGE_2ND_ABI.
+# Digitalis translates ARM64 apps on x86_64. TARGET_NATIVE_BRIDGE_ARCH makes
+# Soong build native_bridge guest variants of the libraries they need and
+# gates their install (same trio as generic_x86_64_arm64); ABI appends
+# arm64-v8a to ro.product.cpu.abilist. 64-bit guest only: no 2ND_ARCH.
+TARGET_NATIVE_BRIDGE_ARCH := arm64
+TARGET_NATIVE_BRIDGE_ARCH_VARIANT := armv8-a
+TARGET_NATIVE_BRIDGE_CPU_VARIANT := generic
 TARGET_NATIVE_BRIDGE_ABI := arm64-v8a
 
 # --- Device identity (spoofed) ----------------------------------------------
@@ -118,17 +114,10 @@ DEVICE_MANIFEST_FILE := device/aopc/aopc/manifest.xml
 DEVICE_MATRIX_FILE := device/aopc/aopc/compatibility_matrix.xml
 BOARD_VENDOR_SEPOLICY_DIRS += device/aopc/aopc/sepolicy
 
-# The native bridge's own policy, from the libnb repo (a separate repository;
-# see libnb/README.md).  init needs two permissions to register the binfmt
-# entries: to mount binfmt_misc (proc:dir mounton) and to write the
-# registration strings (binfmt_miscfs:file write).  Without them the arm64
-# exec path is silently not registered on an ENFORCING build -- the port
-# measures in permissive mode, where the denials are logged and ignored.
-# Measured on the port 2026-11-22:
-#   avc: denied { mounton } for comm="init" path="/proc/sys/fs/binfmt_misc"
-#   avc: denied { write }   for comm="init" name="register" dev="binfmt_misc"
-# AOSP's own cuttlefish and goldfish carry the same two lines next to their
-# binfmt rules.
+# binfmt_misc init policy (historic directory name; used by Digitalis's
+# berberis.rc as well as libnb): init needs mounton on the binfmt_misc mount
+# point and write on register. Measured on the port 2026-11-22; AOSP's
+# cuttlefish and goldfish carry the same two lines next to their binfmt rules.
 BOARD_VENDOR_SEPOLICY_DIRS += device/aopc/aopc/libnb/sepolicy
 
 # Private platform policy additions. Needed for the bpffs name transitions,

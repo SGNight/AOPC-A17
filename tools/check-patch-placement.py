@@ -57,6 +57,7 @@ R1_BASES = {
     "cts": "3d1bf2a7eb2b7aaa4636c854ef481f256c40c2dd",
     "external/minigbm": "ce79bbee67b3e2ea7abb110e1415e9ceceaa6471",
     "frameworks/base": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+    "frameworks/libs/binary_translation": "1290e88c60304844bd6e1c0778241ca249d64019",
     "frameworks/native": "ae266dcb706d083868578cfedce381ef44488a07",
     "hardware/interfaces": "0162af698935100a590b7359581ac8b1b80693e5",
     "packages/apps/Launcher3": "c612e6ece389f21c40f8cb9cd9a4b44239f00009",

@@ -174,6 +174,7 @@ run_series release   "android_17/build/release"             "patches/android/bui
 run_series make      "android_17/build/make"                "patches/android/build/make"
 run_series sepolicy  "android_17/system/sepolicy"           "patches/android/system/sepolicy"
 run_series core      "android_17/system/core"               "patches/android/system/core"
+run_series btrans    "android_17/frameworks/libs/binary_translation" "patches/android/frameworks/libs/binary_translation"
 run_series vold      "android_17/system/vold"               "patches/android/system/vold"
 run_series art       "android_17/art"                       "patches/android/art"
 run_series hwif      "android_17/hardware/interfaces"       "patches/android/hardware/interfaces"

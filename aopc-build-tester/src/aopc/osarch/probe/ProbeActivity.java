@@ -18,7 +18,7 @@
  *   os.arch          the JVM property a game reads
  *   uname.machine    the same property, read natively (the host's answer)
  *   CPU_ABI          the ABI the app was installed for
- *   maps             whether libnb.so and libhoudini.so are in this process
+ *   maps             whether the Digitalis translator is in this process
  *
  * and, since 2026-11-23, the values the layered-spoofing plan compares:
  * the identity the app sees (Build.TYPE, SDK_INT, FINGERPRINT, MODEL,
@@ -408,9 +408,9 @@ public class ProbeActivity extends Activity {
      * the measurement is checked against.  A path that is still visible to
      * this app is a path the port's policy is not hiding.
      *
-     * The RUNNER is not in this list: it carries the port's own exception
-     * (RUNNER_PATHS below), and it is asked on its own.  The copy of the
-     * list is checked against the port's own file at build time, so it
+     * The RUNNERS are not in this list: they carry the port's own exception
+     * (RUNNER_PATHS below), and they are asked on their own.  The copy of
+     * the list is checked against the port's own file at build time, so it
      * cannot go stale: aopc-build-tester/build.sh compares the two.
      */
     private static final String[] POLICY_PATHS = {
@@ -468,6 +468,8 @@ public class ProbeActivity extends Activity {
             "/system/bin/tinymix",
             "/system/bin/tinypcminfo",
             "/system/bin/tinyplay",
+            "/system/etc/binfmt_misc",
+            "/system/etc/init/berberis.rc",
             "/dev/input",
             "/proc/bus/input/devices",
             "/sys/class/input",
@@ -490,49 +492,23 @@ public class ProbeActivity extends Activity {
     };
 
     /**
-     * The runner: the port's own exception, and the only path the policy
+     * The runners: the port's own exception, and the only paths the policy
      * leaves visible to this app.
      *
-     * The port RENAMES the translator's runner to aopchd64 (a phone has no
-     * such binary), and the policy hides BOTH names from every package on
-     * the app list -- the old one because the anti-cheat's own rule set
-     * names it (the rule YYX-CloudInstanPlay, id 45), the new one because
-     * it is the port's own mark.  The one exception is this app: it runs
-     * the runner to read the translator's version, and that is the one
-     * thing the policy denies it.
+     * Digitalis ships an x86_64 binfmt_misc runner and a standalone program
+     * runner (a phone runs arm64 natively and has neither), and the policy
+     * hides both from every package on the app list.  The one exception is
+     * this app: it may inspect them, and that is the one thing the policy
+     * denies the games.
      *
-     * So the runner is visible HERE on purpose and it is not a leak.  It
-     * is a leak if a GAME can see it, and the games' view is measured
-     * from the host, where every package on the app list is asked with
-     * its own uid: tools/check-app-list-view.sh.  Measured on the port,
-     * 2026-12-12: every package on the app list is blind to the runner
-     * (stat and open both absent) and only this app sees it.
-     *
-     * The runner's LIBRARY is the third name here, and it carries the same
-     * exception.  The port's policy hid the library from the games on
-     * 2026-12-15: the library is loaded by the ZYGOTE and the app inherits
-     * the mapping (the same address and the same inode in the zygote, in
-     * system_server and in the app), so the app's own uid never opens it --
-     * but the HOST's helper processes, the shell and ls and grep the
-     * anti-cheat spawns, read the host's directory, and a walk of
-     * /system/lib64 found the name there.  This app keeps the file,
-     * because the runner LINKS it: without it the runner cannot start and
-     * the translator's version cannot be read.
-     *
-     * The BRIDGE (libnb.so) is the fourth name, and it is the same case:
-     * the runner links it too, and the port's policy hid it from the games
-     * on the same day for the same reason -- the app inherits the mapping
-     * from the zygote and never opens the file, while the anti-cheat's
-     * helper processes read the host's directory.  The guest does not run
-     * the runner: the measured rounds show the guest exec'ing HOST
-     * binaries only (stat, head, ls, grep, printf, getprop), so the arm64
-     * binary format never comes up and the bridge's own loader never runs
-     * for a game.
+     * So the runners are visible HERE on purpose and they are not a leak.
+     * They are a leak if a GAME can see them, and the games' view is
+     * measured from the host, where every package on the app list is asked
+     * with its own uid: tools/check-app-list-view.sh.
      */
     private static final String[] RUNNER_PATHS = {
-            "/system/bin/aopchd64",
-            "/system/lib64/libhoudini.so",
-            "/system/lib64/libnb.so",
+            "/system/bin/berberis_program_runner_binfmt_misc_arm64",
+            "/system/bin/berberis_program_runner_arm64",
     };
 
     /**
@@ -2704,7 +2680,7 @@ public class ProbeActivity extends Activity {
             String line;
             while ((line = in.readLine()) != null) {
                 lines++;
-                if (line.contains("libnb.so") || line.contains("libhoudini.so")
+                if (line.contains("libberberis")
                         || line.contains("libnativebridge_lazy.so")) {
                     String name = line.substring(line.indexOf('/'));
                     if (found.indexOf(name) < 0) {
@@ -2734,7 +2710,7 @@ public class ProbeActivity extends Activity {
      * the translator, the native bridge and the x86_64 runtime -- is far below
      * them.  So the whole file is read and the two readings are compared.
      */
-    private static final String[] X86_NAMES = {"x86_64", "houdini", "libnb"};
+    private static final String[] X86_NAMES = {"x86_64", "berberis"};
 
     /**
      * The process's own maps, as the HOST sees them.
@@ -3072,39 +3048,32 @@ public class ProbeActivity extends Activity {
     private static native String nativeTranslator();
 
     /**
-     * The translator's own version, asked of the translator itself.
+     * The Digitalis translator's own version.
      *
-     * /system/bin/aopchd64 --version prints it ("Houdini version:
-     * 17.0.0_z.39885.g").  The blob cannot be read: the port's path policy
-     * denies the translator to the app, which is the right answer for a game
-     * and no answer for this report -- so the app asks the tool, and the
-     * tool answers.
+     * Digitalis's native bridge logs ro.berberis.version when it is set;
+     * the AOPC image does not set it, so the bridge library in this
+     * process's maps is the fallback identity.
      */
     private static String readTranslatorVersion() {
-        Throwable last = null;
-        // The port renames the translator's runner to aopchd64, because
-        // "/system/bin/houdini64" is a path the anti-cheat's rule set knows.
-        // The new name is asked first and the old one is the fallback, for
-        // an image that predates the rename.
-        for (String runner : new String[] {"/system/bin/aopchd64", "/system/bin/houdini64"}) {
-            try {
-                Process process = new ProcessBuilder(runner, "--version")
-                        .redirectErrorStream(true)
-                        .start();
-                String out = new String(process.getInputStream().readAllBytes(),
-                        StandardCharsets.UTF_8);
-                process.waitFor();
-                for (String line : out.split("\n")) {
-                    if (line.toLowerCase().contains("version")) {
-                        return line.trim();
+        try {
+            String props = nativeProps(new String[] {"ro.berberis.version"});
+            for (String line : props.split("\n")) {
+                if (line.startsWith("ro.berberis.version=")) {
+                    String version = line.substring("ro.berberis.version=".length()).trim();
+                    if (!version.isEmpty()) {
+                        return "Digitalis " + version;
                     }
                 }
-                return out.trim().isEmpty() ? "(no answer)" : out.trim();
-            } catch (Throwable t) {
-                last = t;
             }
+        } catch (Throwable ignored) {
+            // fall back to the maps below
         }
-        return "(failed: " + last + ")";
+        String bridge = bridgeInThisProcess();
+        if (!bridge.isEmpty() && !bridge.startsWith("not yet")
+                && !bridge.startsWith("unavailable")) {
+            return "Digitalis (" + bridge + ")";
+        }
+        return "(ro.berberis.version unset; native bridge not in maps yet)";
     }
 
     /**
@@ -3253,7 +3222,7 @@ public class ProbeActivity extends Activity {
                     "the port's own kernel"},
             {"/proc/sys/kernel/arch", "x86_64",
                     "the port's own machine"},
-            {"/proc/mounts", "houdini", "the translator's own mount"},
+            {"/proc/mounts", "binfmt_misc", "the translator's binfmt_misc mount"},
             {"/proc/mounts", "aopc", "the port's own mounts"},
     };
 
@@ -3303,6 +3272,8 @@ public class ProbeActivity extends Activity {
             "aopc-spoof.log", "aopc-spoof.armed", ".aopc-maps",
             "libclcore_x86.bc", "tinycap", "tinyhostless", "tinymix",
             "tinypcminfo", "tinyplay",
+            "berberis_program_runner_binfmt_misc_arm64",
+            "berberis_program_runner_arm64",
             // The port's own GRAPHICS stack.  These are in the list so
             // that the instrument MEASURES them: they are the names of the
             // host's real GPU drivers and of the port's own GL stack, and
@@ -3345,8 +3316,10 @@ public class ProbeActivity extends Activity {
             {"/data/user/0/me.weishu.kernelsu", "both"},
             {"/data/user_de/0/me.weishu.kernelsu", "both"},
             {"/system/xbin/su", "both"},
-            {"/system/bin/aopchd64", "both"},
-            {"/system/bin/houdini64", "both"},
+            {"/system/etc/binfmt_misc", "both"},
+            {"/system/etc/init/berberis.rc", "both"},
+            {"/system/bin/berberis_program_runner_binfmt_misc_arm64", "both"},
+            {"/system/bin/berberis_program_runner_arm64", "both"},
             {"/system/lib64/arm64", "host"},
             // The anti-cheat's own RULE paths that exist on this port
             // (docs/codm/data/ace-paths-present-on-port.tsv): a rule
@@ -3393,8 +3366,8 @@ public class ProbeActivity extends Activity {
     private String interpreterPathReport() {
         StringBuilder out = new StringBuilder();
         String[] files = {
-                "/system/etc/aopc/arm64_dyn",
-                "/system/etc/aopc/arm64_exe",
+                "/system/etc/binfmt_misc/arm64_dyn",
+                "/system/etc/binfmt_misc/arm64_exe",
         };
         for (String file : files) {
             /* The armed view first: the policy's rule for the directory is
@@ -3429,9 +3402,8 @@ public class ProbeActivity extends Activity {
             }
             out.append(file).append(" names ")
                     .append(path.isEmpty() ? "(nothing)" : path);
-            if (path.equals("/system/bin/houdini64")) {
-                out.append(" -- the path the anti-cheat's own rule set names"
-                        + " (id 45), and the games can read this file");
+            if (path.equals("/system/bin/berberis_program_runner_binfmt_misc_arm64")) {
+                out.append(" -- the Digitalis runner, and the games can read this file");
             } else if (path.startsWith("/system/bin/")) {
                 out.append(" -- the port's own name, in a file the games can read");
             }

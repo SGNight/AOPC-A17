@@ -1,0 +1,201 @@
+From e10142760ad7023a6b2b4fa89ada20a2eaaa34e9 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Tue, 29 Dec 2026 19:21:58 +0100
+Subject: [PATCH] aopc: serve the port's guest cpuinfo and gate Digitalis init
+ on the bridge
+
+The guest's /proc/cpuinfo is the port's own SM-X910 file at
+/system/etc/aopccpu/cpuinfo.arm64.txt (the image and the seed/daemon
+already serve it), not a synthesized Cortex-A55 with cpuid and
+asimdrdm that contradicts the identity.
+
+berberis.rc mounts binfmt_misc unconditionally and registers the arm64
+binfmt entries on the bridge property the port sets, without the
+ro.enable.native.bridge.exec / ro.dalvik.vm.isa.arm64 properties that
+the port keeps absent from the global property area.
+
+Change-Id: I2f487fe38187c249af0a756dafc78adb9c8a6a8c
+---
+ kernel_api/arm64/open_emulation.cc            | 40 +------------------
+ .../berberis/kernel_api/open_emulation.h      | 15 -------
+ kernel_api/open_emulation.cc                  | 38 ------------------
+ prebuilt/system/etc/init/berberis.rc          | 12 ++----
+ 4 files changed, 4 insertions(+), 101 deletions(-)
+
+diff --git a/kernel_api/arm64/open_emulation.cc b/kernel_api/arm64/open_emulation.cc
+index 7731242c..4b81931f 100644
+--- a/kernel_api/arm64/open_emulation.cc
++++ b/kernel_api/arm64/open_emulation.cc
+@@ -20,9 +20,6 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ 
+-#include <cstdio>
+-#include <string>
+-
+ #include "berberis/base/tracing.h"
+ 
+ namespace berberis {
+@@ -108,42 +105,7 @@ int SwapArchSpecificBits(int flags) {
+ 
+ }  // namespace
+ 
+-const char* kGuestCpuinfoPath = "/system/etc/cpuinfo.arm64.txt";
+-
+-std::string FormatGuestCpuinfo(int num_cpus) {
+-  if (num_cpus < 1) {
+-    num_cpus = 1;
+-  }
+-  // One block per online CPU, in the ARM64 /proc/cpuinfo field layout the
+-  // guest cpuinfo library parses. The feature list is the ARM64 ISA surface
+-  // Digitalis translates (matches the HWCAPs the guest sees: LSE 'atomics',
+-  // FP16 'fphp'/'asimdhp', RDM 'asimdrdm', LRCPC 'lrcpc', DC CVAP 'dcpop',
+-  // dotprod 'asimddp', AES/PMULL/SHA1/SHA2/CRC32). The implementer/part/variant
+-  // describe a generic ARMv8 core (0x41 = 'ARM', 0xd05 = Cortex-A55); only the
+-  // CPU count is taken from the real device, so a guest sees the emulator's
+-  // actual online core count rather than a hard-coded value.
+-  std::string out;
+-  out.reserve(static_cast<size_t>(num_cpus) * 256);
+-  for (int i = 0; i < num_cpus; ++i) {
+-    char block[512];
+-    int n = snprintf(block, sizeof(block),
+-                     "processor\t: %d\n"
+-                     "BogoMIPS\t: 38.40\n"
+-                     "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 "
+-                     "atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\n"
+-                     "CPU implementer\t: 0x41\n"
+-                     "CPU architecture: 8\n"
+-                     "CPU variant\t: 0x1\n"
+-                     "CPU part\t: 0xd05\n"
+-                     "CPU revision\t: 0\n"
+-                     "\n",
+-                     i);
+-    if (n > 0) {
+-      out.append(block, static_cast<size_t>(n));
+-    }
+-  }
+-  return out;
+-}
++const char* kGuestCpuinfoPath = "/system/etc/aopccpu/cpuinfo.arm64.txt";
+ 
+ int ToHostOpenFlags(int guest_flags) {
+   int unknown_guest_flags = guest_flags & ~(kCompatibleOpenFlags | kArchSpecificMask);
+diff --git a/kernel_api/include/berberis/kernel_api/open_emulation.h b/kernel_api/include/berberis/kernel_api/open_emulation.h
+index b2275b15..0c426869 100644
+--- a/kernel_api/include/berberis/kernel_api/open_emulation.h
++++ b/kernel_api/include/berberis/kernel_api/open_emulation.h
+@@ -25,10 +25,6 @@
+ // #include <sys/stat.h>
+ #include <sys/types.h>
+ 
+-// region digitalis
+-#include <string>
+-// endregion
+-
+ namespace berberis {
+ 
+ int ToHostOpenFlags(int guest_flags);
+@@ -42,17 +38,6 @@ void CloseEmulatedProcSelfMapsFileDescriptor(int fd);
+ 
+ extern const char* kGuestCpuinfoPath;
+ 
+-// region digitalis
+-#if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
+-// Builds a synthetic guest /proc/cpuinfo for `num_cpus` online CPUs, in the
+-// ARM64 field layout the guest's cpuinfo library expects. Defined in the
+-// arch-specific arm64/open_emulation.cc; consumed by OpenatForGuest, which
+-// serves the result from a memfd instead of opening the static
+-// kGuestCpuinfoPath file, so the reported core count tracks the real device.
+-std::string FormatGuestCpuinfo(int num_cpus);
+-#endif
+-// endregion digitalis
+-
+ }  // namespace berberis
+ 
+ #endif  // BERBERIS_KERNEL_API_OPEN_EMULATION_H_
+diff --git a/kernel_api/open_emulation.cc b/kernel_api/open_emulation.cc
+index 633970ce..fc1b0be5 100644
+--- a/kernel_api/open_emulation.cc
++++ b/kernel_api/open_emulation.cc
+@@ -24,9 +24,6 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <mutex>
+-// region digitalis
+-#include <string>
+-// endregion
+ #include <utility>
+ 
+ #include "berberis/base/arena_alloc.h"
+@@ -271,31 +268,6 @@ const char* TryTranslateProcCpuinfoPath(const char* path, int flags) {
+   return nullptr;
+ }
+ 
+-// region digitalis
+-#if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
+-// Serve a guest /proc/cpuinfo synthesized from the real online CPU count out of
+-// a memfd, instead of opening the static kGuestCpuinfoPath file. This keeps the
+-// guest-visible core count in sync with the actual emulator/host CPU config
+-// rather than a hard-coded value. Mirrors OpenatProcSelfMapsForGuest's
+-// synthesize-into-a-memfd approach.
+-int OpenatProcCpuinfoForGuest(int dirfd, int flags, mode_t mode) {
+-  long online = sysconf(_SC_NPROCESSORS_ONLN);
+-  std::string content = FormatGuestCpuinfo(online > 0 ? static_cast<int>(online) : 1);
+-  if (content.empty()) {
+-    // Unreachable in practice (FormatGuestCpuinfo always emits >=1 block); fall
+-    // back to the static file so behaviour degrades rather than breaks.
+-    return openat(dirfd, kGuestCpuinfoPath, flags, mode);
+-  }
+-  int mem_fd = CreateMemfdOrDie("[guest /proc/cpuinfo]");
+-  WriteFullyOrDie(mem_fd, content.c_str(), content.size());
+-  lseek(mem_fd, 0, 0);
+-  TRACE("Openat for /proc/cpuinfo: synthesized %zu bytes for %ld online cpu(s)",
+-        content.size(), online);
+-  return mem_fd;
+-}
+-#endif
+-// endregion
+-
+ }  // namespace
+ 
+ bool IsFileDescriptorEmulatedProcSelfMaps(int fd) {
+@@ -403,16 +375,6 @@ int OpenatForGuest(int dirfd, const char* path, int guest_flags, mode_t mode) {
+   }
+ #endif
+ 
+-#if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
+-  // For the arm64 guest, synthesize /proc/cpuinfo from the real online CPU
+-  // count instead of opening the static kGuestCpuinfoPath file. TryTranslate...
+-  // returns exactly that sentinel pointer when it matched /proc/cpuinfo.
+-  if (real_path == kGuestCpuinfoPath) {
+-    return OpenatProcCpuinfoForGuest(dirfd, host_flags, mode);
+-  }
+-#endif
+-  // endregion
+-
+   return openat(dirfd, real_path != nullptr ? real_path : path, host_flags, mode);
+ }
+ 
+diff --git a/prebuilt/system/etc/init/berberis.rc b/prebuilt/system/etc/init/berberis.rc
+index f64696a9..3f5e0460 100644
+--- a/prebuilt/system/etc/init/berberis.rc
++++ b/prebuilt/system/etc/init/berberis.rc
+@@ -1,13 +1,7 @@
+ # Enable native bridge for target executables
+-on early-init && property:ro.enable.native.bridge.exec=1
++on early-init
+     mount binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+ 
+-on property:ro.enable.native.bridge.exec=1 && property:ro.dalvik.vm.isa.riscv64=x86_64
+-    copy /system/etc/binfmt_misc/riscv64_exe /proc/sys/fs/binfmt_misc/register
+-    copy /system/etc/binfmt_misc/riscv64_dyn /proc/sys/fs/binfmt_misc/register
+-
+-# region digitalis - ARM64 binfmt_misc registration
+-on property:ro.enable.native.bridge.exec=1 && property:ro.dalvik.vm.isa.arm64=x86_64
++on property:ro.dalvik.vm.native.bridge=libberberis_arm64.so
+     copy /system/etc/binfmt_misc/arm64_exe /proc/sys/fs/binfmt_misc/register
+-    copy /system/etc/binfmt_misc/arm64_dyn /proc/sys/fs/binfmt_misc/register
+-# endregion
+\ No newline at end of file
++    copy /system/etc/binfmt_misc/arm64_dyn /proc/sys/fs/binfmt_misc/register
+\ No newline at end of file

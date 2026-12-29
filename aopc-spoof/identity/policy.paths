@@ -101,57 +101,33 @@
 # nothing to hide.  Measured on the port, 2026-12-10: /system/app carries no
 # mumu, emu or ludashi entry.
 #
-# THE TRANSLATOR'S OWN MARKS.  The port runs the arm64 guest through Houdini,
-# and the translator leaves three of its own marks where a phone has none:
-# the interpreter binary, the directory the translator keeps its
-# configuration in, and the kernel's own binfmt_misc registration for it.
-# The third is the loudest: /proc/sys/fs/binfmt_misc/arm64_dyn reads
-# (on an image built before the rename)
+# THE TRANSLATOR'S OWN MARKS.  The port runs the arm64 guest through
+# Digitalis (frameworks/libs/binary_translation, ARM64 to x86_64), and the
+# translator leaves marks where a phone has none: the two runner binaries,
+# the binfmt_misc registration strings and init's own rc file.  The
+# registration strings name the runner:
 #
-#   enabled
-#   interpreter /system/bin/houdini64
-#   flags: P
-#   offset 0
-#   magic 7f454c460201010000000000000000000300b7
+#   :arm64_dyn:M::...::/system/bin/berberis_program_runner_binfmt_misc_arm64:P
 #
-# and the anti-cheat's own rule set has a path that is exactly
-# /system/bin/houdini64 (the rule YYX-CloudInstanPlay, id 45).  A phone has
-# no such interpreter and no such registration: it runs arm64 natively.
+# and /proc/sys/fs/binfmt_misc/arm64_dyn spells the same interpreter out.
+# A phone runs arm64 natively and registers nothing, so /proc/sys/fs/binfmt_misc
+# (below), /system/etc/binfmt_misc and /system/etc/init/berberis.rc are
+# hidden outright, and the runners carry the instrument's exception.  init
+# reads the strings and the rc as root before arming, and the path policy
+# never filters root; the guest itself opens neither.
 #
-# The port RENAMES the runner to aopchd64, so that rule can never fire at
-# all -- the path it names is not there any more, for any process.  The rule
-# below hides the new name from the games.
+# /system/etc/aopccpu is NOT hidden: the identity's guest cpuinfo file lives
+# inside it, and hiding the directory would take the guest's /proc/cpuinfo
+# with it.  The name in it is the port's own, and the port's own name is not
+# an emulator tell.
 #
-# ONLY THE NEW NAME IS HERE.  The rename landed with the image, and the
-# port carries it too: /system/bin/houdini64 is not there any more
-# (measured on the port, 2026-12-20), so the path the anti-cheat's own
-# rule set names (id 45) can never fire -- a path that is not there cannot
-# be a record, and a rule for it would be a rule that cannot fire.
-#
-# /system/etc/houdini is GONE: the directory that named the translator is
-# not in the image any more, and the guest's cpuinfo file moved with it.
-# The bridge rewrites the path the translator reads, byte for byte (the
-# libnb patch 0009), and the image, the seed, the daemon and bionic follow
-# the new path (/system/etc/aopccpu/cpuinfo.arm64.txt).
-#
-# THE NEW DIRECTORY IS NOT HERE either, and for the same reason as the old
-# one: the identity's guest cpuinfo file lives inside it, and hiding the
-# directory would take the guest's /proc/cpuinfo with it.  The name in it
-# is the port's own, and the port's own name is not an emulator tell.
-#
-# The binfmt registration strings moved INTO the port's own directory
-# (/system/etc/aopc/arm64_exe and /system/etc/aopc/arm64_dyn), which IS in
-# the table below: they name the interpreter ("::/system/bin/aopchd64:P"),
-# a game that reads them learns the runner's path -- which is exactly the
-# path the anti-cheat's own rule set names (the rule YYX-CloudInstanPlay,
-# id 45), and the one the rename exists to kill.  The strings do not have
-# to live where the games can read them: init copies them into
-# /proc/sys/fs/binfmt_misc/register as root, and the path policy never
-# filters root.  The translator's blob does not read them (the only path
-# inside it is the guest's cpuinfo), so hiding them costs the guest
-# nothing.  Measured on the port, 2026-12-12: with the rule the strings
-# are absent to every package on the app list (stat, open and listing)
-# and the guest's cpuinfo is still there.
+# THE TRANSLATOR'S OWN LIBRARIES are NOT hidden either: an armed guest
+# process dlopen()s /system/lib64/libberberis_exec_region.so and its proxy
+# libraries (/system/lib64/libberberis_proxy_*.so) by absolute path while
+# translating guest code, and libberberis_arm64.so is loaded as ART's native
+# bridge.  A rule that reached them would take the game with it.  The same
+# holds for the guest's own /system/lib64/arm64, /system/bin/arm64,
+# /system/etc/ld.config.arm64.txt and /system/etc/aopccpu/cpuinfo.arm64.txt.
 #
 # THE PORT'S OWN FILES, measured against a real phone (a LineageOS Poco F5
 # over USB, 2026-12-11, docs/codm/data/measured-phone-vs-port-files.txt):
@@ -170,49 +146,22 @@
 #   /system/lib64/libclang_rt.* and libclcore_x86.bc
 #                              the x86 names in the library directory
 #
-# The RUNNER carries an exception: "!<package> <path>" hides the path from
+# The RUNNERS carry an exception: "!<package> <path>" hides the path from
 # every package on the list except that one.  The port's own instrument is
-# on the list -- it has to be, it measures what a game sees -- and it runs
-# the runner to read the translator's version, which is the one thing the
-# policy denies.  BOTH names carry it, because the rename lands with the
-# image and the running port still has the old one.
+# on the list -- it has to be, it measures what a game sees -- and it may
+# inspect the runners directly, so it keeps the exception.
 #
-# THE COUNT: the kernel keeps 512 rules and the daemon refuses to publish
+# THE COUNT: the kernel keeps 1024 rules and the daemon refuses to publish
 # more, so the list is paths x packages and not paths alone.  With the eleven
-# packages of the app list that is forty-six paths and four exceptions:
-# forty-six x eleven + four x ten = 546 rules.  The table was 256 rules
-# until 2026-12-11, and it was the binding constraint: the port's own file
-# list grew, and the marks that did not fit were the ones below.  The kernel
-# keeps 1024 rules now (patches/linux/0016 raised it to 512 on 2026-12-11
-# and to 1024 on 2026-12-15, because the phone
-# comparison against a real POCO F5 found the port's own GPU drivers in the
-# vendor tree and four more paths would have taken EVERY rule with them --
-# the daemon refuses to publish a table that does not fit, and no policy at
-# all is worse than the marks it hides).
+# packages of the app list that is seventy-five paths and two exceptions:
+# seventy-five x eleven + two x ten = 845 rules (the daemon refuses when
+# packages x paths exceeds 1024, and the kernel kept 256 until 2026-12-11
+# and 512 until 2026-12-15).  At most 96 paths fit in the daemon.
 #
 # The BYTES are the second limit: the kernel refuses a write over 64 KB
-# (AOPC_POLICY_INPUT_MAX) and a rule costs about fifty-seven bytes, so 546
-# rules is about 31 KB.  One more path is eleven more rules, and the rule
+# (AOPC_POLICY_INPUT_MAX) and a rule costs about fifty-seven bytes, so 845
+# rules is about 48 KB.  One more path is eleven more rules, and the rule
 # count binds before the bytes do.
-#
-# The translator's own TWO libraries are in the list now, with the
-# instrument's exception.  They were "CANNOT be hidden at all" before
-# 2026-12-15, and the reason it was believed was wrong: they are loaded by
-# the ZYGOTE, as root, and the app INHERITS the mappings -- the same
-# address and the same inode in the zygote, in system_server and in the
-# app's own process (778bfea00000) -- so the app's own uid never opens
-# either file.  What the games could see was the HELPER processes they
-# spawn, the shell and ls and grep the anti-cheat runs: those are the
-# HOST's binaries, they read the HOST's directory, and a walk of
-# /system/lib64 found "libhoudini.so" and "libnb.so" in it.
-#
-# The bridge (libnb.so) is the one the runner LINKS, so a game whose uid
-# cannot open it could not start the runner.  The guest does not run the
-# runner: the measured rounds show the guest exec'ing HOST binaries only
-# (stat, head, ls, grep, printf, getprop), the arm64 binary format never
-# comes up, so the bridge's own loader never runs for a game.  The
-# instrument keeps both files, because the instrument is the one that runs
-# the runner.
 #
 # The HOST'S OWN GPU DRIVERS are in the list now, and the phone
 # comparison is what put them there (a real POCO F5 over USB, 2026-12-15):
@@ -299,9 +248,10 @@
 /system/bin/tinymix
 /system/bin/tinypcminfo
 /system/bin/tinyplay
-!aopc.osarch.probe /system/bin/aopchd64
-!aopc.osarch.probe /system/lib64/libhoudini.so
-!aopc.osarch.probe /system/lib64/libnb.so
+/system/etc/binfmt_misc
+/system/etc/init/berberis.rc
+!aopc.osarch.probe /system/bin/berberis_program_runner_binfmt_misc_arm64
+!aopc.osarch.probe /system/bin/berberis_program_runner_arm64
 
 # The INPUT DEVICES, and the port's own hardware in the list.
 #

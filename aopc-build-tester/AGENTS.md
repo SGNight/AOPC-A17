@@ -53,9 +53,9 @@ scripts grep this log to confirm injected touches reach the app.
   uid (`patches/linux/0022`) as well as name; root is never armed. The
   tester measures its own armed view, not another app's. Use
   `tools/check-app-list-view.sh` for per-package checks.
-- **`/system/bin/houdini64` (and `aopchd64`) is the tester's own exception**
-  in the path policy; it is excluded from the leak count and reported on its
-  own line.
+- **The Digitalis runner binaries (`berberis_program_runner_*`) are the
+  tester's own exception** in the path policy; they are excluded from the
+  leak count and reported on their own line.
 - **The app carries copies of the path list and property table** because the
   live files are root-only. `check-policy-copy.py` and
   `check-identity-copy.py` fail the build when either copy is stale.

@@ -1,17 +1,11 @@
 # Device init for the bare-metal x86_64 PC target.
 
-# Native bridge (Intel Houdini): mounts binfmt_misc on early-init and registers
-# the arm64 executables -> /system/bin/houdini64. That rc lives at
-# /system/etc/init/init.houdini.rc, which init parses on its own -- LoadBootScripts
-# walks /system/etc/init (init.cpp), so it needs no import here. Importing it
-# explicitly parsed it a second time, and the duplicate `copy ... register` then
-# failed with "File exists" on every boot (measured 2026-10-24).
-#
-# The CONTENT of that rc comes from the libnb repo (libnb/etc/init/
-# init.libnb.rc), not from the translator repo: the translator's own rc
-# registers the binfmt entries on ro.dalvik.vm.native.bridge=libhoudini.so,
-# and the bridge here is libnb.so, so the translator's rc would register
-# nothing. See libnb/README.md.
+# Native bridge (Digitalis): berberis.rc mounts binfmt_misc on early-init and
+# registers arm64 executables -> /system/bin/berberis_program_runner_binfmt_misc_arm64
+# on ro.dalvik.vm.native.bridge=libberberis_arm64.so. init parses every
+# /system/etc/init/*.rc itself (LoadBootScripts in init.cpp), so it needs no
+# import here; importing it twice would repeat `copy ... register` and fail
+# with "File exists" on every boot (measured 2026-10-24).
 
 on early-init
     # Real PC hardware enumerates over ACPI/PCI; give the kernel a moment
