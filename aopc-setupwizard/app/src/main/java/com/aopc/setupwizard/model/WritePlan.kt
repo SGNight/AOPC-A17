@@ -100,18 +100,20 @@ object WritePlan {
         // activities under it.
         actions += WriteAction.AccentColor(choices.accent.seed)
 
-        // The wallpaper.
-        actions += WriteAction.WallpaperImage(choices.wallpaper.assetName)
-
         // The device is set up. This is what the keyguard's provisioning gate
         // and the framework's own gate both watch.
         actions += WriteAction.Provision
 
-        // The system's language, last of the settings: it reconfigures the
-        // world, and the provisioning bits have to be in place first.
+        // The system's language: it reconfigures the world, and the
+        // provisioning bits have to be in place first.
         if (choices.languageTag.isNotBlank()) {
             actions += WriteAction.SystemLocale(choices.languageTag)
         }
+
+        // The wallpaper last of the settings: it is the slow one, so it runs
+        // while the progress indicator is already up, and still before the
+        // lock screen lets the desktop through.
+        actions += WriteAction.WallpaperImage(choices.wallpaper.assetName)
 
         // The wizard is done: it disables its own activity, so the framework
         // stops resolving HOME to it, and then it raises the lock screen, which

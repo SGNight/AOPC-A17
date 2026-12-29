@@ -1,22 +1,20 @@
 package com.aopc.setupwizard
 
 import android.app.UiModeManager
-import android.app.WallpaperManager
 import android.content.Context
 import android.content.res.Resources
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
 import android.view.MotionEvent
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.aopc.setupwizard.apply.AccentApplier
 import com.aopc.setupwizard.apply.Applier
 import com.aopc.setupwizard.model.Choices
 import com.aopc.setupwizard.model.Locales
@@ -30,10 +28,14 @@ import com.aopc.setupwizard.ui.ThemeStep
 import com.aopc.setupwizard.ui.WelcomeStep
 import com.aopc.setupwizard.ui.WizardTheme
 import com.aopc.setupwizard.ui.accentLabel
-import java.io.IOException
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The wizard's host.
@@ -57,8 +59,8 @@ class MainActivity : ComponentActivity(), ScrollHost {
 
     private lateinit var state: WizardState
 
-    /** What the writes did, once they have run. */
-    private var outcome by mutableStateOf<Applier.Outcome?>(null)
+    /** What the writes did, restored across process death. */
+    private var restoredOutcome: Applier.Outcome? = null
 
     /**
      * The touchpad's scroll, on its way to the list on screen.
@@ -79,7 +81,7 @@ class MainActivity : ComponentActivity(), ScrollHost {
         state = WizardState(initialChoices())
         if (savedInstanceState != null) {
             state.restore(savedInstanceState)
-            outcome = savedInstanceState.outcome()
+            restoredOutcome = savedInstanceState.outcome()
         }
 
         // Back goes one screen back, and stops there: finishing on the first
@@ -89,7 +91,9 @@ class MainActivity : ComponentActivity(), ScrollHost {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    state.back()
+                    if (!ApplyRun.running) {
+                        state.back()
+                    }
                 }
             },
         )
@@ -97,6 +101,13 @@ class MainActivity : ComponentActivity(), ScrollHost {
         setContent {
             val choices = state.choices
             val step = state.step
+            val outcome = ApplyRun.outcome ?: restoredOutcome
+            val applying = ApplyRun.running
+            LaunchedEffect(applying, outcome) {
+                if (!applying && outcome?.failed == false) {
+                    finish()
+                }
+            }
             WizardTheme(dark = choices.theme == Theme.DARK) {
                 when (step) {
                     Step.WELCOME -> WelcomeStep(
@@ -118,44 +129,9 @@ class MainActivity : ComponentActivity(), ScrollHost {
                         },
                         onAccent = { accent ->
                             state.update(choices.copy(accent = accent))
-                            // The device's own colours follow the choice now:
-                            // the person sees what the accent looks like on the
-                            // whole system and not only on this screen. It is
-                            // the same write the wizard's last write makes,
-                            // and the theme service re-applies the overlay
-                            // under it -- which recreates this activity, and
-                            // the state comes back with it.
-                            // A refused write is a warning, not a crash:
-                            // the settings provider throws when the app
-                            // does not hold the permission (an install
-                            // outside the image does not), and a wizard that
-                            // dies on the click leaves the person with no
-                            // wizard at all.
-                            try {
-                                AccentApplier.applySeed(this, accent.seed)
-                            } catch (e: IllegalStateException) {
-                                Log.w(TAG, "the theme settings refused the accent", e)
-                            } catch (e: SecurityException) {
-                                Log.w(TAG, "the accent needs a permission this install does not have", e)
-                            }
                         },
                         onWallpaper = { wallpaper ->
                             state.update(choices.copy(wallpaper = wallpaper))
-                            // The picture goes on the device now, so the
-                            // person sees the wallpaper the port will carry
-                            // -- and the accent the platform takes from the
-                            // wallpaper moves with it.
-                            // The same as the accent: a refused write is a
-                            // warning, not a crash.
-                            try {
-                                assets.open(wallpaper.assetName).use { stream ->
-                                    WallpaperManager.getInstance(this).setStream(stream)
-                                }
-                            } catch (e: IOException) {
-                                Log.w(TAG, "the wallpaper could not be set", e)
-                            } catch (e: SecurityException) {
-                                Log.w(TAG, "the wallpaper needs a permission this install does not have", e)
-                            }
                         },
                         onBack = { state.back() },
                         onNext = { state.goTo(Step.REGION) },
@@ -184,6 +160,7 @@ class MainActivity : ComponentActivity(), ScrollHost {
                     Step.FINISH -> FinishStep(
                         summary = summary(choices),
                         outcome = outcome,
+                        applying = applying,
                         buttonLabel = if (outcome == null) {
                             getString(R.string.finish_start)
                         } else {
@@ -191,7 +168,7 @@ class MainActivity : ComponentActivity(), ScrollHost {
                         },
                         onStart = {
                             if (outcome == null) {
-                                apply(choices)
+                                ApplyRun.start(this, choices)
                             } else {
                                 finish()
                             }
@@ -211,7 +188,7 @@ class MainActivity : ComponentActivity(), ScrollHost {
         // activity is recreated by its own last write. Without this the
         // failure lines would be lost in the recreation, and a write that
         // failed would be a silent one.
-        outcome?.let { outState.putOutcome(it) }
+        (ApplyRun.outcome ?: restoredOutcome)?.let { outState.putOutcome(it) }
     }
 
     /**
@@ -363,20 +340,35 @@ class MainActivity : ComponentActivity(), ScrollHost {
             choices.deviceName.ifEmpty { getString(R.string.summary_name_kept) },
     )
 
-    /**
-     * The writes.
-     *
-     * The plan has the order in it and the applier walks it. A failure does
-     * not stop the rest, but it is shown: the wizard stays up with the lines
-     * of what did not work, so a write that failed is not a silent one.
-     */
-    private fun apply(choices: Choices) {
-        val result = Applier(this).apply(WritePlan.of(choices))
-        outcome = result
-        if (!result.failed) {
-            // The wizard disabled its own activity and raised the lock screen;
-            // finishing lets the framework put the desktop up behind it.
-            finish()
+}
+
+/**
+ * The writes, off the main thread, across activity recreation.
+ *
+ * The write plan walks settings, theme and wallpaper while a progress
+ * indicator stays up; the settings can recreate the activity under it, so
+ * the run lives here and not in the activity instance. A failure does not
+ * stop the rest, and the UI shows the lines instead of exiting.
+ */
+private object ApplyRun {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    var running by mutableStateOf(false)
+        private set
+    var outcome by mutableStateOf<Applier.Outcome?>(null)
+        private set
+
+    fun start(context: Context, choices: Choices) {
+        if (running) return
+        running = true
+        val app = context.applicationContext
+        val actions = WritePlan.of(choices)
+        scope.launch {
+            val result = Applier(app).apply(actions)
+            withContext(Dispatchers.Main) {
+                outcome = result
+                running = false
+            }
         }
     }
 }

@@ -12,11 +12,12 @@ Five screens in `MainActivity`:
 
 1. **Welcome** — choose the system language from the framework's locale list.
 2. **Theme** — light/dark theme, one of five accent seeds (purple, blue, green,
-   amber, red) and one of two wallpapers. Accent and wallpaper apply
-   immediately for preview.
+   amber, red) and one of two wallpapers. The theme previews locally; accent
+   and wallpaper are applied at the end.
 3. **Region** — choose the timezone.
 4. **Device name** — optional; blank keeps the current name.
-5. **Finish** — summary and apply the write plan.
+5. **Finish** — summary, then a Material 3 progress indicator while the write
+   plan runs in the background, before exiting on success.
 
 The choices are held in `WizardState` and saved across activity recreation
 because changing theme, accent or language reconfigures the activity.
@@ -29,9 +30,9 @@ because changing theme, accent or language reconfigures the activity.
 4. IME subtype matching the keyboard language
 5. Night mode through `UiModeManager`
 6. Accent seed through `Settings.Secure.theme_customization_overlay_packages`
-7. Wallpaper image via `WallpaperManager`
-8. Provisioning bits (`device_provisioned`, `user_setup_complete`)
-9. System locale through `LocaleManager`
+7. Provisioning bits (`device_provisioned`, `user_setup_complete`)
+8. System locale through `LocaleManager`
+9. Wallpaper image via `WallpaperManager`
 10. Disable the wizard activity (skipped if provisioning failed)
 11. Raise the lock screen
 
@@ -42,7 +43,7 @@ device keeps the wizard enabled so the desktop is not left without HOME.
 
 | Path | Responsibility |
 |---|---|
-| `app/src/main/java/com/aopc/setupwizard/MainActivity.kt` | Activity host, screen switching, live previews. |
+| `app/src/main/java/com/aopc/setupwizard/MainActivity.kt` | Activity host, screen switching, background apply with spinner. |
 | `WizardState.kt` | Step enum and saved instance state. |
 | `model/Choices.kt` | Choice values, accent seeds, wallpapers, keyboards. |
 | `model/WritePlan.kt` | Ordered list of write actions. |

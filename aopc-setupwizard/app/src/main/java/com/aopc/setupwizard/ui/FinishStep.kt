@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,13 +31,23 @@ import com.aopc.setupwizard.apply.Applier
 fun FinishStep(
     summary: List<Pair<String, String>>,
     outcome: Applier.Outcome?,
+    applying: Boolean,
     buttonLabel: String,
     onStart: () -> Unit,
 ) {
     WizardFrame(
         title = stringResource(R.string.finish_title),
         subtitle = stringResource(R.string.finish_subtitle),
-        action = { WizardButton(buttonLabel, onStart) },
+        action = {
+            if (applying) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(48.dp),
+                    strokeWidth = 4.dp,
+                )
+            } else {
+                WizardButton(buttonLabel, onStart)
+            }
+        },
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
