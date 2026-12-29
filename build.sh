@@ -95,9 +95,9 @@ KERNEL_SRC="$X86_ROOT/linux"
 AOSP_ROOT="$X86_ROOT/android_17"
 FRAGMENT="$X86_ROOT/config/aopc.fragment"
 LOG_DIR="$X86_ROOT/logs"
-# libnb: the native-bridge shim.  It is a self-contained repo -- its patch
-# table, its checker and its binfmt-runner patcher live inside it -- so the
-# build reads them from there and not from a copy under tools/.
+# libnb: the native-bridge shim. Its source, patch table, checker and
+# binfmt-runner patcher live in the device tree, so the build reads them from
+# there and not from a copy under tools/.
 LIBNB_DIR="$AOSP_ROOT/device/aopc/aopc/libnb"
 
 # The Android 17 fragment (kernel/configs/d/android-6.18) is an EMPTY
@@ -730,24 +730,18 @@ cmd_android() {
     export BUILD_USERNAME=""
     export BUILD_NUMBER="b3f1a92c07"
 
-    # Three things a clone of this repository does NOT have, and the build
+    # Two things a clone of this repository does NOT have, and the build
     # cannot do without:
     #
-    #   * the native-bridge shim (libnb) -- device.mk builds the "libnb"
-    #     module out of it, and the two checks below read its patch table
-    #     and its binfmt patcher;
     #   * the Intel translator payload, ~138 MB of Intel binaries the image
-    #     ships;
+    #     ships, and the binfmt runner that libnb's own tool bridges;
     #   * the pinned third-party app artifacts.
     #
     # They are fetched rather than tracked, so a fresh clone has none of them
-    # until these run.  The shim comes first: the payload's fetch bridges the
-    # binfmt runner with libnb's own tool, so it cannot run without it.
+    # until these run.
     #
-    # All three are offline-safe after the first run: the second one hashes
-    # the files in the tree and returns without touching the network, and the
-    # shim's fetch is told to do nothing if the shim is already there.
-    "$X86_ROOT/tools/fetch-libnb.sh" --if-missing
+    # Both are offline-safe after the first run: the fetch hashes the files
+    # already in the tree and returns without touching the network.
     "$X86_ROOT/tools/fetch-houdini.sh"
 
     # Widevine is OPTIONAL: device.mk inherits the CDM only when the tree is

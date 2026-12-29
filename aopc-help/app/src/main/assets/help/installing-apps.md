@@ -25,20 +25,20 @@ That marker is what makes updates work:
 - An app you uninstalled yourself keeps its marker, and the script leaves it alone.
 - A wipe of the data partition clears the markers, so all eight come back.
 
-The apps also update themselves from their own store, and that is deliberate. The port's rule is that a third-party app keeps the signature it was published with. A system-app install repacks and re-signs the archive, which would freeze the app at the version in the image and stop its store from updating it.
+The apps also update themselves from their own store, and that is deliberate. AOPC's rule is that a third-party app keeps the signature it was published with. A system-app install repacks and re-signs the archive, which would freeze the app at the version in the image and stop its store from updating it.
 
 ## Installing more
 
 - **F-Droid** installs free software from its own repositories, with no Google account.
 - **Aurora Store** installs from Google Play without a Google account.
 - **The Google Play Store** works with a normal Google account, and Play Services is there to serve it.
-- **Sideloading an APK** — copy the `.apk` onto the machine and install it. From a terminal on the port:
+- **Sideloading an APK**: copy the `.apk` onto the PC and install it. From a terminal on the PC:
 
 ```sh
 pm install app.apk
 ```
 
-From the terminal on the port itself, with the file in the shared storage:
+From the terminal on the PC itself, with the file in shared storage:
 
 ```
 pm install /storage/emulated/0/Download/app.apk

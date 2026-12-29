@@ -71,11 +71,11 @@ Port trees tracked here and edited in place:
 | `aopc-widgets/`, `aopc-wallpapers/`, `aopc-setupwizard/` | Launcher3 widget provider, partner wallpaper app, first-boot setup wizard |
 | `aopc-build-tester/` | ARM probe/instrument app, own `README.md` + `AGENTS.md` |
 | `aopc-spoof/` | identity mirror — **plain tracked directory** (a `.git` inside makes git record a gitlink); `aopc-spoof/AGENTS.md` |
-| `patches/` | kernel, AOSP, libnb and GRUB deltas; `patches/README.md` is authoritative |
+| `patches/` | kernel, AOSP and GRUB deltas; `patches/README.md` is authoritative |
 | `tools/`, `docs/`, `manifests/`, `config/`, `firmware/`, `grub-theme/` | scripts, knowledge base (`docs/index.md`), AOSP pins, kernel fragment, GPU blobs, GRUB theme |
 | `build.sh`, `qemu.sh` | entry points |
 
-Fetched or generated (never committed): `android_17/` (pinned AOSP), `linux/` (v7.3.11), `android_17/device/aopc/aopc/libnb/` (its own git repo, gitignored), `.../mesa/` (Mesa build output), `out/`, `release/`, `logs/`, `android-pc.img`, `*.img`, `*.iso`, `*.zst`, `*.7z`.
+Fetched or generated (never committed): `android_17/` (pinned AOSP), `linux/` (v7.3.11), `.../mesa/` (Mesa build output), `out/`, `release/`, `logs/`, `android-pc.img`, `*.img`, `*.iso`, `*.zst`, `*.7z`. `android_17/device/aopc/aopc/libnb/` is tracked directly in the device tree.
 
 `aopc-spoof/` mirrors the identity source; after changing identity files run `aopc-spoof/tools/check-drift.sh` and fix drift with one of the sync scripts (never a merge, never hand-copying one side). The spoof's patch series is linked into `patches/`.
 

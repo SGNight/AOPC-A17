@@ -17,14 +17,6 @@
 /android_17/device/*
 !/android_17/device/aopc/
 
-# libnb is its OWN git repository now: github.com/SGNight/libnb. It is
-# published on its own so other trees can pull it, and it is fetched the same
-# way the vendor blobs are -- not tracked here. Without this, `git add` would
-# record it as an embedded-repository gitlink, and a clone of THIS repo would
-# get an empty libnb/ directory and no way to obtain its contents. Fetch it
-# with tools/fetch-libnb.sh.
-/android_17/device/aopc/aopc/libnb/
-
 # The spoof lives in THIS repository now, in aopc-spoof/.  It used to be a
 # separate repository of its own, fetched the way the vendor blobs are -- and
 # a clone of this tree then carried an empty aopc-spoof/ directory and no way
@@ -228,3 +220,9 @@ AGENTS.md.bak.*
 /docs/codm/
 /docs/reviews/
 /docs/superpowers/
+/tools/aopc-view/
+/tools/check-data/
+/tools/frida/
+/tools/games/
+/tools/host-tests/
+/tools/keymapper/

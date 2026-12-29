@@ -1,38 +1,58 @@
-# 11 — Image, GRUB, installer
+# Image, GRUB, and installer
 
-## `./build.sh image` (`tools/mkdisk.sh`, rootless)
+## Building the image
 
-Builds the GPT `android-pc.img` (16976 MiB by default): ESP (FAT32: GRUB
-standalone, bzImage, ramdisk, gpufw.img) + system + vendor + metadata +
-userdata. Product and
-system_ext fold into `/system`. `COMPRESS=1` → `android-pc.img.zst` + sha256
-(the release set). The ISO target was dropped — optical can never work
-(`sr.c` `GENHD_FL_NO_PART`).
+`./build.sh image` runs `tools/mkdisk.sh` without root and creates the GPT image
+`android-pc.img` (16976 MiB by default). It contains an ESP (FAT32 with the
+standalone GRUB loader, `bzImage`, ramdisk, and `gpufw.img`), `system`, `vendor`,
+`metadata`, and `userdata`. Product and system_ext are folded into `/system`.
+`COMPRESS=1` produces `android-pc.img.zst` and its sha256 file for release.
 
-## GRUB
+The ISO target was dropped because optical boot cannot work (`sr.c`
+`GENHD_FL_NO_PART`).
 
-Seven entries, all of them AOPC: the default one (`GRUB_DEFAULT=0`, `loglevel=4`),
-the verbose one (`loglevel=7`, no longer the default since 2026-11-13), the
-mitigations-off one, the two A/B GPU ones and the NVIDIA and AMD GPU ones.
-Each starts with `echo "Starting Android x86_64 ..."` — the first thing seen
-after picking an entry; before that there is no script, only the kernel.
-`GRUB_TIMEOUT=20`. Boot disk located by
-`androidboot.boot_part_uuid=<ESP PARTUUID>`.
+## GRUB menu
 
-The menu itself is **themed** — see [the themed menu](#the-themed-menu) below.
+The ESP holds a standalone GRUB loader that finds the ESP by the label
+`ANDROIDESP` and loads `grub.cfg` from it. Keeping the menu in a plain file lets
+the kernel command line be edited on a written drive without rebuilding the
+image.
 
-### The themed menu
+There are four top-level submenus:
 
-The menu is drawn by **gfxmenu** with the
+| Index | Menu | Description |
+|---|---|---|
+| 0 | AOPC (Default Vulkan) | Vulkan (ANV, NVK, or RADV) with native GLES |
+| 1 | AOPC (OpenGL) | OpenGL ES on the discrete AMD card, no Vulkan |
+| 2 | AOPC (Nvidia GPU) | Discrete NVIDIA card (nouveau, NVK) |
+| 3 | AOPC (AMD GPU) | Discrete AMD card (radeonsi, RADV) |
+
+Each submenu contains "Normal Boot" (`loglevel=4`) and "Verbose Boot"
+(`loglevel=7`, with `printk.devkmsg=on androidboot.aopc_logs=1 earlycon=efifb
+console=tty0`). `GRUB_DEFAULT` defaults to 0; use `GRUB_DEFAULT=3` for the AMD
+card. `GRUB_TIMEOUT` defaults to 5 in the script (the comment suggests 20 to
+give time to read the menu). Each entry begins with
+`echo "Starting AOPC (<menu>) ..."`.
+
+The boot disk is located with `androidboot.boot_part_uuid=<ESP PARTUUID>`.
+Static flags (`dmesg_restrict`, `proc_mem.force_override`, `log_buf_len`,
+`ibt=off`, `nouveau.atomic`, `amdgpu.dcdebugmask`, `amdgpu.runpm`, and the
+`aopc_release`, `fake_uname`, `fake_cpuinfo`, and `maps_filter` options) are
+compiled into the kernel through `config/aopc.fragment` and kernel patches, so
+custom dual-boot entries stay short.
+
+### Themed menu
+
+The menu uses GRUB's `gfxmenu` with the
 [Elegant-grub2-themes](https://github.com/vinceliuice/Elegant-grub2-themes)
-**wave / window / right / dark** theme at the **1080p** screen size, cut down to
-this port: the theme lives in the repository under `grub-theme/` and
-`tools/mkdisk.sh` copies it onto the ESP as `/themes/grub-theme`. Upstream ships
-78 distro icons and a mountain logo; this port has one vendor, so the icons
-directory holds one file (`aopc.png`, the green Android robot) and the logo is
-the same drawing. Everything else is upstream's own artwork, byte for byte.
+wave/window/right/dark theme at 1080p, modified for AOPC. The theme is stored in
+`grub-theme/`, and `tools/mkdisk.sh` copies it to the ESP at
+`/themes/grub-theme`. Upstream ships 78 distro icons and a mountain logo; AOPC
+has one vendor, so the icons directory contains one file, `aopc.png` (the green
+Android robot), and the logo uses the same drawing. Other artwork is upstream's
+byte for byte.
 
-The theme is switched on in the ESP's `grub.cfg`, not in the standalone loader:
+The theme is enabled in the ESP's `grub.cfg`, not in the standalone loader:
 
 ```
 if [ -f ($root)/themes/grub-theme/theme.txt ]; then
@@ -50,78 +70,74 @@ if [ -f ($root)/themes/grub-theme/theme.txt ]; then
 fi
 ```
 
-| Line | Why |
-|---|---|
-| `insmod gfxterm` + `terminal_output gfxterm console` | `gfxmenu` only takes the menu over when a **fullscreen** terminal output is active: `menu_init` walks the active terminals and calls `grub_gfxmenu_try_hook` for a fullscreen one only (`grub-core/normal/menu.c`). With the text console alone the theme is never drawn. `console` stays in the list as the fallback. |
-| `insmod gfxmenu` | the module that draws the theme. `menu_init` loads it by itself when it finds the `theme` variable, so this line is belt and braces: it makes the dependency explicit and it fails loudly if the module is not there. |
-| `insmod font` + `loadfont` | `theme.txt` asks for its fonts **by name** — `Terminus Regular 14` for the terminal, `Unifont Regular 16` for the items — and a font that is not loaded is not drawn. |
-| `insmod png` / `insmod jpeg` | the theme's own artwork: `background.jpg` is JPEG, everything else is PNG. |
-| `set gfxmode=1920x1080` | the theme is the 1080p variant. Without it GRUB asks the firmware for a **text** mode and paints the menu at whatever that mode is. gfxterm falls back to text on its own when the display cannot do 1920x1080. |
-| `set theme=...` | `gfxmenu` reads `theme` as the path of the **theme.txt file** (not of a directory), and every relative path inside it resolves against the directory the file is in (`grub-core/gfxmenu/theme_loader.c`). |
+Why each line is needed:
 
-The menu entries carry `--class aopc`, and that is how the entry icon is found:
-the icon manager looks for `<theme-dir>/icons/<class>.png`
-(`grub-core/gfxmenu/icon_manager.c`), so `icons/aopc.png` is the 32x32 robot.
+- `insmod gfxterm` and `terminal_output gfxterm console`: `gfxmenu` takes over
+  only when a fullscreen terminal output is active. `menu_init` walks active
+  terminals and calls `grub_gfxmenu_try_hook` only for a fullscreen one
+  (`grub-core/normal/menu.c`). Text-only output never draws the theme. `console`
+  remains as a fallback.
+- `insmod gfxmenu`: draws the theme. `menu_init` loads it when it finds the
+  `theme` variable, but the explicit line fails loudly if the module is missing.
+- `insmod font` and `loadfont`: `theme.txt` requests fonts by name (`Terminus
+  Regular 14` and `Unifont Regular 16`). An unloaded font is not drawn.
+- `insmod png` and `insmod jpeg`: the artwork uses `background.jpg` (JPEG) and
+  PNG files.
+- `set gfxmode=1920x1080`: selects the theme's 1080p variant. Without it, GRUB
+  asks firmware for a text mode. gfxterm falls back to text when the display
+  cannot do 1920x1080.
+- `set theme=...`: `gfxmenu` reads `theme` as the path to `theme.txt`, not a
+  directory. Relative paths inside it resolve against the file's directory
+  (`grub-core/gfxmenu/theme_loader.c`).
 
-The whole block is guarded by the theme's own presence, so an ESP without
-`/themes/grub-theme` still gets the plain text menu instead of an error.
+Menu entries use `--class aopc`. The icon manager finds
+`<theme-dir>/icons/<class>.png` (`grub-core/gfxmenu/icon_manager.c`), so
+`icons/aopc.png` is the 32x32 robot. The whole block is guarded by the theme
+file, so an ESP without `/themes/grub-theme` shows the plain text menu instead
+of an error.
 
-## Installer (`aopc_install.sh`, `/system_ext/bin`)
+## Installer
 
-Dormant in every image this tree builds: it refuses to run unless
-`ro.boot.aopc_install=1` is on the kernel command line, and `tools/mkdisk.sh`
-writes no "Install" menuentry, so nothing sets that flag today. Reach it by
-adding the flag to a kernel command line by hand, or not at all; the init half
-(`service aopc-installer` and the install-boot triggers) is already in place in
-`init.aopc.rc`. When it does run it stops surfaceflinger/zygote/**console** (the
-userdebug shell would steal installer keystrokes on the same `/dev/console`),
-then copies the running system onto the internal disk with userdata taking the
-remainder. Partition sizes for the copy are read off the source stick, never
-hardcoded, so the target always fits what is copied. See its header comment for
-the stop-ordering rationale (post-fs-data vs boot triggers).
+`aopc_install.sh` in `/system_ext/bin` is dormant in images built by this tree.
+It refuses to run unless `ro.boot.aopc_install=1` is on the kernel command line,
+and `tools/mkdisk.sh` writes no Install menu entry, so nothing sets that flag.
+It can be reached by adding the flag manually. The init half
+(`service aopc-installer` and install-boot triggers) is in `init.aopc.rc`.
 
-## USB / logs
+When it runs, it stops surfaceflinger, zygote, and console (the userdebug shell
+would steal installer keystrokes on `/dev/console`), then copies the running
+system onto the internal disk with userdata using the remaining space.
+Partition sizes for the copy are read from the source drive, not hardcoded. The
+header comment in the script explains the stop-ordering rationale (post-fs-data
+versus boot triggers).
 
-`./build.sh usb /dev/sdX` (`--wipe-data`, `--dry-run`), `./build.sh logs`.
-`qemu.sh` at root is the plain hand-editable QEMU command line.
+## USB and logs
 
+`./build.sh usb /dev/sdX` writes a drive (`--wipe-data`, `--dry-run`).
+`./build.sh logs` collects logs. `qemu.sh` at the repository root is a plain,
+editable QEMU command line.
 
----
+## Boot chain and storage
 
-<!-- Deep detail merged from doc/06-boot-and-storage.md (2026-10-08 docs merge) -->
+The boot chain from UEFI to Android init:
 
-# 06 — Boot and Storage
-
-Getting from UEFI firmware to Android `init` on a real PC disk.
-
-Android's normal boot flow assumes a fastboot-capable bootloader,
-`boot.img`/`vbmeta` partitions, and AVB. A PC has UEFI and a GPT disk. This
-document bridges that gap.
-
----
-
-## 1. Boot chain
-
-```
+```text
 UEFI firmware
-   └── ESP (FAT32, /EFI/BOOT/BOOTX64.EFI)
-         └── GRUB2
-               ├── bzImage        (kernel, from 03-kernel.md)
-               ├── ramdisk.img    (Android first-stage init)
-               └── cmdline
-                     └── Android init
-                           └── first_stage_mount → /system, /vendor
+   -> ESP (FAT32, /EFI/BOOT/BOOTX64.EFI)
+        -> GRUB2
+             -> bzImage        (kernel, from 03-kernel.md)
+             -> ramdisk.img    (Android first-stage init)
+             -> cmdline
+                  -> Android init
+                       -> first_stage_mount -> /system, /vendor
 ```
 
-This is the Android-x86 approach and it remains the most practical for a PC.
-You are deliberately bypassing `boot.img` and AVB during bring-up.
+This is the Android-x86 approach and avoids `boot.img` and AVB during
+bring-up.
 
----
+### Partition layout
 
-## 2. Partition layout
-
-GPT, with **partition names matching the fstab `by-name` entries** from
-[01-design.md](01-design.md):
+The GPT partition names match the fstab `by-name` entries:
 
 | # | Name | Type | Size | Contents |
 |---|---|---|---|---|
@@ -129,7 +145,9 @@ GPT, with **partition names matching the fstab `by-name` entries** from
 | 2 | `system` | ext4 | 6 GiB | `system.img` |
 | 3 | `vendor` | ext4 | 2 GiB | `vendor.img` |
 | 4 | `metadata` | ext4 | 64 MiB | aconfig flag storage, APEX data |
-| 5 | `userdata` | ext4/f2fs | rest | userdata |
+| 5 | `userdata` | ext4/f2fs | remaining | Userdata |
+
+The layout can be created with:
 
 ```bash
 sgdisk -n 1:1MiB:+1024MiB    -t 1:ef00 -c 1:esp      "$DISK"
@@ -139,59 +157,29 @@ sgdisk -n 4:0:+64MiB         -t 4:8300 -c 4:metadata "$DISK"
 sgdisk -n 5:0:0              -t 5:8300 -c 5:userdata "$DISK"
 ```
 
-`by-name` symlinks come from GPT partition labels via `ueventd`. Confirm they
-appear under `/dev/block/by-name/` — if not, check
-`ueventd.aopc.rc` and that `CONFIG_EFI_PARTITION=y` is set in the kernel.
+`by-name` symlinks come from GPT partition labels through ueventd. If they do
+not appear under `/dev/block/by-name/`, check `ueventd.aopc.rc` and confirm
+`CONFIG_EFI_PARTITION=y` in the kernel.
 
----
+### Kernel command line parameters
 
-## 3. GRUB configuration
-
-```
-set timeout=3
-set default=0
-
-menuentry "Android x86_64" {
-    linux  /bzImage root=/dev/ram0 androidboot.hardware=aopc \
-           androidboot.fstab_suffix=aopc \
-           androidboot.selinux=permissive \
-           console=tty0 \
-           loglevel=7
-    initrd /ramdisk.img
-}
-
-menuentry "Android x86_64 (SwiftShader, verbose)" {
-    linux  /bzImage root=/dev/ram0 androidboot.hardware=aopc \
-           androidboot.fstab_suffix=aopc \
-           androidboot.selinux=permissive \
-           androidboot.hardware.gralloc=default \
-           console=tty0 \
-           loglevel=8 ignore_loglevel initcall_debug
-    initrd /ramdisk.img
-}
-```
-
-### Critical cmdline parameters
-
-| Parameter | Why |
+| Parameter | Purpose |
 |---|---|
-| `androidboot.hardware=<identity name>` | The device's `ro.hardware` (init copies it from `ro.boot.hardware`), so it is the **identity** name — `kalama` for the Galaxy Tab S9 Ultra — and it selects `init.<name>.rc` in the vendor partition. |
-| `androidboot.fstab_suffix=aopc` | Selects `fstab.aopc`. libfstab asks for `fstab_suffix` **before** `hardware` (`system/fs/fs_mgr/libfstab/fstab.cpp:472`), so the fstab keeps the port's own name while `ro.hardware` carries the identity's. |
-| `androidboot.selinux=permissive` | **Bring-up only.** You will not boot with enforcing policy before writing vendor sepolicy. |
-| `console=tty0` | The console, on the screen. There is no serial console: the 8250 driver is not built (`config/aopc.fragment`), so there is no `ttyS0` to attach to. |
+| `androidboot.hardware=<identity name>` | Sets `ro.hardware`, copied by init from `ro.boot.hardware`. It is the identity name (`kalama` for the Galaxy Tab S9 Ultra) and selects `init.<name>.rc` in the vendor partition. |
+| `androidboot.fstab_suffix=aopc` | Selects `fstab.aopc`. libfstab checks `fstab_suffix` before `hardware` (`system/fs/fs_mgr/libfstab/fstab.cpp:472`), so the fstab keeps the AOPC name while `ro.hardware` carries the identity name. |
+| `androidboot.selinux=permissive` | Enables permissive SELinux. It is required before vendor sepolicy is complete. |
+| `console=tty0` | Screen console. There is no serial console: the 8250 driver is not built in `config/aopc.fragment`, so there is no `ttyS0`. |
 
-> ⚠️ `androidboot.selinux=permissive` must be removed before anything ships,
-> and re-enabling enforcing will surface a large batch of denials at once.
-> Consider flipping to enforcing early on a branch, just to size the work.
+`androidboot.selinux=permissive` must be removed before a production image, and
+switching to enforcing exposes many denials at once. Using an enforcing test
+branch early helps measure the work.
 
-> ⚠️ **No `console=ttyS0` on this port.** It used to be here, and it was the
-> most expensive line in the file: a bare-metal PC has no serial header, so the
-> port goes nowhere, and every byte written to a 16550 is a port write that
-> starves the guest badly enough to trip Android's watchdog (measured, with no
-> real deadlock behind it). Debugging is the fixed adb port (33445) and the
-> on-disk kernel log from `aopc_kmsg_file.sh`.
+There must be no `console=ttyS0`: a bare-metal PC has no serial header, and every
+write to a 16550 port starves the guest enough to trigger Android's watchdog
+(measured, with no deadlock behind it). Debugging uses the fixed adb port 33445
+and the on-disk kernel log from `aopc_kmsg_file.sh`.
 
-### Installing GRUB
+Installing GRUB manually on an ESP:
 
 ```bash
 sudo mount "$ESP" /mnt/esp
@@ -202,12 +190,10 @@ sudo cp $OUT/ramdisk.img /mnt/esp/
 sudo cp grub.cfg /mnt/esp/boot/grub/
 ```
 
-`--removable` writes `/EFI/BOOT/BOOTX64.EFI`, which UEFI will boot without an
-NVRAM entry. Essential for USB-stick testing and for VMs with fresh NVRAM.
+`--removable` writes `/EFI/BOOT/BOOTX64.EFI`, which UEFI boots without an NVRAM
+entry. This matters for USB drives and VMs with fresh NVRAM.
 
----
-
-## 4. Writing images to disk
+### Writing images to a disk
 
 ```bash
 OUT=$REPO/android_17/out/target/product/aopc
@@ -217,63 +203,49 @@ sudo dd if=$OUT/vendor.img of=/dev/disk/by-partlabel/vendor bs=4M status=progres
 sudo mkfs.ext4 -L data /dev/disk/by-partlabel/data
 ```
 
-If `TARGET_USERIMAGES_SPARSE_EXT_DISABLED := false`, the images are Android
-sparse format — convert first:
+If `TARGET_USERIMAGES_SPARSE_EXT_DISABLED := false`, the images are in Android
+sparse format and need conversion first:
 
 ```bash
 simg2img $OUT/system.img /tmp/system.raw
 ```
 
-For the QEMU loop, script this against a loopback mount of `android-pc.img`
-so a rebuild-and-boot cycle is one command.
+For the QEMU loop, script this against a loopback mount of `android-pc.img` so
+rebuilding and booting is one command.
 
----
+### Secure Boot and deferred features
 
-## 5. Secure Boot
+Turn Secure Boot off on test machines. Signing a custom kernel and GRUB with
+enrolled keys is a distraction during development and only needed if a
+production goal requires it.
 
-Turn it **off** on the test machine. Signing your own kernel and GRUB with
-enrolled keys is a distraction during bring-up. Revisit only if the product
-goal requires it.
-
----
-
-## 6. Deferred: the things you turned off
-
-These are all disabled in [01-design.md](01-design.md) for
-bring-up. Each is real work to restore:
+The following features are disabled for simplicity. Restoring them is real
+work:
 
 | Feature | Why deferred | Cost to restore |
 |---|---|---|
-| **AVB / verified boot** | Needs signed `vbmeta`, chain of trust from a bootloader you do not control | High — UEFI Secure Boot + AVB integration is genuinely hard on PC |
-| **dm-verity** | Requires AVB metadata | Medium |
-| **Dynamic partitions (`super.img`)** | Adds `liblp`, resize logic | Medium |
-| **A/B updates** | Needs slot metadata, `dm-user` in kernel | High |
-| **Recovery** | Separate ramdisk, UI | Medium |
-| **OTA** | Depends on all of the above | High |
+| AVB / verified boot | Needs signed `vbmeta` and a chain of trust from a bootloader AOPC does not control | High; UEFI Secure Boot plus AVB on a PC is difficult |
+| dm-verity | Requires AVB metadata | Medium |
+| Dynamic partitions (`super.img`) | Adds `liblp` and resize logic | Medium |
+| A/B updates | Needs slot metadata and `dm-user` in the kernel | High |
+| Recovery | Separate ramdisk and UI | Medium |
+| OTA | Depends on the above | High |
 
-**If the goal is learning or kernel development, you may never need any of
-them.** If the goal is a product, they are unavoidable and should be
-scheduled explicitly rather than discovered late.
+### Debugging first boot
 
----
-
-## 7. Debugging first boot
-
-Serial console is not optional. In QEMU it is `-serial mon:stdio`. On metal,
-use a USB-TTL adapter, or `netconsole`:
+For QEMU, `-serial mon:stdio` provides a console. On physical hardware, use a
+USB-TTL adapter or `netconsole`:
 
 ```
 netconsole=6666@192.168.1.50/eth0,6666@192.168.1.1/
 ```
 
-**The address is baked into the image, and the host's address moves.** The
-`netconsole=` parameter is a kernel command line, so it is written into the
-GRUB entry when the image is built (`tools/mkdisk.sh`, `KERNEL_EXTRA_ARGS`), and
-the host is on wifi: an address that was right when the image was made is wrong
-after the network changes, and the panic mirror then goes nowhere. The port's
-own address is resolved at the time of the run by `tools/port-device.sh`; the
-netconsole target is not, because the kernel reads it once, at boot. Rebuild
-the image with the current address, or drop the parameter.
+The netconsole address is compiled into the GRUB entry by `tools/mkdisk.sh`
+(`KERNEL_EXTRA_ARGS`). The machine's IP changes on WiFi, and the kernel reads
+the parameter once at boot, so an address that was right when the image was
+built stops working after a network change. Rebuild the image with the current
+address or omit the parameter. The adb address is resolved at run time by
+`tools/port-device.sh`, but netconsole is not.
 
 Useful early checks:
 
@@ -288,10 +260,12 @@ ls -l /dev/block/by-name/
 dmesg | grep -i 'init\|first_stage\|selinux'
 ```
 
-The most common first-boot failures, in order:
-1. `by-name` symlinks missing → GPT labels or `CONFIG_EFI_PARTITION`
-2. `androidboot.fstab_suffix` missing or wrong → the first stage finds an empty fstab,
-   mounts nothing, and the kernel panics before init starts
-   (`First stage mount skipped (missing/incompatible/empty fstab in device tree)`)
-3. ext4 feature mismatch → `mkfs.ext4` defaults newer than kernel support
-4. SELinux denials → you forgot `permissive`
+Common first-boot failures:
+
+1. Missing `by-name` symlinks: check GPT labels and `CONFIG_EFI_PARTITION`.
+2. Missing or wrong `androidboot.fstab_suffix`: first-stage finds an empty fstab,
+   mounts nothing, and panics before init starts with
+   `First stage mount skipped (missing/incompatible/empty fstab in device tree)`.
+3. ext4 feature mismatch: `mkfs.ext4` defaults can be newer than the kernel
+   supports.
+4. SELinux denials: `permissive` was omitted.

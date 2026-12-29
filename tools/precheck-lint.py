@@ -611,11 +611,6 @@ def check_patch_trees():
             tree = os.path.join(ROOT, "android_17", rel[len("android") + 1:])
         elif rel == "linux":
             tree = os.path.join(ROOT, "linux")
-        elif rel == "libnb":
-            # The shim is the port's own repository, fetched rather than
-            # tracked, and it is not a manifest project: it does not live
-            # under android_17/<project path>.
-            tree = os.path.join(ROOT, "android_17", "device", "aopc", "aopc", "libnb")
         else:
             continue
         if not os.path.isdir(tree):
@@ -658,11 +653,6 @@ def check_patch_series():
         tree = os.path.join(ROOT, "android_17", rel)
         if rel == "linux":
             tree = os.path.join(ROOT, "linux")
-        elif rel == "libnb":
-            # The shim is the port's own repository, fetched rather than
-            # tracked, and it is not a manifest project: it does not live
-            # under android_17/<project path>.
-            tree = os.path.join(ROOT, "android_17", "device", "aopc", "aopc", "libnb")
         projects[dirpath] = (tree, [os.path.join(dirpath, p) for p in patches])
 
     for dirpath, (tree, patches) in sorted(projects.items()):

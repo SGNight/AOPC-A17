@@ -1,180 +1,165 @@
-# 54 — The reference phone on USB: what a real device answers
+# The reference phone: what a real Android system answers
 
-**The device.** `5eb355b9`, over USB: a POCO F5 (Xiaomi `23049PCD8I`),
-`marble_in_global` / `marblein`, MediaTek Dimensity 9000 (`taro`),
-LineageOS 24 nightly, Android 17 / SDK 37, arm64. Read on 2026-12-25,
-**read-only**: no property was written, no app was installed, nothing on the
-device was changed, and the port was not queried from it.
+The reference phone is `5eb355b9`, connected over USB: a POCO F5 (Xiaomi
+`23049PCD8I`), `marble_in_global` / `marblein`, MediaTek Dimensity 9000
+(`taro`), LineageOS 24 nightly, Android 17 / SDK 37, arm64. It was read on
+2026-12-25, read-only: no property written, no app installed, nothing changed,
+and AOPC was not queried from it.
 
-**Why.** The port's identity table carries a Galaxy Tab S9 Ultra
-(`SM-X910`) and every name in it is a deliberate choice — the table's own
-comments ask for measurements where there are none ("*To close it: take a
-getprop from a phone that carries the family, and publish its values*").
-This page is that measurement: what a real phone answers, against what the
-port answers.
+AOPC's identity table carries a Galaxy Tab S9 Ultra (`SM-X910`), with
+deliberate choices and comments asking for measurements where none existed
+("To close it: take a getprop from a phone that carries the family, and publish
+its values"). This page compares what a real phone answers with AOPC's answers.
 
-**One thing is not carried: the subscriber.** The device's `getprop` carries
-SIM and account identifiers (`gsm.operator.numeric`,
-`cache_key.telephony.*`, `ro.boot.serialno`). None of them is written
-here, and none of them goes into the port's table.
+Subscriber identifiers are excluded: the phone's `getprop` carries SIM and
+account identifiers (`gsm.operator.numeric`, `cache_key.telephony.*`,
+`ro.boot.serialno`). None is reproduced here, and none goes into AOPC's table.
 
-## The cpuinfo, compared
+## CPU info comparison
 
-| | the port (`/system/etc/aopccpu/cpuinfo.arm64.txt`) | the device |
+| | AOPC (`/system/etc/aopccpu/cpuinfo.arm64.txt`) | Reference phone |
 |---|---|---|
-| processors | 8 | 8 |
+| Processors | 8 | 8 |
 | `BogoMIPS` | 38.40 | 38.40 |
 | `CPU implementer` / `CPU architecture` | 0x41 / 8 | 0x41 / 8 |
-| `model name` / `Processor` lines | none | none |
-| `Features` tokens | **14** (the ARMv8.2 set the translator can back) | **35** (the ARMv8.2 set) |
-| `Hardware` line | `Qualcomm Technologies, Inc SM8550` | none (MediaTek kernels omit it) |
-| core parts | 0xd46 / 0xd47 / 0xd4d / 0xd4e (the SM8550's) | 0xd46 / 0xd47 / 0xd48 (the D9000's) |
+| `model name` / `Processor` lines | None | None |
+| `Features` tokens | 14 (the ARMv8.2 set the translator can support) | 35 (the ARMv8.2 set) |
+| `Hardware` line | `Qualcomm Technologies, Inc SM8550` | None (MediaTek kernels omit it) |
+| Core parts | 0xd46 / 0xd47 / 0xd4d / 0xd4e (SM8550's) | 0xd46 / 0xd47 / 0xd48 (Dimensity 9000's) |
 
-**The shape is the same**, and the port's file is already a real device's
-dump: the Galaxy S23 Ultra's, which is the same SoC and the same vendor as
-the tablet the port claims to be. That is why the **core identity is not
-taken from this device**: `0xd46` means a Cortex-A510 on the Snapdragon and
-something else on the Dimensity, and the port's own `ro.board.platform`
-(`kalama`), `dalvik.vm.isa.arm64.variant` (`kryo300`) and the
-`Hardware` line all say Qualcomm. A MediaTek dump pasted into that file
-would make the port contradict itself.
+The shape matches, and AOPC's file is already a real dump: from a Galaxy S23
+Ultra, same SoC vendor and family as the claimed tablet. The core identity is
+therefore not taken from the reference phone: `0xd46` means Cortex-A510 on
+Snapdragon but something else on Dimensity, and AOPC's `ro.board.platform`
+(`kalama`), `dalvik.vm.isa.arm64.variant` (`kryo300`) and `Hardware` line all
+say Qualcomm. A MediaTek dump in that file would contradict AOPC's identity.
 
-**The feature vocabulary is adopted — up to the donor's two limits.** The
-port's line was the ARMv8.0 baseline, where the chip the port claims is
-ARMv8.2, and the argument for the longer list looked good: **the translator
-builds the guest's `AT_HWCAP` from the tokens it knows** (about forty arm64
-names), and the donor's own table was read — every one of the device's 35
-tokens except the two that are *newer* than the chip the port claims (`i8mm`,
-`bti`) is in it, so the guest could not have been told about a feature the
-donor cannot execute.
+The feature vocabulary is adopted up to the translator's two limits. AOPC's
+line was the ARMv8.0 baseline even though the claimed chip is ARMv8.2. The
+translator builds the guest's `AT_HWCAP` from the tokens it knows (about forty
+arm64 names). Every one of the reference phone's 35 tokens except the two newer
+than the claimed chip (`i8mm`, `bti`) is in the translator's table, so the
+guest could not be told about a feature the translator cannot handle.
 
-**It was built and measured, and it was fatal — because of its LENGTH.**
-With the device's ARMv8.2 list in the file, every arm64 app died the moment
-the translator started: `Fatal signal 11 (SIGSEGV), fault addr 0xdead1001` —
-the donor's own marker. The cause is now named: the donor copies the
-`Features` line into a **128-byte buffer** (`sub_2B6480`, the feature
-parser), so the line may be at most **127** characters — **116** for the
-value after the `Features\t: ` prefix — and the device's list is 200
-characters. The words were never the problem: a 116-character line runs, and
-so does the same value with three extra spaces after the colon, and so does
-a file with a 300-byte line elsewhere in it. The limit is the donor's
-**line buffer**, and the marker it leaves (`dead: 0x1001`) is the donor's
-own fatal path.
+Built and measured, the longer line was fatal because of its length: every
+arm64 app died as the translator started with
+`Fatal signal 11 (SIGSEGV), fault addr 0xdead1001`, the translator's own
+marker. The cause: the translator copies the `Features` line into a 128-byte
+buffer (`sub_2B6480`, the feature parser), so the line may be at most 127
+characters - 116 for the value after the `Features\t: ` prefix - while the
+reference phone's list is 200 characters. The words were not the problem: a
+116-character line runs, as does the same value with three extra spaces after
+the colon, and a file with a 300-byte line elsewhere. The limit is the
+translator's line buffer; the `dead: 0x1001` marker is its fatal path.
 
-**The second limit is the donor's own refusal.** `cpuid` is the one token
-that kills the guest on its own — `SIGILL`, deliberately raised, before the
-donor's first log line — and the port's own probe (`tools/feat-probe.c`)
-measures the rest: the half-precision arithmetic and load/store, `LDAPR` and
-`SDOT` all execute and answer right, so `fphp`, `asimdhp`, `lrcpc` and
-`asimddp` are in the line; `asimdrdm` is executed wrongly (`FRINTX`
-answers 2 for 2.5, where ARM says 3), so it is not.
+The second limit is the translator's refusal of `cpuid`: that token alone kills
+the guest with `SIGILL` raised deliberately before the translator's first log
+line. AOPC's `tools/feat-probe.c` measured the rest: half-precision arithmetic
+and load/store, `LDAPR` and `SDOT` execute and return correct results, so
+`fphp`, `asimdhp`, `lrcpc` and `asimddp` are in the line. `asimdrdm` executes
+incorrectly (`FRINTX` returns 2 for 2.5 where ARM specifies 3), so it is not
+included.
 
-**The line now carries 14 tokens** — `fp asimd evtstrm aes pmull sha1 sha2
-crc32 atomics fphp asimdhp lrcpc dcpop asimddp` — and **`atomics` is in
-it**, because the port's games ask for `AT_HWCAP_ATOMICS`. The page
-[libhoudini/11](libhoudini/11-the-guest-cpuinfo.md) carries the measurement,
-and the precheck holds the line, its length and the rule.
+The line now carries 14 tokens:
 
-The gap between the port's own argument and the measurement is worth
-keeping: the line was limited because the translator "would have to
-emulate" the rest, and the donor's table says the translator *knows* them —
-but knowing a token is not the same as surviving it, and the device's
-measurement is what decides. It also decided the opposite way: the donor
-*does* execute the half-precision and the dot-product instructions, so the
-port's line was **too short**, not too long.
+```
+fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp lrcpc dcpop asimddp
+```
 
-## BogoMIPS: measured, already right, and not a speed knob
+`atomics` is included because AOPC's games require `AT_HWCAP_ATOMICS`. The
+measurement is in [libhoudini/11](libhoudini/11-the-guest-cpuinfo.md), and
+precheck enforces the line, its length and the rule.
 
-The phone's own BogoMIPS is **38.40** — read over USB on 2026-12-25, the
-same number in all eight of its blocks — and the port's file already says
-**38.40**, because that is the value the chip the port claims (the
-Snapdragon 8 Gen 2) reports.
+The earlier argument was wrong in both directions: it assumed the translator
+would have to emulate everything outside its table, while the translator
+actually knows those tokens; and it assumed the translator could not execute
+half-precision and dot-product instructions, when it can, so AOPC's line was too
+short, not too long. Measuring decided it.
 
-The hypothesis that a higher BogoMIPS would make the port faster does not
-hold, and the port's own instrument says why:
+## BogoMIPS: measured, already correct, not a speed setting
 
-* **The number is the guest's, not the host's.** The port's file is served
-  to the armed processes; the host's own scheduler reads the host's real
-  `/proc/cpuinfo`, and the donor reads only the `Features` line out of the
-  file.
-* **Measured A/B.** `tools/cpu-bench.c` — a static arm64 binary that times
-  a fixed, dependency-carrying arithmetic loop — was run three times with
-  the port's own file and three times with the same file and
-  `BogoMIPS : 999.00` bind-mounted over it:
+The reference phone's BogoMIPS is 38.40 in all eight blocks, read over USB on
+2026-12-25, and AOPC's file already says 38.40 because that is what the claimed
+Snapdragon 8 Gen 2 reports.
 
-| the file | three runs (ns) |
+Raising BogoMIPS does not make AOPC faster, as measurement shows:
+
+- The number is the guest's, not the x86_64 side's. AOPC's file is served to
+  armed processes; the x86_64 kernel scheduler reads the real `/proc/cpuinfo`,
+  and the translator reads only the `Features` line from the file.
+- Measured A/B with `tools/cpu-bench.c`, a static arm64 binary timing a fixed,
+  dependency-carrying arithmetic loop, run three times with AOPC's file and
+  three times with the same file and `BogoMIPS : 999.00` bind-mounted over it:
+
+| File | Three runs (ns) |
 |---|---|
-| the port's own (38.40) | 190 652 156 / 195 039 411 / 190 561 782 |
-| the same file, BogoMIPS 999.00 | 190 420 784 / 190 335 634 / 199 951 306 |
+| AOPC's (38.40) | 190 652 156 / 195 039 411 / 190 561 782 |
+| Same, BogoMIPS 999.00 | 190 420 784 / 190 335 634 / 199 951 306 |
 
-The two are the same number inside the noise. The donor does not read the
-BogoMIPS line at all, so the line stays at the silicon's own value:
-raising it would be a lie about the chip the port claims and it would buy
-nothing on the port.
+The results are the same within noise. The translator does not read the
+BogoMIPS line, so it stays at the silicon's value; raising it would misstate
+the claimed chip and gain nothing.
 
-## What the guest actually gets, measured from inside the translator
+## What the guest actually sees
 
 `tools/guest-cpuinfo-probe.c` is a static arm64 binary that reads
-`/proc/cpuinfo` from *inside* the translator, so its open lands on the
-donor's hook. Measured on the port:
+`/proc/cpuinfo` from inside the translator, so its open goes through the
+translator's hook. Measured on AOPC:
 
-| | the guest's answer | the port's file |
+| | Guest's answer | AOPC's file |
 |---|---|---|
-| bytes | 1557 | 1557 |
+| Bytes | 1557 | 1557 |
 | `processor` blocks | 8 | 8 |
-| `Hardware` line | present | present |
+| `Hardware` line | Present | Present |
 
-The donor serves the port's file **verbatim** on this host: its rebuild path
-(the preamble plus block 0 replicated once per online host CPU) does not
-run here, and the fallback is the file itself. So the guest's cpuinfo
-carries everything the file has — the Hardware line, the eight cores with
-their own parts, and the port's Features line — and **every change to the
-file reaches the guest unchanged**.
+The translator serves AOPC's file verbatim on x86_64: its rebuild path (preamble
+plus block 0 replicated once per online CPU) does not run there, and the
+fallback is the file itself. The guest receives the Hardware line, eight cores
+with their own parts, and AOPC's Features line; every change to the file
+reaches the guest unchanged.
 
-The text is **1557 bytes** against the donor's **16383-byte** ceiling, so
-there is nothing to gain by shrinking it: eight cores are the Galaxy Tab S9
-Ultra's own, and the port's identity says eight. The one thing the guest
-does **not** get is the auxiliary vector's `AT_PLATFORM`, which the donor
-leaves at `x86_64` (the libhoudini page, §4): that is a donor fact, not a
-file fact, and nothing in the port's own patches touches it.
+The text is 1557 bytes against the translator's 16383-byte ceiling, so there is
+nothing to gain by shrinking it: eight cores match the Galaxy Tab S9 Ultra, and
+AOPC's identity says eight. The guest does not get the auxiliary vector's
+`AT_PLATFORM`; the translator leaves it as `x86_64` (see the libhoudini page,
+§4), which is a translator fact, not a file fact, and AOPC's patches do not
+touch it.
 
-## The x86 the port has to carry
+## x86_64-specific adaptations
 
-Every one of these is a place where the port runs an ARM translator on an
-x86_64 host and has to say so, or not say it:
+AOPC runs an ARM translator on x86_64 and must account for it in these places:
 
-| where | what it is |
+| Where | What it is |
 |---|---|
-| `libnb/src/patches/houdini_17_39885/guest_cpuinfo_path.cpp:30` | the guest's cpuinfo path: "houdini" → "aopccpu" |
-| `libnb/src/patches/houdini_17_39885/companion_name.cpp:33` | the companion's name: "libtcb.so" → "libdvb.so" |
-| `libnb/src/patches/houdini_17_39885/pool_workspace.cpp:36` | the pool-B workspace count 1 → 16 |
-| `libnb/src/patches/houdini_17_39885/ring_path.cpp:40` | the shared-ring translation path made unreachable |
-| `libnb/src/patches/houdini_17_39885/syscall_dispatch.cpp:98` | the four syscall bodies, as four trampolines |
-| `libnb/src/nb_maps.cpp:475`, `:534` | the maps filter: the x86 modules are removed from the guest's view, and one module is given a path that does not exist |
-| `libnb/src/main.cpp:55` | the host isa handed to the translator: the guest's "arm64", not the host's "x86_64" |
-| `patches/linux/0030`, `0021`, `0017`, `0008`, `0029`, `0006`, `0018`, `0028` | the kernel side: the phone's cpuinfo, the phone's release string and machine, the phone's memory, the maps filter, kallsyms and the boot's own record |
-| `tools/mkdisk.sh:1067`, `BoardConfig.mk:10` | the command line and the product: `aopc_fake_uname`, `aopc_fake_cpuinfo`, `TARGET_NATIVE_BRIDGE_ABI := arm64-v8a` |
+| `libnb/src/patches/houdini_17_39885/guest_cpuinfo_path.cpp:30` | Guest cpuinfo path: "houdini" → "aopccpu" |
+| `libnb/src/patches/houdini_17_39885/companion_name.cpp:33` | Companion name: "libtcb.so" → "libdvb.so" |
+| `libnb/src/patches/houdini_17_39885/pool_workspace.cpp:36` | Pool-B workspace count 1 → 16 |
+| `libnb/src/patches/houdini_17_39885/ring_path.cpp:40` | Shared-ring translation path made unreachable |
+| `libnb/src/patches/houdini_17_39885/syscall_dispatch.cpp:98` | Four syscall bodies as four trampolines |
+| `libnb/src/nb_maps.cpp:475`, `:534` | Maps filter: x86 modules removed from the guest's view; one module given a non-existent path |
+| `libnb/src/main.cpp:55` | PC ISA handed to the translator: the guest's "arm64", not the real "x86_64" |
+| `patches/linux/0030`, `0021`, `0017`, `0008`, `0029`, `0006`, `0018`, `0028` | Kernel side: phone cpuinfo, release string and machine, memory, maps filter, kallsyms and boot record |
+| `tools/mkdisk.sh:1067`, `BoardConfig.mk:10` | Command line and product: `aopc_fake_uname`, `aopc_fake_cpuinfo`, `TARGET_NATIVE_BRIDGE_ABI := arm64-v8a` |
 
-## What the device shows that the port does not carry
+## Properties the reference phone exposes and AOPC does not
 
-Ordered by how much it would mean. None of it is published yet: each one is
-a *name the port has to answer*, and the port's rule is that a name is
-answered only when the answer does not contradict the port's own identity or
-its own disk.
+Ordered by likely value. None is published yet: each is a name AOPC would have
+to answer, and AOPC's rule is to answer a name only when the answer does not
+contradict its identity or its disk.
 
-| what the device carries | what the port does | the call |
+| Reference phone | AOPC | Decision |
 |---|---|---|
-| `ro.product.<partition>.{brand,manufacturer,model}` for **all six** partitions (15 names) | only `system` has the triple; the other five answer nothing | publishable — the port already carries the `system` triple, and a phone always has all six |
-| `ro.product.mod_device` (`marble_global`) | absent | publishable |
-| `ro.build.uuid` | declared absent | publishable (the port publishes a Samsung-shaped one nowhere, so nothing contradicts it) |
-| `ro.boot.hardware.sku`, `ro.boot.hardware.revision` | absent | publishable — they name the board |
-| `ro.gfx.driver.1` | absent (the port carries the GPU through the per-app drirc) | publishable |
-| `ro.media.xml_variant.*` | absent | publishable |
-| the `dev.mnt.*` family (48 names) | declared absent, with the comment "*to close it: take a getprop from a phone that carries the family*" | **the values are measured now** — but the port's own init answers the PC's names (`sda5`, `sda4`, `sda`), so publishing a phone's device-mapper names would have to be matched by the port's own mount table |
-| `ro.lineage.*` | the port carries `ro.build.PDA` and `ro.build.version.oneui` instead | deliberate: the port is a Samsung ROM |
-| the `Features` line (35 tokens) | 14 | **adopted up to the donor's two limits** — the line's length (116 characters) and the one name the donor refuses (`cpuid`), above |
+| `ro.product.<partition>.{brand,manufacturer,model}` for all six partitions (15 names) | Only `system` has the triple; the other five answer nothing | Publishable: AOPC already carries the `system` triple, and a phone has all six |
+| `ro.product.mod_device` (`marble_global`) | Absent | Publishable |
+| `ro.build.uuid` | Declared absent | Publishable: AOPC publishes no Samsung-shaped UUID anywhere, so nothing contradicts it |
+| `ro.boot.hardware.sku`, `ro.boot.hardware.revision` | Absent | Publishable; they name the board |
+| `ro.gfx.driver.1` | Absent; GPU identity is carried through the per-app drirc | Publishable |
+| `ro.media.xml_variant.*` | Absent | Publishable |
+| `dev.mnt.*` family (48 names) | Declared absent with the comment "to close it: take a getprop from a phone that carries the family" | Values are measured now, but AOPC's init answers the PC's names (`sda5`, `sda4`, `sda`), so publishing phone mapper names requires matching the mount table |
+| `ro.lineage.*` | AOPC carries `ro.build.PDA` and `ro.build.version.oneui` instead | Deliberate: AOPC is a Samsung ROM |
+| `Features` line (35 tokens) | 14 | Adopted up to the translator's two limits: line length (116 characters) and `cpuid` refusal |
 
-## What the port already matches exactly
+## Properties AOPC already matches
 
 `ro.product.cpu.abi`/`abilist`, `ro.hardware=qcom`,
 `ro.soc.manufacturer=QTI`, `ro.hardware.egl=adreno`,

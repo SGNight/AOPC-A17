@@ -1,116 +1,113 @@
-# 06 — ARM translation (Intel Houdini)
+# ARM translation with Intel Houdini
 
-x86_64 Android cannot run ARM native code without a translator. The bridge is
-**Intel Houdini**, replacing an earlier **Berberis** / `libndk_translation`
-experiment. ARM64 (aarch64) guest code runs on x86_64 through Android's
-native-bridge interface. There is **no 32-bit ARM path**, which matches
-`TARGET_NATIVE_BRIDGE_ABI := arm64-v8a` (empty `abilist32`).
+x86_64 Android cannot run ARM native code without a translator. AOPC uses Intel
+Houdini, which replaced an earlier Berberis / `libndk_translation` experiment.
+ARM64 (aarch64) guest code runs on x86_64 through Android's native-bridge
+interface. There is no 32-bit ARM path, matching
+`TARGET_NATIVE_BRIDGE_ABI := arm64-v8a` and an empty `abilist32`.
 
-## How Android loads it
+## How Android loads the bridge
 
-Verified against zygote/ART source:
+Verified against zygote and ART source:
 
-- `AndroidRuntime.cpp:1143` reads `ro.dalvik.vm.native.bridge` and — **zygote
-  only** — passes it as `-XX:NativeBridge=libnb.so`.
-- `runtime.cc:2284` → `LoadNativeBridge()` → `native_bridge.cc` `dlopen`s it
-  from the **system namespace** (`/system/lib64/libnb.so`) and `dlsym`s
-  the single required symbol **`NativeBridgeItf`** (interface version must be
-  ≥ 3, or zygote aborts).
-- The **binfmt** path handles arm64 *native executables* (`e_machine 0xb7`):
-  `init.houdini.rc` — installed from the **libnb** repo, not from the
-  translator's — mounts `/proc/sys/fs/binfmt_misc` on `early-init` and
-  registers the two entries on `ro.dalvik.vm.native.bridge=libnb.so` →
-  `/system/bin/aopchd64`. init parses it on its own: `LoadBootScripts` walks
-  `/system/etc/init`, so it needs no `import`.
+- `AndroidRuntime.cpp:1143` reads `ro.dalvik.vm.native.bridge` and, in zygote
+  only, passes it as `-XX:NativeBridge=libnb.so`.
+- `runtime.cc:2284` calls `LoadNativeBridge()`. `native_bridge.cc` then
+  `dlopen`s the library from the system namespace (`/system/lib64/libnb.so`) and
+  resolves the single required symbol `NativeBridgeItf`. The interface version
+  must be at least 3 or zygote aborts.
+- The binfmt path handles arm64 native executables (`e_machine 0xb7`). The init
+  script comes from the libnb source, not from the translator, and registers
+  the entries for `ro.dalvik.vm.native.bridge=libnb.so` to run through
+  `/system/bin/aopchd64`. Init finds the script without an `import` because
+  `LoadBootScripts` walks `/system/etc/init`.
 
-Both are selectable per-boot; only one `ro.dalvik.vm.native.bridge` is active.
+The bridge can be selected per boot, but only one
+`ro.dalvik.vm.native.bridge` value is active.
 
-**The rc has to follow the bridge name, and the policy has to let init write.**
-The translator's own rc registers on `ro.dalvik.vm.native.bridge=libhoudini.so`,
-so once the bridge is renamed it registers **nothing** — the arm64 exec path
-stops working and the JNI path carries on, which reads as "arm64 binaries are
-not translated" and not as a config error. And init needs two SELinux
-permissions it does not have by default (`proc:dir mounton` to mount
-`binfmt_misc`, `binfmt_miscfs:file write` to write the registration strings);
-without them the exec path is silently not registered **on an enforcing
-build**. The port measures in permissive mode, where the denials are logged and
-ignored. Both live in the libnb repo: `etc/init/init.libnb.rc` and
-`sepolicy/libnb_binfmt.te`.
+The init script must follow the bridge name. The translator's own init script
+registers on `ro.dalvik.vm.native.bridge=libhoudini.so`; once the bridge is
+renamed, it registers nothing, so arm64 executables silently stop working while
+the JNI path continues. This looks like broken translation rather than a
+configuration error. Init also needs two SELinux permissions it does not have
+by default: `proc:dir mounton` for `binfmt_misc` and
+`binfmt_miscfs:file write` for the registration strings. Without them the
+executable path is not registered on an enforcing build. AOPC runs in permissive
+mode, where denials are logged and ignored. Both files are in the libnb source:
+`etc/init/init.libnb.rc` and `sepolicy/libnb_binfmt.te`.
 
-## What is prebuilt
+## Prebuilt modules
 
-**Three** modules, and no more:
+There are three prebuilt modules:
 
-| Module | Installs to | Why prebuilt |
+| Module | Installs to | Purpose |
 |---|---|---|
-| `libhoudini` | `/system/lib64/libhoudini.so` | the translator; proprietary Intel blob |
-| `aopchd64` | `/system/bin/aopchd64` | the binfmt runner (the module keeps the name `houdini64`) |
-| `houdini_guest_libc` | `/system/lib64/arm64/libc.so` | guest libc, `stem: "libc"` + `relative_install_path: "arm64"` |
+| `libhoudini` | `/system/lib64/libhoudini.so` | Proprietary Intel translator |
+| `aopchd64` | `/system/bin/aopchd64` | binfmt runner; the module keeps the name `houdini64` |
+| `houdini_guest_libc` | `/system/lib64/arm64/libc.so` | Guest libc with `stem: "libc"` and `relative_install_path: "arm64"` |
 
-Everything else auto-builds from `TARGET_NATIVE_BRIDGE_{ARCH,ARCH_VARIANT,
-CPU_VARIANT,ABI}` in `BoardConfig.mk` — about **411 guest libs** in
-`/system/lib64/arm64/`.
+Everything else is built automatically from
+`TARGET_NATIVE_BRIDGE_{ARCH,ARCH_VARIANT,CPU_VARIANT,ABI}` in `BoardConfig.mk`,
+including about 411 guest libraries in `/system/lib64/arm64/`.
 
-- `houdini/Android.bp` — `cc_prebuilt_*` with `compile_multilib: "64"`,
-  `strip: {none: true}`, `check_elf_files: false`. ELFs must be `cc_prebuilt_*`;
-  the build refuses ELF binaries installed via `PRODUCT_COPY_FILES`.
-- `houdini/etc/…` — non-ELF support (`cpuinfo.arm64.txt`, the two
-  `binfmt_misc` registration strings), installed with `PRODUCT_COPY_FILES`.
-  The init rc is **not** here any more: it comes from the libnb repo, because
-  it has to register on `ro.dalvik.vm.native.bridge=libnb.so` and the
-  translator's does not.
-- `houdini/build.prop.reference` — the `build.prop` these were extracted from;
-  records `ro.system.product.cpu.abilist=x86_64,arm64-v8a`.
-- `ndk/` — **gone** (2026-11-21). The berberis bridge's `Android.bp`, its blobs
-  and its two staging tools were deleted; see below for why the disabled file
-  was there in the first place.
+- `houdini/Android.bp` declares `cc_prebuilt_*` modules with
+  `compile_multilib: "64"`, `strip: {none: true}`, and
+  `check_elf_files: false`. ELF files must use `cc_prebuilt_*`; the build
+  rejects ELF binaries installed through `PRODUCT_COPY_FILES`.
+- `houdini/etc/...` holds non-ELF support files (`cpuinfo.arm64.txt` and the
+  two `binfmt_misc` registration strings), installed with
+  `PRODUCT_COPY_FILES`. The init script is no longer here; it comes from the
+  libnb source because it must register on `libnb.so`.
+- `houdini/build.prop.reference` records the `build.prop` the files were
+  extracted from, including `ro.system.product.cpu.abilist=x86_64,arm64-v8a`.
+- `ndk/` was removed on 2026-11-21. The Berberis bridge's `Android.bp`, its
+  blobs, and its two staging tools were deleted.
 
-## Two traps, both hit
+## Build traps
 
-**Install collision is worse than a duplicate-module error.** Renaming
-`ndk_guest_libc` to `houdini_guest_libc` avoided the *module name* clash, so
-Soong stayed quiet — but both still installed `/system/lib64/arm64/libc.so`, and
-kati failed 11 minutes in:
+An install collision is not the same as a duplicate-module error. Renaming
+`ndk_guest_libc` to `houdini_guest_libc` avoided the module-name clash, so Soong
+stayed quiet, but both modules still installed `/system/lib64/arm64/libc.so`.
+Kati failed after 11 minutes:
 
 ```
 error: overriding commands for target
 `out/target/product/aopc/system/lib64/arm64/libc.so', previously defined at ...
 ```
 
-A same-path prebuilt of a source-built module is a hard **install-collision**; a
-same-**name** one is a **duplicate-module** error. They are different failures
-and only the second is caught early. Soong scans every `Android.bp` under
-`device/aopc` regardless of whether anything references it, so keeping a
-disabled bridge's build file in the tree is enough to collide. It was renamed
-to `Android.bp.disabled` for years, and on 2026-11-21 it was deleted instead:
-nothing referenced the bridge but the bridge's own staging tools, and a file
-that is renamed to be invisible is still a file somebody has to remember not
-to rename back.
+A same-path prebuilt of a source-built module causes an install collision; a
+same-name module causes a duplicate-module error. Only the duplicate-module
+error is caught early. Soong scans every `Android.bp` under `device/aopc` even
+when nothing references it, so a disabled bridge's build file is enough to
+collide. The file was renamed to `Android.bp.disabled` for a long time and
+deleted on 2026-11-21. Nothing used the bridge except its own staging tools, and
+a disabled file still had to be remembered and kept disabled.
 
-**An rc file that is copied but never imported is dead code.**
-`init.houdini.rc` was installed correctly and never referenced, so the
-binfmt_misc registrations never ran and arm64 native executables were silently
-not translated. The ART/dalvik path was unaffected, which is exactly why a boot
-looked healthy and hid it. `init.rc` imports `init.${ro.hardware}.rc`; that file
-must import anything else it depends on.
+An init script that is copied but never imported is dead code. `init.houdini.rc`
+was installed correctly but never referenced, so the binfmt registrations never
+ran and arm64 native executables were silently not translated. The ART/dalvik
+path still worked, which is why boot appeared healthy. `init.rc` imports
+`init.${ro.hardware}.rc`, and that file must import any additional script it
+needs.
 
 ## SELinux
 
-The device boots **permissive** (`androidboot.selinux=permissive` in
-`mkdisk.sh`, both GRUB entries) and berberis shipped with zero sepolicy and
-worked, so Houdini ships none for parity. If ever flipped to enforcing,
-`aopchd64` needs an `_exec` label — binfmt_misc execs it.
+AOPC boots permissive (`androidboot.selinux=permissive` in `mkdisk.sh`, on both
+GRUB entries). Berberis shipped with no sepolicy and worked, so Houdini ships
+none as well. If the build switches to enforcing, `aopchd64` needs an `_exec`
+label because binfmt_misc executes it.
 
 ## Verify on first boot
 
 ```bash
-getprop ro.dalvik.vm.native.bridge          # -> libhoudini.so
+getprop ro.dalvik.vm.native.bridge          # -> libnb.so (or libhoudini.so with the old bridge)
 logcat | grep -i nativebridge               # watch for "Unsupported native bridge API"
-cat /proc/sys/fs/binfmt_misc/arm64_exe      # registered — the binfmt path
+cat /proc/sys/fs/binfmt_misc/arm64_exe      # registered: the binfmt path is active
 ```
 
-`libhoudini.so` is **stripped**, so `NativeBridgeItf.version` cannot be read
-statically; the logcat line is what confirms it is ≥ 3.
+`libhoudini.so` is stripped, so `NativeBridgeItf.version` cannot be read
+statically; the logcat line confirms that it is at least 3.
 
-Full analysis + staging copy: `/run/media/lenovo/Dev/libhoudini/`
-(`README.md`, `gen-houdini-bp.sh`, `fix_permissions.sh`).
+The full analysis and staging copy are in
+`/run/media/lenovo/Dev/libhoudini/` (`README.md`, `gen-houdini-bp.sh`,
+`fix_permissions.sh`).

@@ -1,12 +1,10 @@
-## A map of the port's own files
+## A map of AOPC's own files
 
-The port keeps its own state in a few places, and every one of them is worth knowing
-by heart before you change anything. All of them are root-owned, and all of them are
-under `/data`, which is the user data partition.
+AOPC keeps its own state in a few places, and each one is worth knowing before you change anything. All of them are root-owned, and all of them are under `/data`, the user data partition.
 
-## The port's own area: `/data/aopc`
+## AOPC's own area: `/data/aopc`
 
-This is the port's own directory. It is not the system's and it is not an app's.
+This is AOPC's own directory. It does not belong to the system or to an app.
 
 ```
 /data/aopc/identity/      the identity: the table, the app list, the uids, the run log
@@ -15,10 +13,9 @@ This is the port's own directory. It is not the system's and it is not an app's.
 /data/aopc/control.uids   who may talk to the daemon
 ```
 
-Nothing here is written by an app directly. The daemon owns it, and the daemon is
-root.
+Nothing here is written by an app directly. The daemon owns it, and the daemon is root.
 
-## The logs the port keeps for you
+## The logs AOPC keeps for you
 
 ```
 /data/local/tmp/bootlog.txt      the system log
@@ -27,9 +24,7 @@ root.
 /data/vendor/pc/pstore.txt       the kernel panic of the last boot
 ```
 
-The first two have the previous boot beside them (`bootlog.prev.txt`, `kmsg.prev.txt`).
-These are written on every boot, which means they are there even when the port never
-reaches the desktop.
+The first two have the previous boot beside them (`bootlog.prev.txt`, `kmsg.prev.txt`). These are written on every boot, which means they are there even when AOPC never reaches the desktop.
 
 ## The crash records
 
@@ -38,13 +33,11 @@ reaches the desktop.
 /data/system/dropbox/        one file per system-process crash
 ```
 
-The tombstones are the native crashes; the dropbox is the framework's own history of
-the system process and of the apps.
+The tombstones are the native crashes; the dropbox is the framework's own history of the system process and of the apps.
 
 ## Your own folder: `/storage/emulated/0/aopc`
 
-This is the one folder on the device that is yours. It is what a file manager opens,
-what the Game Manager exports into, and what the port's own tools read.
+This is the one folder on the PC that is yours. It is what a file manager opens, what the Game Manager exports into, and what AOPC's own tools read.
 
 ```
 /storage/emulated/0/aopc/               your own copies
@@ -53,8 +46,7 @@ what the Game Manager exports into, and what the port's own tools read.
 /storage/emulated/0/aopc/logs/          the logs you saved
 ```
 
-The `.conf` files are the ones the system projects into `/data/aopc/dric/`, which is
-where the graphics driver reads them. A game reads its own file at its next start.
+The `.conf` files are the ones the system projects into `/data/aopc/dric/`, which is where the graphics driver reads them. A game reads its own file at its next start.
 
 ## The Game Manager's files
 
@@ -72,21 +64,18 @@ The app is `com.aopc.keymapper`, and its own directory holds everything it owns:
 
 ## The desktop's files
 
-The desktop shell is part of the system's own window process, so its settings live in
-that process's own data directory:
+The desktop shell is part of the system's own window process, so its settings live in that process's own data directory:
 
 ```
 /data/user/0/com.android.systemui/shared_prefs/aopc_taskbar_pins.xml   the dock's order
 /data/user/0/com.android.systemui/shared_prefs/aopc_taskbar_ui.xml      the taskbar's own settings
 ```
 
-The wallpapers are a separate app, `aopc-widgets`' sibling, with its own directory
-and its own picture picker.
+The wallpapers are a separate app, `aopc-widgets`' sibling, with its own directory and its own picture picker.
 
 ## The system's own copies
 
-Three files in the image are the **source** of what runs, and the system copies them
-into place at every boot:
+Three files in the image are the **source** of what runs, and the system copies them into place at every boot:
 
 ```
 /system/etc/aopc/identity.env      the property table
@@ -94,11 +83,10 @@ into place at every boot:
 /system/etc/aopc/policy.paths      the path policy
 ```
 
-A change to the image's own copy is a change to the image: it survives a wipe of the
-user data, and it does not survive a change of the image.
+A change to the image's own copy is a change to the image: it survives a wipe of the user data, and it does not survive a change of the image.
 
 > **The rule underneath all of it.** The system's own files are refreshed at every
-> boot, and the port's own directory is not yours to edit by hand. Change your own
-> copy in `/storage/emulated/0/aopc`, and let the system's own tools — the Game
-> Manager, the control daemon — install it. A hand edit in `/data/aopc` is a change
+> boot, and AOPC's own directory is not yours to edit by hand. Change your own
+> copy in `/storage/emulated/0/aopc`, and let the system's own tools - the Game
+> Manager, the control daemon - install it. A hand edit in `/data/aopc` is a change
 > that the next boot erases.

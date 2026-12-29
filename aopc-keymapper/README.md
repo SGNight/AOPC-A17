@@ -1,12 +1,12 @@
 # Games Manager (`aopc-keymapper`)
 
 `aopc-keymapper` is the player-facing control app for AOPC's game key
-mapper and device identity profiles. It lists installed games, edits and
-stores keyboard/mouse and gamepad layouts, arms the native input engine,
-runs the on-screen overlay while a mapped game is running, and lets the
-player turn the AOPC identity on per game or manage identity profiles.
+mapper and identity profiles. It lists installed games, edits and stores
+keyboard/mouse and gamepad layouts, arms the native input engine, runs the
+on-screen overlay while a mapped game is running, and lets the player turn
+the AOPC identity on per game or manage identity profiles.
 
-The injection engine itself is **not** in this app. It is
+The injection engine itself is not in this app. It is
 `GameKeyMapper` in `frameworks/native/services/inputflinger/dispatcher`,
 delivered by the framework patches under
 `patches/android/frameworks/native/` and
@@ -20,14 +20,14 @@ receives the engine's state pushes.
 |---|---|
 | `MainActivity.kt`, `ui/LibraryScreen.kt` | Game library grid, status strip (mapper, control daemon, catalog), catalog Fetch/Import/Reset, Device Manager entry. `GameList.kt` decides which packages are offered: user-installed apps, with the Play Store always included and system, Google and AOPC apps otherwise hidden. |
 | `GameActivity.kt`, `ui/GameScreen.kt` | One game's page: `desktop`/`gamepad` profile choice, layout editor, Fullscreen switch (default on), destructive clean-data switch (off by default), AOPC identity switch, Add Keymapping for an unmapped game, and Launch. |
-| `DeviceManagerActivity.kt`, `ui/DeviceManagerScreen.kt` | Shows the AOPC identity and the player's identity profiles, edits device properties, creates/imports/exports profile sets, applies or reverts an identity through the control daemon. |
+| `DeviceManagerActivity.kt`, `ui/DeviceManagerScreen.kt` | Shows the AOPC identity and the player's identity profiles, edits hardware property rows, creates/imports/exports profile sets, applies or reverts an identity through the control daemon. |
 | `MapperService.kt` | Foreground service for a mapped game. Owns the floating bar, on-screen controls, HUD, crosshair, mouse panel and editor windows; pushes the document to the engine and applies engine state pushes. |
 | `OverlayWindows.kt`, `OverlayBar.kt`, `OverlayHud.kt`, `OverlayHandle.kt`, `OverlayMousePanel.kt`, `OverlaySheet.kt` | Overlay window flags, layout and chrome. |
 | `ControlView.kt`, `CrosshairView.kt` | Plain views drawn over the game. Play-mode control rings are `FLAG_NOT_TOUCHABLE` indicators, not touch targets; the engine injects the touches they represent. |
 | `EditorPanel.kt`, `EditorBoard.kt`, `EditorCards.kt`, `EditorDialogs.kt`, `KeyPicker.kt` | Layout editor: drag/place/resize controls, change binding type, modifier and direction, key picker, mouse panel dialogs. |
 | `MapDocument.kt` | The layout document and its conversion to the engine's flat spec. Owns binding types, validation, screen-relative geometry, sight placement and board labels. |
 | `Profiles.kt`, `Catalog.kt`, `GamePalette.kt` | Per-game profile files, preset catalog load/validate/fetch/import/reset, and the built-in control palette. |
-| `Identity.kt`, `IdentityProfile.kt`, `ProfileLibrary.kt`, `IdentitySet.kt`, `IdentityDric.kt`, `Cpuinfo.kt`, `DeviceCatalog.kt` | Per-game identity list, identity profile format and storage, JSON set import/export, GPU strings for per-package drirc, CPU info facts, built-in device catalog. |
+| `Identity.kt`, `IdentityProfile.kt`, `ProfileLibrary.kt`, `IdentitySet.kt`, `IdentityDric.kt`, `Cpuinfo.kt`, `DeviceCatalog.kt` | Per-game identity list, identity profile format and storage, JSON set import/export, GPU strings for per-package drirc, CPU info facts, built-in hardware catalog. |
 | `ControlClient.kt` | Client for the AOPC control daemon: `CLOSE`, `CLEAR`, `APPLY`/`REVERT`, identity file reads/writes, daemon restart. |
 | `StateBlob.kt`, `NativeModel.kt` | Wire/state blob parsing and the Kotlin face of the native model. |
 | `app/src/main/cpp/aopc_model.c`, `jni_bridge.c` | `libaopc_keymapper.so`: layout wire format, sensitivity math and geometry in plain C; JNI is isolated to `jni_bridge.c`. |
@@ -49,9 +49,9 @@ a mapped, focused game.
 Each game has two slots, `desktop` (keyboard, mouse, touchpad) and
 `gamepad`. For a slot, the first matching layer wins:
 
-1. `files/maps/<package>/<slot>.json` — the player's own layout.
-2. `files/keymaps.json` — a fetched or imported catalog copy.
-3. `res/raw/keymaps.json` in the APK — the shipped catalog.
+1. `files/maps/<package>/<slot>.json` - the player's own layout.
+2. `files/keymaps.json` - a fetched or imported catalog copy.
+3. `res/raw/keymaps.json` in the APK - the shipped catalog.
 
 A catalog entry is either the game's package or `"default"`; the default
 supplies a starting layout for every game without its own entry.
@@ -92,9 +92,9 @@ layer; user layouts and shipped presets remain. The fetch URL is
 `setGameKeyMapperActivePackage()`, optionally clears the game's data
 through the daemon's `CLEAR` verb, starts `MapperService`, and launches
 the game fullscreen when the per-game switch is on. If the game's task
-is already running, the app does **not** kill it: it brings the task to
+is already running, the app does not kill it: it brings the task to
 the front and maps the running instance. Identity changes are the
-exception — the framework reads the identity list at fork time, so an
+exception: the framework reads the identity list at fork time, so an
 identity switch takes effect at the game's next launch.
 
 `Profiles.fullscreen` defaults to true per game. `cleanData` defaults
@@ -117,7 +117,7 @@ leader. The Games Manager only controls the player-facing side:
 - The **Device Manager** page reads the current identity table and CPU
   info facts through the daemon. Profiles are either built-in assets
   (`assets/identities/`), the live default identity, or the player's own
-  files under `files/identities/`. It can edit the ten device property
+  files under `files/identities/`. It can edit the ten hardware property
   rows, derive the fingerprint, build a new profile, import a profile
   set, export all profiles to `/storage/emulated/0/aopc`, and
   call the daemon's `APPLY` or `REVERT`. `APPLY` validates the profile
@@ -154,30 +154,30 @@ call the mapping engine and the app reports that on screen.
 Checks:
 
 ```sh
-./tools/host-tests/run-host-tests.sh          # pure Kotlin/JVM tests, no device
-./tools/test-keymapper-native.sh              # C model test on the host
+./tools/host-tests/run-host-tests.sh          # pure Kotlin/JVM tests, no system access
+./tools/test-keymapper-native.sh              # offline C model test
 python3 aopc-keymapper/tools/check-keymaps.py # shipped catalog and palette
 python3 aopc-keymapper/tools/check-identities.py  # built-in identity profiles
-./tools/build-keymapper-tests.sh              # build, install and run device harness
+./tools/build-keymapper-tests.sh              # build and install the live test harness
 ./tools/build-keymapper-tests.sh --engine     # run live engine test as root
 ./tools/precheck.sh                           # repository preflight (runs the validators too)
 ```
 
-The host suite reads source lists from `app/Android.bp`; a new test class
-must be registered in both `app/tests/MapperTestActivity.kt` (device
-harness) and `tools/host-tests/com/aopc/keymapper/HostTestRunner.java`
-(host). The device harness is a separate app, `com.aopc.keymapper.tests`,
-and writes its report to
+The offline suite reads source lists from `app/Android.bp`; a new test class
+must be registered in both `app/tests/MapperTestActivity.kt` (live harness) and
+`tools/host-tests/com/aopc/keymapper/HostTestRunner.java` (offline suite). The
+live harness is a separate app, `com.aopc.keymapper.tests`, and writes its
+report to
 `/data/user/0/com.aopc.keymapper.tests/files/mapper-test-report.txt`.
 Live engine tests need the `--engine` root path because the framework
 calls are signature-protected.
 
-On-device measurement uses the current ADB target from
+On-system measurement uses the current ADB target from
 `tools/port-device.sh`; do not hard-code its address. A running overlay
 is only armed through the manager's Launch flow, and edits to the
 player's layout should be backed up before testing.
 
 ## License
 
-AOPC Non-Commercial Share-Alike License, Version 1.0 — see
+AOPC Non-Commercial Share-Alike License, Version 1.0 - see
 [`LICENSE`](LICENSE).

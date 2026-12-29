@@ -1,19 +1,19 @@
 # aopc-spoof
 
-The identity layer of AOPC: a custom Android x86 system based on AOSP that
+The identity layer of AOPC: a custom Android x86_64 system based on AOSP that
 answers Android apps as an arm64 tablet.
 
 Arm64 games run on AOPC through Intel Houdini, and their anti-cheat reads the
-machine and detects an x86 host. The identity is not one string or one flag:
-it is a set of per-app answers spread across bionic, the Java framework and
-the kernel, tied together by a root control daemon and a small set of flat
+machine and detects an x86_64 system. The identity is not one string or one
+flag: it is a set of per-app answers spread across bionic, the Java framework
+and the kernel, tied together by a root control daemon and a small set of flat
 data files. This directory is the complete copy of that system: source, data,
-patch links, SELinux rules, inherited file excerpts and host instruments.
+patch links, SELinux rules, inherited file excerpts and test instruments.
 
 The identity is compiled into the system. There is no Zygisk module, no
 runtime injection and no hook written into another process.
 
-## Which layer answers what
+## Layer responsibilities
 
 | surface | who asks | layer | implementation |
 |---|---|---|---|
@@ -23,16 +23,16 @@ runtime injection and no hook written into another process.
 | `/proc/cpuinfo`, core count | an app or guest | bionic and kernel | bionic redirects libc reads to the translator's CPU file; kernel patch serves it to armed processes |
 | `uname`, kernel release string | an app or guest | kernel | `aopc_fake_uname`, `aopc_release=` |
 | `/proc/self/maps` | an app or guest | kernel | optional maps filter, `aopc_maps_filter=` |
-| paths that reveal the host | an app or guest | kernel | path policy at `/proc/aopc/policy` |
+| paths that reveal the x86_64 system | an app or guest | kernel | path policy at `/proc/aopc/policy` |
 | `/proc/meminfo` | an armed app | kernel | tablet memory body |
 | `/proc/kallsyms`, `iomem`, `ioports`, `misc`, boot files | an app | kernel | proc restrictions |
 | package visibility | an app | frameworks/base | hidden-package filter in `AppsFilterBase` |
 | writes, force-stop and data erase | Games Manager | root daemon | `/vendor/bin/aopc_control` |
 
 A property read goes through bionic because Houdini imports
-`__system_property_get` from the host libc. A file read goes through the
+`__system_property_get` from the system libc. A file read goes through the
 kernel because the arm64 guest issues its own syscalls through the
-translator; the host libc is not on that path.
+translator; the system libc is not on that path.
 
 ## Repository layout
 
@@ -41,7 +41,7 @@ translator; the host libc is not on that path.
 | `src/aopc_control.c` | root control daemon, built as `aopc_control` |
 | `identity/identity.env` | property table and absent-property list |
 | `identity/identity.apps` | packages armed with the identity |
-| `identity/policy.paths` | host paths hidden from armed packages |
+| `identity/policy.paths` | x86_64 paths hidden from armed packages |
 | `identity/hidden.packages` | packages the package manager hides from apps |
 | `identity/meminfo.arm64.txt` | tablet memory body served to armed processes |
 | `identity/cpuinfo.arm64.txt` | tablet CPU body served to the Houdini guest |
@@ -51,7 +51,7 @@ translator; the host libc is not on that path.
 | `patches/linux/` | kernel surface patches (links) |
 | `sepolicy/` | SELinux types and rules for the daemon, identity files and Games Manager |
 | `excerpts/` | quoted blocks from larger AOPC files (init rc, build file, seed script) |
-| `tools/` | host tests, drift checks, sync scripts and device instruments |
+| `tools/` | offline tests, drift checks, sync scripts and system instruments |
 | `docs/how-it-works.md` | layer-by-layer implementation details |
 | `docs/keymapper-integration.md` | how the Games Manager drives the identity and daemon |
 
@@ -81,7 +81,7 @@ mirror cannot drift from the patches actually applied.
 | patch | purpose |
 |---|---|
 | `0006` | Restricts `/proc/kallsyms`, `/proc/iomem`, `/proc/ioports` and `/proc/misc` for apps. |
-| `0008` | Optional `/proc/self/maps` filter: hides x86 binaries while keeping host libraries needed by Houdini. Off unless `aopc_maps_filter=<uid|1>` is on the command line. |
+| `0008` | Optional `/proc/self/maps` filter: hides x86 binaries while keeping system libraries needed by Houdini. Off unless `aopc_maps_filter=<uid|1>` is on the command line. |
 | `0010` | Implements the path policy: named processes cannot open, stat, follow, or list configured paths. Exposed through `/proc/aopc/policy`. |
 | `0016` | Raises the path-policy table capacity to 1024 rules. |
 | `0017` | Arms apps in the path policy with `/proc/meminfo` from the tablet memory body, capped at real machine memory. |
@@ -91,8 +91,8 @@ mirror cannot drift from the patches actually applied.
 | `0030` | Serves the tablet `/proc/cpuinfo` body to processes armed by the path policy. |
 
 The optional tracer is not part of this series. It lives in the AOPC tree as
-`patches/linux/0007`, `0011` and `0020`, and is off unless the command line
-sets `aopc_trace=<uid>`.
+`patches/linux/0007`, and is off unless the command line sets
+`aopc_trace=<uid>`.
 
 ## Runtime data and boot
 
@@ -106,7 +106,7 @@ Current checked-in data:
 
 - `identity.env`: 345 entries, 151 `name=value` properties and 194
   `absent.name` hides.
-- `identity.apps`: 11 packages — the test app `aopc.osarch.probe`, the Play
+- `identity.apps`: 11 packages - the test app `aopc.osarch.probe`, the Play
   Store, and 9 games.
 - `policy.paths`: 76 paths, including 3 per-package exclusions for
   `aopc.osarch.probe` so the test app can run its own translators.
@@ -178,7 +178,7 @@ From the AOPC tree root:
 kernel trees. `aopc_control` is built by Soong as `cc_binary`. Mesa must be
 built before Android (`./build.sh mesa` precedes `./build.sh android`).
 
-Host checks in this directory do not need a device:
+Offline checks in this directory do not need a running system:
 
 ```sh
 aopc-spoof/tools/test-control-daemon.sh
@@ -191,8 +191,8 @@ the patch-link set (including README tables) against the AOPC tree. The sync
 scripts use the same list in `tools/lib.sh`:
 
 ```sh
-aopc-spoof/tools/sync-from-port.sh   # export AOPC tree into this mirror
-aopc-spoof/tools/sync-into-port.sh   # install mirror files into AOPC tree
+aopc-spoof/tools/sync-from-port.sh   # export the AOPC tree into this mirror
+aopc-spoof/tools/sync-into-port.sh   # install mirror files into the AOPC tree
 ```
 
 Neither sync overwrites unseen local changes without `--force`. Tools are

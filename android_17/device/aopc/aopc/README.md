@@ -1,44 +1,47 @@
-# aopc — bare-metal x86_64 PC target
+# AOPC x86_64 PC target
 
-AOSP 17 on real PC hardware with Intel iGPU and AMD GPU. **Not** Cuttlefish,
-**not** the goldfish emulator.
+AOSP Android 17 on bare-metal x86_64 PCs with Intel iGPU and AMD graphics. It
+is not Cuttlefish and not the goldfish emulator.
 
-Full documentation: `docs/`, in particular
-`01-design.md` for this directory and `15-roadmap.md` for where it sits.
+Full documentation is in `docs/`; in particular `01-design.md` for this
+directory and `15-roadmap.md` for project phases.
 
 ## Build
 
 ```bash
 cd <repo-root>
-ANDROID_TARGET=aopc-trunk_staging-userdebug ./build.sh android
+./build.sh android
 ```
 
-The kernel is built separately and is not part of this target
-(`TARGET_NO_KERNEL := true`):
+The lunch target is `aopc-trunk_staging-userdebug`. The kernel is built
+separately and is not part of this target (`TARGET_NO_KERNEL := true`):
 
 ```bash
 ./build.sh kernel      # -> linux/arch/x86/boot/bzImage
 ```
 
-## Status
+Mesa is also built separately and must precede the Android build:
 
-Early bring-up. This target is being built up incrementally; see the roadmap.
+```bash
+./build.sh mesa
+```
 
-Deliberately disabled for bring-up, all of which must return before anything
-ships (`docs/11-image-installer.md` section 6):
+## Current state
+
+The system runs on real PC hardware with a pinned mainline kernel (v7.3.11)
+and Mesa 26.3.3. KernelSU is built into the kernel (`CONFIG_KSU=y`), and
+SELinux is permissive on the kernel command line by design.
+
+The following remain disabled:
 
 | Feature | State |
 |---|---|
 | AVB / verified boot | off |
-| dm-verity | off |
 | Dynamic partitions (`super.img`) | off |
-| A/B updates | off |
 | Recovery | off |
-| SELinux | permissive at boot |
 
-Graphics is software-rendered for now. minigbm, drm_hwcomposer and Mesa for
-Intel/AMD land in roadmap phases 5 and 6 — see `docs/05-mesa-graphics.md`, which
-also records why Mesa is the hard part.
+See `docs/05-mesa-graphics.md` for the graphics stack and `docs/02-building.md`
+for the build workflow.
 
 ## Layout
 
@@ -51,5 +54,8 @@ also records why Mesa is the hard part.
 | `fstab.aopc` | Non-dynamic ext4 mounts by GPT label |
 | `init.aopc.rc` | Device init |
 | `ueventd.aopc.rc` | Device node ownership |
-| `manifest.xml` | VINTF — only HALs actually provided |
+| `manifest.xml` | VINTF: only HALs actually provided |
 | `sepolicy/` | Vendor SELinux policy |
+| `identity/` | Identity tables, policy paths and hidden packages |
+| `permissions/` | Privileged permission allowlists |
+| `overlay/` | Product resource overlays |

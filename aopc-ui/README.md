@@ -8,7 +8,7 @@ AOPC UI is not a standalone APK and not a SystemUI plugin. It is the
 `AOPCUIShared` `android_library` compiled into SystemUI with `static_libs`,
 started by `AopcUiStartable` (`CoreStartable`). Running in SystemUI's
 classloader is deliberate: a separately compiled Compose plugin crashes against
-the host's Compose runtime (`NoSuchFieldError: $stable`,
+SystemUI's Compose runtime (`NoSuchFieldError: $stable`,
 `NoSuchMethodError: setContent`).
 
 Launcher3 remains the HOME/workspace layer underneath. The product overlays
@@ -21,7 +21,7 @@ surface.
 | Area | Files | Responsibility |
 |---|---|---|
 | Startup | `AopcUiStartable.kt`, `SystemUIOverlay.kt` | Starts the shell from SystemUI; owns windows, keyguard gating, nav keys and broadcast receivers. Startup failures are logged and contained. |
-| Window plumbing | `PanelWindow.kt`, `PluginComposeView.kt`, `AllAppsWindow.kt`, `TaskbarWindow.kt` | WindowManager hosts, Compose lifecycle owners, WindowInsets provider for the taskbar, outside-touch handling. |
+| Window plumbing | `PanelWindow.kt`, `PluginComposeView.kt`, `AllAppsWindow.kt`, `TaskbarWindow.kt` | WindowManager containers, Compose lifecycle owners, WindowInsets provider for the taskbar, outside-touch handling. |
 | Taskbar / dock | `taskbar/` | Pinned apps, running-app rail, app/window grouping, focus and window count, hover previews, pin ordering, tray glyphs, auto-hide rule. |
 | App drawer | `AllAppsLayout.kt`, `AllAppsWindow.kt`, `AppLoaderTask.kt`, `AppActions.kt`, `AppGridKey.kt` | Searchable launcher grid, pin/info/uninstall/desktop-pin actions, installed-package refresh. |
 | Action Center | `actioncenter/` | Adaptive notifications + Quick Settings panel, notification listener mirror, stock-tile bridge, shortcut catalogue and persistence. |
@@ -48,7 +48,7 @@ the two overlays above. There is no `PRODUCT_PACKAGES` entry for AOPC UI.
 - Notifications are mirrored by `NotificationMirrorService`, declared in the
   library manifest but running as
   `com.android.systemui/com.aopc.systemui.actioncenter.NotificationMirrorService`.
-  Notification-listener access is device state; `aopc_seed.sh` re-issues the
+  Notification-listener access is system state; `aopc_seed.sh` re-issues the
   grant at boot and `./tools/grant-notification-listener.sh` does it manually.
 - SystemUI holds the hidden/platform permissions the shell needs
   (`WRITE_SECURE_SETTINGS`, package/activity/task queries, notification,
@@ -70,7 +70,7 @@ Soong's globber):
 ./tools/precheck.sh             # repository preflight
 ```
 
-On a running device, `./tools/test-aopc-ui.sh` drives the shell over adb and
+On a running system, `./tools/test-aopc-ui.sh` drives the shell over adb and
 asserts on system state and rendered windows. The shipping path is
 `./build.sh android`: SystemUI changes require a rebuilt image.
 

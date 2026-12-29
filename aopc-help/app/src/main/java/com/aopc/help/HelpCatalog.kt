@@ -86,7 +86,7 @@ object HelpCatalog {
         Section(
             id = "input",
             title = "Keyboard and mouse",
-            blurb = "How the pointer and the keys behave, and the mouse model this port adds.",
+            blurb = "How the pointer and the keys behave, and the mouse model AOPC adds.",
             articles = listOf(
                 Article(
                     id = "keyboard-and-mouse",
@@ -96,7 +96,7 @@ object HelpCatalog {
                 Article(
                     id = "mouse-model",
                     title = "The mouse model",
-                    summary = "The sight, the fire, the wheel and the zoom: the mouse model the port adds.",
+                    summary = "The sight, the fire, the wheel and the zoom: AOPC's mouse model.",
                 ),
             ),
         ),
@@ -120,7 +120,7 @@ object HelpCatalog {
         Section(
             id = "manager",
             title = "The Game Manager",
-            blurb = "The app that maps the keys, starts the games, and changes what the port says it is.",
+            blurb = "The app that maps the keys, starts the games, and changes the identity AOPC reports.",
             articles = listOf(
                 Article(
                     id = "game-manager",
@@ -139,8 +139,8 @@ object HelpCatalog {
                 ),
                 Article(
                     id = "identities",
-                    title = "The identity and the Device Manager",
-                    summary = "What the port says it is, and how to wear another identity.",
+                    title = "Identity and Device Manager",
+                    summary = "What AOPC reports as its identity, and how to switch profiles.",
                 ),
             ),
         ),
@@ -186,7 +186,7 @@ object HelpCatalog {
                 Article(
                     id = "hardware-support",
                     title = "Hardware support",
-                    summary = "What this port expects from your PC, and what to do when a device does not appear.",
+                    summary = "What AOPC expects from your PC, and what to do when hardware is not detected.",
                 ),
             ),
         ),
@@ -229,8 +229,8 @@ object HelpCatalog {
                 ),
                 Article(
                     id = "port-files",
-                    title = "Where the port keeps its files",
-                    summary = "A map of the port's own directories, and which of them are yours.",
+                    title = "Where AOPC keeps its files",
+                    summary = "The directories AOPC owns, and which files are yours.",
                 ),
             ),
         ),
@@ -242,7 +242,7 @@ object HelpCatalog {
                 Article(
                     id = "collecting-logs",
                     title = "Collecting logs",
-                    summary = "Two ways to get logs off the port, and what to send when something is wrong.",
+                    summary = "Two ways to collect logs from AOPC, and what to send when something is wrong.",
                 ),
                 Article(
                     id = "games-and-crashes",
@@ -271,17 +271,17 @@ object HelpCatalog {
         Section(
             id = "appendix",
             title = "Technical appendix",
-            blurb = "For the curious: how the port is built, and what it changes.",
+            blurb = "For the curious: how AOPC is built, and what it changes.",
             articles = listOf(
                 Article(
                     id = "technical-appendix",
-                    title = "Building and running the port",
+                    title = "Building and running AOPC",
                     summary = "The tree, the build order, and the commands that build the image.",
                 ),
                 Article(
                     id = "system-internals",
-                    title = "What the port changes",
-                    summary = "The kernel patches, the graphics stack, the translator and the identity.",
+                    title = "What AOPC changes",
+                    summary = "The kernel patches, the graphics stack, the ARM translator and the identity.",
                 ),
             ),
         ),

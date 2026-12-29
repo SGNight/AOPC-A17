@@ -1,39 +1,44 @@
-# 12 — Testing (QEMU harness)
+# Testing with the QEMU harness
 
 `./build.sh test` (`tools/test-vm.sh`, `TIMEOUT=600`) boots the image in QEMU
-and asserts, incl. launcher resumed and `pc_ksu *: driver present` in logcat
-(the tag is padded in threadtime format — an exact `pc_ksu:` match misses).
+and asserts that the launcher resumes and that `pc_ksu *: driver present`
+appears in logcat. The tag is padded in threadtime format, so an exact
+`pc_ksu:` match fails.
 
-## The taskbar UI test (real device, no build)
+## Taskbar UI test
 
-`tools/test-aopc-ui.sh [serial]` drives the running device over adb and asserts
-on the taskbar: the buttons are on screen, back and home move the focus where
-they should, the app drawer opens and closes, recents opens and home leaves it,
+`tools/test-aopc-ui.sh [serial]` drives a running AOPC system over adb and
+checks the taskbar: the buttons are on screen, back and home move focus
+correctly, the app drawer opens and closes, recents opens and home leaves it,
 the bell opens the Action Center, and the sound button opens the volume panel.
 
-It finds the buttons by their Compose test tag, which the panel publishes as a
-resource id — so `uiautomator dump --windows` is needed (a plain `dump` only
-sees the focused window, and the taskbar is an overlay that never holds the
-focus). The Action Center and the volume panel are checked by the presence of
-their node or window, not by the focus: the panels deliberately do not take it.
+The script finds buttons by their Compose test tag, which the panel publishes as
+a resource id, so it needs `uiautomator dump --windows`. A plain `dump` only
+sees the focused window, and the taskbar is an overlay that never holds focus.
+The Action Center and volume panel are checked by the presence of their node or
+window rather than by focus, because those panels deliberately do not take
+focus.
 
-## Channels (all virtio-console, NOT 16550 UART)
+## Channels
 
-- logcat on `hvc0`, kmsg on `hvc1`; runtime in `out/disk/` (`logcat.txt`,
-  `kmsg.txt`, `screencap.raw`, `qmp.sock`); per-run artefacts in
-  `out/test/<timestamp>/`. A UART at loglevel 7 starves the guest and trips
+The test VM uses virtio-console, not a 16550 UART:
+
+- logcat goes to `hvc0` and kmsg to `hvc1`. Runtime files are in `out/disk/`
+  (`logcat.txt`, `kmsg.txt`, `screencap.raw`, `qmp.sock`), and per-run files are
+  in `out/test/<timestamp>/`. A UART at loglevel 7 starves the guest and trips
   the watchdog.
-- **QMP `screendump` is always black** on a GL scanout; `screencap.raw` (init)
-  and VNC are the real UI. Wayland host: GTK needs `GDK_BACKEND=x11`.
-- `GPU=virgl` verified with rendered launcher; `simple`/`plain` untested
-  post-fix. `DISPLAY_MODE=auto|gtk|vnc|none`, `ADB_PORT=5555` host-forward
-  (guest port is `persist.adb.tcp.port`, 33445 in captures).
+- QMP `screendump` is always black on a GL scanout. Use the init `screencap.raw`
+  or VNC to see the UI. On a Wayland desktop, GTK needs `GDK_BACKEND=x11`.
+- `GPU=virgl` was verified with a rendered launcher; `simple` and `plain` have
+  not been tested since the fix. `DISPLAY_MODE=auto|gtk|vnc|none` is supported.
+  `ADB_PORT=5555` is the PC port forward; the guest port is
+  `persist.adb.tcp.port` (33445 in captures).
 
-## Gotchas
+## Known issues
 
-- A running VM holds `ADB_PORT`; a second VM fails naming the PID — `ps` +
-  `kill <pid>`, never `pkill -f`.
-- Expected QEMU-only WARNs: drm framebuffer counts (virtio-gpu exposes only
-  ARGB/XRGB while SwiftShader renders ABGR), no screenshot with `--window`.
-- GMS SetupWizard can overlay first boot and trip the launcher check on a
-  fresh image — rerun or dismiss via adb.
+- A running VM holds `ADB_PORT`. A second VM fails and names the PID; find it
+  with `ps` and stop it with `kill <pid>`, never `pkill -f`.
+- Expected QEMU-only warnings: drm framebuffer counts (virtio-gpu exposes only
+  ARGB/XRGB while SwiftShader renders ABGR) and no screenshot with `--window`.
+- GMS SetupWizard can cover a fresh image's first boot and cause the launcher
+  check to fail. Rerun the test or dismiss it over adb.

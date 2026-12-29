@@ -31,7 +31,7 @@ permission, so all operations on those paths go through the control daemon.
 ### `Identity.kt`
 
 Document and validation rules for the package list. It has no `Context` or
-framework dependency, so the host test runner can verify it.
+framework dependency, so the offline test runner can verify it.
 
 - format: one package name per line; `#` comments and blank lines ignored;
 - allowed name characters: letters, digits, `.` and `_`;
@@ -79,7 +79,7 @@ has a length line, including empty bodies.
   optional `.cpuinfo.txt`). They are copied once into the app's
   `files/identities/` directory.
 - Player profiles and imported profiles live in the same directory.
-- `IdentityProfile` renders a device's facts into a full property table based
+- `IdentityProfile` renders a profile's facts into a full property table based
   on the image's current `identity.env`, validates changed device names and
   computes fingerprints.
 - Profile facts cover brand, manufacturer, model, device, product, board,
@@ -87,7 +87,7 @@ has a length line, including empty bodies.
   security patch and build date.
 - Several properties are deliberately immutable in a profile:
   `ro.build.version.all_codenames` (platform APEX compatibility) and
-  `ro.product.locale` (owner's language).
+  `ro.product.locale` (the user's language).
 - `IdentitySet` imports/exports all profiles plus CPU bodies as one
   `aopc identity library: 1` document.
 - Applying writes the built table to

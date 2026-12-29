@@ -1,90 +1,84 @@
-# 49 — The sensors HAL: what the port claims to feel
+# The sensors HAL
 
-**Status: built, and measured on the port.**
-The kernel of 2026-12-19 and the image of that day are on the port; the
-sensor list, the live values and the HAL's own log are in §9. The list is a
-**Samsung** tablet's, and the values move the way a tablet in a hand moves.
+Status: built and measured on AOPC. The kernel and image of 2026-12-20 are on
+the reference machine; the sensor list, live values and HAL log are in
+[Verification](#verification). The list matches a Samsung tablet, and the values
+move the way a tablet held in a hand moves.
 
----
+## What it is
 
-## 1. What it is
+AOPC's `android.hardware.sensors` HAL: an AIDL service, version 3, in
+`android_17/device/aopc/aopc/sensors/`.
 
-The port's own `android.hardware.sensors` HAL: an AIDL service, version 3,
-in `android_17/device/aopc/aopc/sensors/`.
-
-| file | what it holds |
+| File | Contents |
 |---|---|
-| `aopc_sensors.cpp` | the service: the sensor list, the sampling thread, the fast message queue |
-| `sensor_source.{h,cpp}` | where a raw value comes from: the kernel's IIO devices, or the model |
-| `sensor_fusion.{h,cpp}` | what the port's own sensors are made of: the gravity, the rotation vectors, the orientation, the triggers |
-| `Android.bp` | the packaging: `/vendor/bin/hw/aopc_sensors`, its init rc, its VINTF fragment |
-| `aopc_sensors.rc` | the init service |
-| `aopc_sensors.xml` | the VINTF fragment (`ISensors/default`, version 3) |
+| `aopc_sensors.cpp` | Service: sensor list, sampling thread, fast message queue |
+| `sensor_source.{h,cpp}` | Raw value source: kernel IIO devices, or the model |
+| `sensor_fusion.{h,cpp}` | Derived sensors: gravity, rotation vectors, orientation, triggers |
+| `Android.bp` | Packaging: `/vendor/bin/hw/aopc_sensors`, init rc, VINTF fragment |
+| `aopc_sensors.rc` | init service |
+| `aopc_sensors.xml` | VINTF fragment (`ISensors/default`, version 3) |
 
-## 2. Why it exists
+## Why it exists
 
-Two reasons, and they are different in kind.
+Two reasons:
 
-**The framework asks every device for it.** The framework's own compatibility
-matrix carries `android.hardware.sensors`, `ISensors/default`, version 2-3,
-and it is not optional:
+The framework requires the HAL. Its compatibility matrix carries
+`android.hardware.sensors`, `ISensors/default`, versions 2–3:
 
-    hardware/interfaces/compatibility_matrices/compatibility_matrix.202604.xml
-        <hal format="aidl">
-            <name>android.hardware.sensors</name>
-            <version>2-3</version>
-            <interface><name>ISensors</name><instance>default</instance></interface>
-        </hal>
+```
+hardware/interfaces/compatibility_matrices/compatibility_matrix.202604.xml
+    <hal format="aidl">
+        <name>android.hardware.sensors</name>
+        <version>2-3</version>
+        <interface><name>ISensors</name><instance>default</instance></interface>
+    </hal>
+```
 
-The port had no answer at all: no service, and `dumpsys sensorservice` with
-no sensor in it. The framework does not crash — `AidlSensorHalWrapper` asks
-`AServiceManager_isDeclared()` first and simply goes without a HAL — so the
-gap is silent, which is exactly why it survived so long.
+AOPC previously had no service and `dumpsys sensorservice` showed no sensors.
+The framework does not crash: `AidlSensorHalWrapper` calls
+`AServiceManager_isDeclared()` first and proceeds without a HAL, so the gap is
+silent.
 
-**The port's identity is a tablet.** The spoofed device is a Samsung Galaxy
-Tab S9 Ultra (`SM-X910`), and a tablet has an accelerometer, a gyroscope, a
-compass and a light sensor. The port's job is to be that tablet, and a
-tablet with no sensors is not that tablet.
+AOPC's identity is a tablet. The spoofed model is a Samsung Galaxy Tab S9
+Ultra (`SM-X910`), which has an accelerometer, gyroscope, compass and light
+sensor. A tablet with no sensors would not match the claimed tablet.
 
-## 3. Celadon's version, and why this one is not it
+## Why not Celadon's HAL
 
-The Celadon project's
-[Enabling Sensors in Celadon](https://projectceladon.github.io/celadon-documentation/tutorials/enabling-sensors-in-celadon.html)
-page describes a **mediation HAL**: `vendor/intel/hardware/interfaces/sensors/2.0`,
-reading the host's IIO devices through **libiio** over a network back end,
-with the **iiod** daemon running on the host OS.
+Celadon's [Enabling Sensors in Celadon](https://projectceladon.github.io/celadon-documentation/tutorials/enabling-sensors-in-celadon.html)
+describes a mediation HAL: `vendor/intel/hardware/interfaces/sensors/2.0`,
+reading the PC's IIO devices through `libiio` over a network backend, with the
+`iiod` daemon on the other side.
 
-That shape is right for Celadon and wrong for this port, because Celadon runs
-Android as a **guest** on another operating system (Windows or Linux): the
-sensors live in the host's kernel and the guest cannot touch them, so a daemon
-on the host side has to serve them over the network.
+That design suits Celadon because Celadon runs Android as a guest on another
+operating system: sensors live in the outer kernel, the guest cannot touch
+them, and a daemon bridges them over the network.
 
-This port runs **Android natively on the same kernel** that drives the
-hardware. There is no host OS in between, so there is nothing for a daemon to
-bridge: the HAL reads `/sys/bus/iio/devices/` itself. No libiio, no iiod, no
-new upstream dependency in the tree.
+AOPC runs Android natively on the same kernel that drives the hardware. There
+is no intermediate OS and nothing to bridge, so the HAL reads
+`/sys/bus/iio/devices/` directly. No libiio, no iiod and no new upstream
+dependency.
 
-## 4. The sensors: a Samsung tablet's list
+## Sensor list
 
-The HAL offers **nineteen** sensors, and they are a **Samsung tablet's**
-list — the same names, the same makers, the same versions, the same rates,
-the same modes. The list is a real Galaxy Tab S8 Ultra's (`SM-X800`,
-`gts8pwifi`, stock Android 15), read out of its own
-`adb shell dumpsys sensorservice`; the port claims to be a Galaxy Tab **S9**
-Ultra (`SM-X910`), which carries the same three motion chips.
+The HAL offers 19 sensors matching a Samsung tablet: the same names, makers,
+versions, rates and modes. The list is from a Galaxy Tab S8 Ultra (`SM-X800`,
+`gts8pwifi`, stock Android 15) via `adb shell dumpsys sensorservice`; AOPC
+claims to be a Galaxy Tab S9 Ultra (`SM-X910`), which has the same three motion
+chips.
 
-The reason is the same one as everywhere else in the port: a sensor list that
-said anything else would be the one part of the port that did not look like
-the device it claims to be. **The port's list used to be a Xiaomi's**
-(`bmi26x`, `qmc630x`, `tcs3701`, `XiaoMi(V2.14)`), and that was the
-one place where the port's two identities did not agree. It is fixed.
+A different sensor list would be the one part of AOPC that did not match the
+claimed device. The list previously came from a Xiaomi tablet (`bmi26x`,
+`qmc630x`, `tcs3701`, `XiaoMi(V2.14)`), which disagreed with the rest of the
+identity; it has been replaced.
 
-| # | name | vendor | type | mode | rate |
+| # | Name | Vendor | Type | Mode | Rate |
 |---|---|---|---|---|---|
 | 1 | `lsm6dso LSM6DSO Accelerometer` | STMicro | accelerometer | continuous | 1–415.97 Hz |
 | 2 | `ak0991x AK09918 Magnetometer` | akm | magnetic field | continuous | 1–100 Hz |
 | 3 | `lsm6dso LSM6DSO Gyroscope` | STMicro | gyroscope | continuous | 1–415.97 Hz |
-| 4 | `STK31610 Light Ambient Light Sensor` | SENSORTEK | light | on-change | — |
+| 4 | `STK31610 Light Ambient Light Sensor` | SENSORTEK | light | on-change | - |
 | 5 | `lsm6dso LSM6DSO Accelerometer-Uncalibrated` | STMicro | accel. uncal. | continuous | 1–415.97 Hz |
 | 6 | `lsm6dso LSM6DSO Gyroscope-Uncalibrated` | STMicro | gyro. uncal. | continuous | 1–415.97 Hz |
 | 7 | `ak0991x AK09918 Magnetometer-Uncalibrated` | akm | mag. uncal. | continuous | 1–100 Hz |
@@ -93,314 +87,275 @@ one place where the port's two identities did not agree. It is fixed.
 | 10 | `Rotation Vector` | QTI | rotation vector | continuous | 5–200 Hz |
 | 11 | `Game Rotation Vector` | QTI | game rot. vector | continuous | 5–200 Hz |
 | 12 | `Orientation Sensor` | Samsung Electronics | orientation | continuous | max 200 Hz |
-| 13 | `smd` | Samsung | significant motion | one-shot | — |
-| 14 | `step_detector` | Samsung | step detector | special | — |
-| 15 | `step_counter` | Samsung | step counter | on-change | — |
-| 16 | `Tilt Detector` | Samsung | tilt detector | special | — |
-| 17 | `Pick Up Gesture` | Samsung | pick-up gesture | one-shot | — |
-| 18 | `auto_rotation Screen Orientation Sensor` | Samsung | device orientation | on-change | — |
-| 19 | `Persistent Motion Detector motion_detect` | QTI | motion detect | one-shot | — |
+| 13 | `smd` | Samsung | significant motion | one-shot | - |
+| 14 | `step_detector` | Samsung | step detector | special | - |
+| 15 | `step_counter` | Samsung | step counter | on-change | - |
+| 16 | `Tilt Detector` | Samsung | tilt detector | special | - |
+| 17 | `Pick Up Gesture` | Samsung | pick-up gesture | one-shot | - |
+| 18 | `auto_rotation Screen Orientation Sensor` | Samsung | device orientation | on-change | - |
+| 19 | `Persistent Motion Detector motion_detect` | QTI | motion detect | one-shot | - |
 
-The **versions** are that tablet's too (`15933` for the ST pair, `146988`
-for the AKM magnetometer, `256` for the light sensor, `3088` for the screen
-orientation sensor, `1` for the rest), the step detector and the step
-counter ask for `android.permission.ACTIVITY_RECOGNITION` as that tablet's
-do, and the **rates** come out of its own min/max rate: the advertised
-`minDelayUs` is 1 000 000 ÷ maxRate and `maxDelayUs` is 1 000 000 ÷ minRate.
+The versions are also the tablet's: 15933 for the ST pair, 146988 for the AKM
+magnetometer, 256 for the light sensor, 3088 for the screen orientation sensor
+and 1 for the rest. The step detector and step counter require
+`android.permission.ACTIVITY_RECOGNITION`, matching the tablet. Rates come from
+the tablet's min/max rates: advertised `minDelayUs` is 1 000 000 ÷ maxRate and
+`maxDelayUs` is 1 000 000 ÷ minRate.
 
-The light sensor is the one that follows the **S9** Ultra, the model the
-port claims: a Sensortek `STK31610` where the S8 carries a Vishay
-`VEML3328`. The S9's part has no mainline driver, so the port reads the
-light from the PC's ACPI sensor (§7).
+The light sensor matches the claimed S9 Ultra: a Sensortek STK31610, where the
+S8 carries a Vishay VEML3328. The S9 part has no mainline driver, so AOPC reads
+the light from the PC's ACPI sensor (see "Kernel side").
 
-Three things are **left out on purpose**:
+Three things are deliberately omitted:
 
-- **Samsung's own vendor sensors** — the auto brightness, the light's colour
-  temperature, the grip sensors, the sensor hub, the interrupt gyro. They are
-  `com.samsung.sensor.*` types, and the port answers with the standard set.
-- **the wake-up flag** on the triggers: the real tablet's `smd`, `Tilt
-  Detector` and `Pick Up Gesture` are wake-up sensors, and the port's
-  kernel has no `CONFIG_ANDROID_WAKELOCK`. A sensor that claims to wake the
-  device and cannot is worse than one that does not exist.
-- **the proximity sensor**, the **geomagnetic rotation vector** and the
-  **stationary detector**: the tablet the port claims to be has none of the
-  three, so the port does not claim them, and
-  `android.hardware.sensor.proximity.xml` is no longer among the port's
-  features.
+- Samsung vendor sensors: auto brightness, light colour temperature, grip
+  sensors, sensor hub and interrupt gyro. These are `com.samsung.sensor.*`
+  types, and the HAL answers with the standard set.
+- The wake-up flag on triggers: the real tablet's `smd`, `Tilt Detector` and
+  `Pick Up Gesture` are wake-up sensors, and AOPC's kernel has no
+  `CONFIG_ANDROID_WAKELOCK`. A sensor that claims to wake the system and cannot
+  is worse than one that does not exist.
+- The proximity sensor, geomagnetic rotation vector and stationary detector:
+  the claimed tablet has none of them, so AOPC does not declare them, and
+  `android.hardware.sensor.proximity.xml` is no longer among AOPC's features.
 
-## 5. Where the values come from
+## Where values come from
 
-**Three raw motion sensors** are read from the kernel's IIO subsystem when
-the PC has that sensor and the kernel has the driver, and from the model
-otherwise. The **light sensor** is read the same way, and the port's own PC
-has one:
+Three raw motion sensors are read from the kernel's IIO subsystem when the PC
+has the sensor and the kernel has the driver, and from the model otherwise. The
+light sensor is read the same way.
 
-| sensor | model value | a real one comes from |
+| Sensor | Model value | Real source |
 |---|---|---|
-| accelerometer | the weight, tilted with the tablet | `in_accel_{x,y,z}_raw` |
-| gyroscope | the rate the tablet is turning at | `in_gyro_{x,y,z}_raw` |
-| magnetic field | `(0, 25.0, −43.3)` µT, north and down | `in_mag_{x,y,z}_raw` |
-| light | `250` lux | `in_illuminance_raw` |
+| Accelerometer | The weight, tilted with the tablet | `in_accel_{x,y,z}_raw` |
+| Gyroscope | The rate the tablet is turning at | `in_gyro_{x,y,z}_raw` |
+| Magnetic field | `(0, 25.0, −43.3)` µT, north and down | `in_mag_{x,y,z}_raw` |
+| Light | 250 lux | `in_illuminance_raw` |
 
-**The rest is worked out of those** by `sensor_fusion.cpp`:
+`sensor_fusion.cpp` derives the rest:
 
-- the **gravity** is the accelerometer, low-pass filtered with a time constant
-  of a tenth of a second — quick enough that a step shows up, slow enough
-  that the gravity does not wobble with every sample;
-- the **linear acceleration** is the accelerometer without the gravity;
-- the **tilt** (the pitch and the roll) comes from the gravity, and the
-  **heading** from the gyroscope, pulled slowly towards the magnetometer's;
-- the two **rotation vectors** are that attitude as quaternions, and they
-  differ in exactly the way they differ on a real tablet: the rotation vector
-  has the gyroscope's heading corrected by the magnetometer, the **game**
-  rotation vector has the gyroscope's heading alone. The **geomagnetic**
-  rotation vector is gone with the Xiaomi list — that tablet has none;
-- the **orientation** is the heading, the pitch and the roll, in the
-  framework's own conventions.
+- Gravity is the accelerometer low-pass filtered with a 0.1 s time constant,
+  quick enough to show a step and slow enough not to wobble with every sample.
+- Linear acceleration is the accelerometer minus gravity.
+- Tilt (pitch and roll) comes from gravity; heading comes from the gyroscope,
+  pulled slowly toward the magnetometer's heading.
+- The two rotation vectors are the attitude as quaternions. The rotation vector
+  has the gyroscope's heading corrected by the magnetometer; the game rotation
+  vector uses the gyroscope's heading alone. The geomagnetic rotation vector is
+  gone with the Xiaomi list.
+- Orientation is heading, pitch and roll in the framework's conventions.
 
-The conventions are the framework's, not this port's invention: the
-quaternion carries the scalar part last (x, y, z, w), the rotation vector's
-fifth number is the heading's accuracy in radians, and the host test checks
-the whole attitude against the framework's own `getRotationMatrix` and
-`getOrientation` (§9).
+The conventions are the framework's: the quaternion carries the scalar part
+last (x, y, z, w), the rotation vector's fifth number is heading accuracy in
+radians, and the PC-side test checks the attitude against the framework's
+`getRotationMatrix` and `getOrientation`.
 
-## 6. The model: a tablet held in a hand
+## Model: a tablet held in a hand
 
-Where the PC has no sensor, the value comes from the model in
-`sensor_source.cpp`: **a tablet held in a hand**.
+Where the PC has no sensor, `sensor_source.cpp` supplies values for a tablet
+held in a hand. A held tablet is never still; a model returning the same number
+forever would make every motion-aware app see a tablet that never moves.
 
-A device in a hand is never still, and a model that reported the same number
-for ever would not be a sensor: every app that watches for movement would see
-a device that never moved and never will. So the model moves, and it moves
-**slowly**, the way a held tablet does.
+- Sway: the tablet's face tilts 0.5–1.4° on three axes with three periods
+  (5.1 s, 7.3 s, 11.7 s) so they never align again. The accelerometer reads
+  weight tilted with the face: about 9.8 m/s² on Z and a couple of tenths on X
+  and Y.
+- Gyroscope: the rate of that tilt, a few hundredths of a radian per second,
+  at most about 0.05 rad/s (≈3 °/s), matching hand tremor. It is not zero.
+- Hand bob: about 0.14 m/s² of linear acceleration, reported by the linear
+  acceleration sensor.
+- Grip shift: every 67 seconds the hand shifts its grip. The wrist turns the
+  tablet 0.7° in a 1.5 s movement (≈0.05 rad/s) and lifts it: weight drops by
+  2.6 m/s² for about a third of a second.
+- Magnetometer: a plausible local field of 50 µT at −60° inclination, north
+  and down, turning with the tablet.
+- Light sensor: 250 lux for a lit room, used only when the PC has no light
+  sensor. The reference PC has a real ACPI light sensor.
 
-- the **sway**: the tablet's face tilts by **0.5–1.4°**, on three axes with
-  three different periods (**5.1 s**, **7.3 s**, **11.7 s**), so that no two
-  of them come back together. The accelerometer reads the weight **tilted
-  with the face**: about **9.8 m/s²** on Z and a couple of tenths on X and Y;
-- the **gyroscope** reads the **rate** of that tilt — a few hundredths of a
-  radian per second, at most about **0.05 rad/s** (≈3 °/s), which is what a
-  hand's tremor really is. It is **not** zero: a tablet in a hand turns a
-  little, all the time;
-- the **hand's own bob** adds about **0.14 m/s²** of linear acceleration,
-  which is what the **linear acceleration** sensor reports;
-- the **grip shift**: every **67 seconds** the hand shifts its grip. The
-  wrist turns the tablet by **0.7°** (a quick **1.5 s** movement, ≈0.05
-  rad/s) and the tablet is **lifted** for a moment — its weight drops by
-  **2.6 m/s²** for about a third of a second, which is what being lifted
-  looks like;
-- the **magnetometer** reads a plausible local field: **50 µT** at an
-  inclination of **−60°**, so it points north and down, and it turns with the
-  tablet, because the field does not move and the tablet does;
-- the **light sensor** reads **250 lux**, a lit room — only when the PC has
-  no light sensor of its own, which the port's PC does not (it has a real
-  one, §7).
+The model also jitters like a real sensor: about 0.05 m/s² on the
+accelerometer, 0.008 rad/s on the gyroscope, 0.2 µT on the magnetometer and
+3 lux on the light. The jitter is measured from the reference phone: lying flat
+on a desk it reads `-0.04, 0.51, 9.78` and then `-0.01, 0.56, 9.79`.
 
-The model **jitters** as well, the way a real sensor does: about **0.05
-m/s²** on the accelerometer, **0.008 rad/s** on the gyroscope, **0.2 µT** on
-the magnetometer and **3 lux** on the light. The jitter is the reference
-phone's own, measured off it: lying flat on a desk it reads `-0.04, 0.51,
-9.78` and then `-0.01, 0.56, 9.79`.
+Triggers:
 
-**What the triggers do with that:**
+- Motion detector fires when the hand shifts grip and not otherwise (threshold
+  0.5 m/s²).
+- Pick-up gesture fires when the tablet is lifted and set down: weight drops
+  below 8 m/s² and returns. It is counted rather than latched because the
+  gesture happens between two samples.
+- Significant motion stays quiet: it requires a deliberate 2 m/s² shake, and a
+  held tablet does not get one.
+- Tilt detector stays quiet: the tablet is held nearly flat.
+- Step counter counts no steps: nobody is walking.
+- Device orientation reports portrait.
 
-- the **motion detector** fires when the hand shifts the grip, and not
-  otherwise (the threshold is 0.5 m/s²);
-- the **pick-up gesture** fires when the tablet is lifted and set down again:
-  the weight drops below 8 m/s² and comes back (it is **counted**, not
-  latched, because the gesture happens between two samples);
-- the **significant motion** detector stays quiet — it wants a deliberate
-  shake (2 m/s²), and a tablet in a steady hand does not get one;
-- the **tilt detector** stays quiet: the tablet is held nearly flat;
-- the **step counter** counts **no steps**, which is right: nobody is
-  walking;
-- the **device orientation** says **portrait**.
+Consequences:
 
-**What this means, stated plainly:**
+- The tablet is not being moved by anything. The model's motion is a small
+  fiction of a hand: a game that shakes the tablet will move it a little.
+- Anti-cheat can see that values are modelled. ACE calls
+  `getSensorList(TYPE_ALL)` and has `sensor_detect` and `fake_token_sensor`
+  paths (`docs/codm/data/ace-strings.tsv`, `ace-function-summary.tsv`). What
+  ACE makes of it has not been measured.
+- Names and makers match the claimed tablet rather than a Xiaomi tablet.
+- Reported accuracy is `ACCURACY_MEDIUM`, never `ACCURACY_HIGH`, because
+  nothing in AOPC calibrates the sensors.
 
-- the tablet is **not being moved by anything**. The model's motion is a
-  fiction of a hand, and it is a fiction that is *small* on purpose: a game
-  that shakes the device will see the device move a little, not a lot.
-- the anti-cheat **can** see that the values are modelled. ACE calls
-  `getSensorList(TYPE_ALL)` and has both a `sensor_detect` and a
-  `fake_token_sensor` path (`docs/codm/data/ace-strings.tsv`,
-  `ace-function-summary.tsv`). A modelled sensor is not a broken sensor,
-  but it is a modelled one. **No measurement has been made of what ACE makes
-  of it** — see §9.
-- the **names and the makers are now the claimed device's**, not a Xiaomi's:
-  the port claims to be a Samsung tablet and its sensor list says so too.
-- the status the HAL reports is `ACCURACY_MEDIUM`, never `ACCURACY_HIGH`:
-  nothing in the port calibrates, so nothing has earned the right to say more.
+## Kernel side
 
-## 7. The kernel side
+`config/aopc.fragment` enables:
 
-The HAL can only find a real sensor if the kernel has the driver.
-`config/aopc.fragment` gained:
+```
+CONFIG_IIO=y
+CONFIG_IIO_BUFFER=y
+CONFIG_IIO_TRIGGER=y
+CONFIG_HID_SENSOR_HUB=y
+CONFIG_HID_SENSOR_IIO_COMMON=y
+CONFIG_HID_SENSOR_IIO_TRIGGER=y
+CONFIG_HID_SENSOR_ACCEL_3D=y
+CONFIG_HID_SENSOR_GYRO_3D=y
+CONFIG_HID_SENSOR_MAGNETOMETER_3D=y
+CONFIG_HID_SENSOR_ALS=y
+CONFIG_INTEL_ISH_HID=y
+CONFIG_ACPI_ALS=y
+CONFIG_IIO_ST_LSM6DSX=y
+CONFIG_AK8975=y
+```
 
-    CONFIG_IIO=y
-    CONFIG_IIO_BUFFER=y
-    CONFIG_IIO_TRIGGER=y
-    CONFIG_HID_SENSOR_HUB=y
-    CONFIG_HID_SENSOR_IIO_COMMON=y
-    CONFIG_HID_SENSOR_IIO_TRIGGER=y
-    CONFIG_HID_SENSOR_ACCEL_3D=y
-    CONFIG_HID_SENSOR_GYRO_3D=y
-    CONFIG_HID_SENSOR_MAGNETOMETER_3D=y
-    CONFIG_HID_SENSOR_ALS=y
-    CONFIG_INTEL_ISH_HID=y
-    CONFIG_ACPI_ALS=y
-    CONFIG_IIO_ST_LSM6DSX=y
-    CONFIG_AK8975=y
+The HID sensor framework covers laptop sensor hubs (Intel ISH and HID sensor
+hubs over I2C or USB). `ACPI_ALS` covers ACPI ambient light sensors; its driver
+evaluates the ACPI method on every read, so the HAL can poll it over sysfs.
 
-The HID sensor framework is what a laptop's sensor hub speaks (Intel ISH, and
-the HID sensor hubs over I2C or USB); the ACPI ambient light sensor is the
-other kind of light sensor a laptop has, and its driver evaluates the ACPI
-method on every read — which is why the HAL can poll it over sysfs.
+The last two symbols are the claimed tablet's own chips: an ST LSM6DSO
+(accelerometer and gyroscope) and an AKM AK09918 (magnetometer). Their drivers
+are built so the kernel matches the claimed tablet; a PC with either chip is
+read through the same channels the HAL uses. The S9 Ultra's ambient light
+sensor (Sensortek STK31610) has no mainline driver, so light comes from the
+ACPI sensor while the HAL still names the sensor after the S9 part.
 
-The last two are the **claimed tablet's own chips**: a ST LSM6DSO (the
-accelerometer and the gyroscope) and an AKM AK09918 (the magnetometer). Their
-drivers are in the kernel so that the kernel is the claimed tablet's kernel:
-a PC with one of those chips on it would be read as the real thing, through
-the same channels the HAL reads. The S9 Ultra's ambient light sensor (a
-Sensortek STK31610) has **no mainline driver**, so the light comes from the
-ACPI sensor instead — and the port names the sensor after the S9's part
-anyway, because that is the device it claims to be.
+On the first machine where this was investigated, `/sys/bus/iio/devices` was
+empty and the ten `ACPI0007` devices published by firmware were not ambient
+light sensors (ALS is `ACPI0008`). That observation was generalised incorrectly
+to the reference PC.
 
-**On the machine this page was written on, none of it fires.** Its
-`/sys/bus/iio/devices` is **empty**, and the ten `ACPI0007` devices the
-firmware publishes are **not** ambient light sensors — ALS is `ACPI0008`. That
-was generalised to the port's own PC, and the generalisation was wrong.
+On the reference PC the ACPI ALS works. With the 2026-12-19 kernel
+(`CONFIG_ACPI_ALS=y`), the PC publishes an ambient light sensor: the HAL logs
+`the light has an IIO device (als)` and the framework reports the real
+illuminance, about 1765 lux, rather than the model's 250. The other three raw
+motion sensors have no IIO device and remain modelled.
 
-**On the port's own PC, the ACPI ALS fires.** With the kernel of 2026-12-19
-(`CONFIG_ACPI_ALS=y` above), the port's PC publishes an ambient light sensor:
-the HAL logs `the light has an IIO device (als)` and the framework answers
-with the **real** illuminance — about **1765 lux**, the room's own light,
-where the model would have said 250. The other three raw motion sensors have
-no IIO device on that PC and stay modelled.
+A PC puts IIO devices under the PCI bus, so their sysfs nodes carry the PCI
+subtree label (`sysfs_pci`), not plain `sysfs`. AOPC's vendor policy grants the
+HAL that subtree, similar to how the tree's `private/hal_usb.te` grants the USB
+HAL `sysfs_usb`.
 
-A PC hangs its IIO devices off the PCI bus, so the device and its attributes
-carry the PCI subtree's label (`sysfs_pci`) and not the plain `sysfs` one, and
-the port's own vendor policy grants the HAL that subtree — the way the tree's
-own `private/hal_usb.te` grants the USB HAL `sysfs_usb`.
+## Reading values
 
-## 8. How the values are read
+The HAL polls sysfs attributes: `<channel>_raw` for the value, `<channel>_scale`
+for the scale, and `name` for the log. A driver implementing polled reads
+(the ACPI ALS and most I2C sensors) answers.
 
-The HAL **polls** the sysfs attributes: `<channel>_raw` for the value,
-`<channel>_scale` for the scale, `name` for the log. A driver that
-implements a polled read (the ACPI ALS does, most I2C sensors do) answers.
+HID sensor drivers do not: they fill an IIO buffer through a trigger and
+implement no `read_raw`, so reading their raw attribute fails with `ENODEV`.
+The buffered path (what libiio uses) is not implemented.
 
-The **HID sensor drivers do not**: they fill an IIO buffer through a trigger
-and implement no `read_raw`, so reading their raw attribute fails with
-`ENODEV`. The buffered path — what libiio does — is **not** implemented.
+The model therefore sits behind the IIO source: when a sensor exists but does
+not answer, the model answers that sample, and if the driver begins answering
+it takes over automatically. A present but silent sensor would be worse than a
+present modelled one.
 
-That is why the model sits behind the IIO source: when the device is there
-but does not answer, the model answers for that sample, and if the driver ever
-starts answering, it takes over on its own. A sensor that is present and
-silent would be worse than one that is present and modelled.
+IIO devices are looked up again every five seconds, so a sensor hub plugged in
+after startup is picked up. This is a directory listing of a small directory,
+with negligible cost.
 
-The IIO devices are looked up **again every five seconds**, so a sensor hub
-plugged in after the HAL has started is picked up. The look is a directory
-listing of a small directory; the cost is nothing.
+## Verification
 
-## 9. What has been checked, and what has to be measured
+PC-side checks without Android:
 
-**Checked on the host** (no device):
+- `tools/host-tests/sensors-model-test.sh` tests classification, model,
+  fallback, scaling, re-lookup, and fusion against the framework's own
+  mathematics: for ten poses, the calculated attitude is compared with the
+  legacy `getRotationMatrix` matrix for the same gravity and magnetic field,
+  and with the quaternions the matrix produces. 100 checks pass.
+- `aopc_sensors.cpp`, `sensor_source.cpp` and `sensor_fusion.cpp` compile clean
+  with `-Wall -Wextra -Werror`, using hand-written stubs of the AIDL headers
+  because the real ones exist only after a build.
+- `./tools/precheck.sh` runs the PC-side test as part of its checks.
 
-- `tools/host-tests/sensors-model-test.sh` — the classification, the model,
-  the fallback, the scaling, the re-lookup, and **the fusion against the
-  framework's own mathematics**: for ten poses the attitude the fusion works
-  out is compared with the matrix the framework's legacy
-  `getRotationMatrix` builds out of the same gravity and the same magnetic
-  field, and with the quaternions that matrix becomes. **100 checks, all pass.**
-- `aopc_sensors.cpp`, `sensor_source.cpp` and `sensor_fusion.cpp` compile
-  clean with `-Wall -Wextra -Werror`. (The service was compiled against
-  hand-written stubs of the AIDL headers, because the real ones only exist
-  after a build.)
-- `./tools/precheck.sh` — the port's own gate, which runs the host test
-  above as part of itself.
+Measured on AOPC on 2026-12-20 with the kernel and image of that day:
 
-**Measured on the port** (2026-12-20, the kernel and the image of that day):
+```
+adb shell dumpsys sensorservice     # 21 h/w sensors, 21 running
+adb shell ls /sys/bus/iio/devices/   # iio:device0 -- the ALS
+adb logcat -d -s aopc_sensors       # "has an IIO device (als)" / "is modelled"
+```
 
-    adb shell dumpsys sensorservice     # 21 h/w sensors, 21 running
-    adb shell ls /sys/bus/iio/devices/   # iio:device0 -- the ALS
-    adb logcat -d -s aopc_sensors       # "has an IIO device (als)" / "is modelled"
+- The framework reports 21 sensors: the reference phone's list, names, makers
+  and rates.
+- Values are live: the accelerometer reads `-0.04, 0.02, 9.80` (model jitter
+  around 9.80665), and light reads about 1765 lux from the ACPI ALS.
+- The HAL log says which raw sensors are real: the light has an IIO device
+  (`als`); the other four are modelled.
 
-- the framework answers with **twenty-one** sensors — the reference phone's
-  list, with its names, its makers and its rates;
-- the values are live: the accelerometer reads `-0.04, 0.02, 9.80` (the
-  model's own jitter around 9.80665) and the light reads the real
-  illuminance of the room, about **1765 lux**, from the ACPI ALS device;
-- the HAL's own log says which of the five is real: the light **has an IIO
-  device (als)**, the other four **are modelled**.
+To re-measure after a change:
 
-**To measure again, after a change:**
+```
+./build.sh kernel            # the IIO config lands in the kernel
+./build.sh android           # the HAL lands in the image
+./build.sh image             # the disk image
+adb shell dumpsys sensorservice     # the list and values
+adb shell ls /sys/bus/iio/devices/   # what the kernel found
+adb logcat -d -s aopc_sensors       # "is modelled" or "has an IIO device"
+```
 
-    ./build.sh kernel            # the IIO config lands in the kernel
-    ./build.sh android           # the HAL lands in the image
-    ./build.sh image             # the disk image
-    adb shell dumpsys sensorservice     # the list, and the values
-    adb shell ls /sys/bus/iio/devices/   # what the kernel found
-    adb logcat -d -s aopc_sensors       # "is modelled" or "has an IIO device"
+## Limitations
 
-**Not claimed:**
+- The HAL has been measured on AOPC: 21 sensors answered on 2026-12-20, with
+  values read from the framework's dump.
+- The values are not identical to the reference phone's. Names, makers, modes
+  and rates were copied; four of five raw sensors are modelled. The modelled
+  accelerometer reads 9.80–9.80665 against the reference phone's 9.78, with
+  0.05 jitter in both. The light is a real value from AOPC's own room, not the
+  reference phone's.
+- ACE's verdict is not known to be unchanged. Adding 21 sensors to a system
+  that had none changes what anti-cheat reads; rounds need to be re-run
+  (`docs/codm/README.md`).
+- A real HID IIO sensor on another laptop is untested for useful data. The
+  polled path has been tested with the ACPI ALS; the HID sensor path still
+  needs the buffered reader.
 
-- that the HAL has not been on a device. It has: the port answered with
-  twenty-one sensors on 2026-12-20, and the values were read out of the
-  framework's own dump.
-- that the numbers agree with the reference phone's. The names, the makers,
-  the modes and the rates were copied from it; the **values** are the model's
-  for four of the five raw sensors — the model's is a tablet lying flat on a
-  desk while the reference phone was lying flat on a desk too — and the
-  comparison to make is the accelerometer's `9.78` against the model's
-  `9.80665`, and the jitter's 0.05 against 0.05. The light is the one real
-  value, and it is the port's own room, not the reference phone's.
-- that ACE's verdict is unchanged. Adding twenty-one sensors to a device that
-  had none is a change to what the anti-cheat reads; the rounds have to be
-  re-run (`docs/codm/README.md`).
-- that a real IIO sensor on a real laptop would give useful data. The polled
-  path has now met one — the ACPI ALS of the port's own PC — and it answers
-  with the room's own light; the HID sensor path still needs the buffered
-  reader.
+## Traps
 
-## 10. The traps
-
-- **The framework drops its own virtual sensors when the HAL offers the same
-  type** (`SensorService.cpp`: `virtualSensorsNeeds &= ~(1 << list[i].type)`).
-  That is why the HAL computes the composites itself: the reference phone's
-  list has the HAL's names on them, and the framework's own copies would
-  carry the framework's names (`Gravity Sensor | AOSP` and the rest) — which
-  is exactly what the reference phone shows as well, on top of its own.
-- **Do not declare the HAL in `manifest.xml` as well.** The service ships its
-  own VINTF fragment; a second declaration with no version conflicts with it
-  and breaks the build (the port's `manifest.xml` says why).
-- **The FMQ is a memfd, and a memfd carries the label of the process that
-  created it.** The framework created this one, so the type is
-  `system_server_tmpfs` and **not** the plain `tmpfs` the camera's rule names:
-  `allow hal_sensors_default tmpfs:file { read write map };` denies the map,
-  and the measured denial says so — `avc: denied { map } ... tcontext=u:object_r:system_server_tmpfs:s0`.
-  The rule has to name the type that is there
-  (`allow hal_sensors_default system_server_tmpfs:file { getattr map read write };`),
-  and that type is a **public** one, the way the audio HAL's is
-  (`private/hal_audio.te`).
-- **A vendor HAL may read plain sysfs; a core domain may not.** The
-  neverallow in `coredomain.te` is about coredomains, and this is a vendor
-  service.
-- **A PC hangs its IIO devices off the PCI bus**, so the device and its
-  attributes carry the PCI subtree's label (`sysfs_pci`) and not the plain
-  `sysfs` one: the path is `/sys/devices/pci0000:00/.../iio:device0`, and the
-  attribute that answers is `in_illuminance_raw`. The HAL needs that subtree
-  too, and the type is one the **vendor** policy knows — the way the tree's
-  own `private/hal_usb.te` grants the USB HAL `sysfs_usb`.
-- **The binary needs its exec bit and its own label.** A HAL pushed onto the
-  port as `644` is a service init cannot run, and one that carries
-  `vendor_file` instead of `hal_sensors_default_exec` is a file the domain
-  may not execute.
-- **The service must start, and it must not crash.** The framework waits
-  for a declared HAL (`AServiceManager_waitForService`), and if it cannot
-  connect after 20 attempts it calls `LOG_ALWAYS_FATAL_IF`
-  (`AidlSensorHalWrapper.cpp:127`) — that is **system_server** dying, and
-  the port does not come up. A HAL that is declared and absent is worse than
-  one that is not declared at all: an undeclared one is simply skipped.
-- **A sampling period of zero is a spin.** The framework may ask for a rate
-  the sensor does not have; every period is clamped to what the sensor
-  claims, and never below the framework's own fastest rate.
+- The framework drops its own virtual sensors when the HAL offers the same type
+  (`SensorService.cpp`: `virtualSensorsNeeds &= ~(1 << list[i].type)`). That is
+  why the HAL computes composites itself: the reference phone's list uses the
+  HAL's names, while the framework's own copies would use names like
+  `Gravity Sensor | AOSP`.
+- Do not also declare the HAL in `manifest.xml`. The service ships its own
+  VINTF fragment; a second declaration without a version conflicts and breaks
+  the build.
+- The FMQ is a memfd, and a memfd carries the SELinux label of the process
+  that created it. The framework created this one, so the type is
+  `system_server_tmpfs`, not the plain `tmpfs` the camera rule names.
+  `allow hal_sensors_default tmpfs:file { read write map };` denies the map:
+  `avc: denied { map } ... tcontext=u:object_r:system_server_tmpfs:s0`. The rule
+  must name the actual type:
+  `allow hal_sensors_default system_server_tmpfs:file { getattr map read write };`.
+  That type is public, like the audio HAL's (`private/hal_audio.te`).
+- A vendor HAL may read plain sysfs; a core domain may not. The neverallow in
+  `coredomain.te` applies to coredomains, and this is a vendor service.
+- A PC places IIO devices under the PCI bus, so they carry `sysfs_pci`: the
+  path is `/sys/devices/pci0000:00/.../iio:device0`, and the answering
+  attribute is `in_illuminance_raw`. The HAL needs that subtree, whose type is
+  known to vendor policy.
+- The binary needs its exec bit and its own label. A HAL pushed as `644` is a
+  service init cannot run; one labelled `vendor_file` instead of
+  `hal_sensors_default_exec` cannot be executed by the domain.
+- The service must start and must not crash. The framework waits for a declared
+  HAL (`AServiceManager_waitForService`), and after 20 failed attempts calls
+  `LOG_ALWAYS_FATAL_IF` (`AidlSensorHalWrapper.cpp:127`), which kills
+  `system_server` and prevents boot. A declared but absent HAL is worse than an
+  undeclared one, which is skipped.
+- A sampling period of zero spins the loop. Every requested period is clamped
+  to what the sensor claims and never below the framework's fastest rate.
