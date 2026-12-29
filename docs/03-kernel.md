@@ -42,7 +42,7 @@ has 24 patches:
 | `0032-aopc-default-static-boot-flags-on-in-the-kernel` | Default static boot flags on in the kernel |
 | `0033-drm-xe-build-display-support-into-the-built-in-driver` | Build `drm/xe` display support into the built-in driver (`DRM_XE_DISPLAY=y`) |
 | `0034-drm-xe-map-firmware-for-Crescent-Island-and-Nova-Lake-P` | Map Crescent Island and Nova Lake-P firmware names (`xe/cri_guc_70.bin`, `nvlpg`/`nvlpm`/`nvl_gsc_1`) |
-| `0035-platform-x86-ideapad-laptop-ignore-bogus-EC-rfkill-state-on-83DF` | Ignore bogus EC rfkill state on the IdeaPad 83DF |
+| `0035-platform-x86-ideapad-laptop-ignore-bogus-EC-rfkill-state-on-83DF-and-83LC` | Ignore bogus EC rfkill state on the IdeaPad 83DF and Yoga 9 83LC |
 
 See [patches](10-patches.md) for the add and apply workflow.
 
@@ -94,28 +94,31 @@ check for that kernel line first. See `docs/log.md`, 2026-11-13.
 
 ## Firmware
 
-`firmware/` vendors 27 blobs and licenses from linux-firmware `main`,
-decompressed: the Intel Meteor Lake i915 set, the AMD Raphael set,
-`dcn_3_1_5_dmcub`, and `rtl_nic/rtl8168h-2.fw`. They are compiled into
-`bzImage` with `CONFIG_EXTRA_FIRMWARE` and `CONFIG_EXTRA_FIRMWARE_DIR` in
+`tools/fetch-firmware.sh` pins 30 blobs and licenses from linux-firmware
+`main`, decompressed: 21 live in `firmware/` (the Intel Meteor Lake i915 set,
+the AMD Raphael set, `dcn_3_1_5_dmcub`, and `rtl_nic/rtl8168h-2.fw`), compiled
+into `bzImage` with `CONFIG_EXTRA_FIRMWARE` and `CONFIG_EXTRA_FIRMWARE_DIR` in
 `config/aopc.fragment`. Refreshing a blob requires a kernel rebuild and a new
-image.
+image. The other nine are copied into `/vendor/firmware` by `device.mk`: eight
+iwlwifi blobs plus Intel Bluetooth `ibt-0180-0041.sfi`.
 
 The Realtek NIC blob is needed because `r8169` is built in and requests
 firmware during probe, before init, ueventd, or `/vendor` are available. Without
 it the NIC still comes up, but EEE, ASPM, and green ethernet are unavailable.
 
 The firmware pin is linux-firmware
-`b81d2b4f15d39e6f16cce2ff953b29e7dd41ff2c` (tip of `main` on 2026-12-24).
+`9a2a3333228a853a6e1f0fbb4ce0176335c337df` (tip of `main` on 2026-12-29).
 `tools/fetch-firmware.sh --check` verifies every blob against the digest at that
-revision, and `tools/fetch-firmware.sh` refreshes changed files. At that
-revision five of the 27 blobs moved: Intel's three `iwlwifi-ma-b0-*-89` ucodes
-and two `.pnvm` files. The 20 GPU blobs, the NIC blob, and Intel Bluetooth
-`ibt-0180-0041.sfi` hash the same. The SOF runtime image
-(`firmware/sof/sof-tgl.ri`) and IPC4 topologies are maintained by hand.
+revision, and `tools/fetch-firmware.sh` refreshes changed files. The 27 blobs
+carried at the 2026-12-24 pin hash identical, and three were added for Wi-Fi 7
+FM cards: `iwlwifi-bz-b0-fm-c0-c107.ucode`, `iwlwifi-bz-b0-fm-c0.pnvm` and
+`iwlwifi-gl-c0-fm-c0-c107.ucode` (BE201/BE200/BE202; AOSP's
+`linux_firmware_iwlwifi-gl-c0-fm-c0-pnvm` module already carries the upstream
+GL PNVM digest). The SOF runtime image (`firmware/sof/sof-tgl.ri`) and IPC4
+topologies are maintained by hand.
 
 The iwlwifi blobs are installed by `device.mk` from
-`device/aopc/aopc/firmware/iwlwifi/*` into `/vendor/firmware/iwlwifi/` with
+`device/aopc/aopc/firmware/iwlwifi/*` flat into `/vendor/firmware/` with
 `PRODUCT_COPY_FILES`, so refreshing them requires rebuilding the AOSP part.
 Kernel blobs such as `rtl8168h-2.fw` are compiled into `bzImage` and only need
 a kernel rebuild.

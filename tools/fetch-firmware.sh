@@ -57,8 +57,8 @@ unset -f grep egrep fgrep 2>/dev/null || true
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-# The upstream commit every blob below is taken from. 2026-12-24.
-UPSTREAM_REV="b81d2b4f15d39e6f16cce2ff953b29e7dd41ff2c"
+# The upstream commit every blob below is taken from. 2026-12-29.
+UPSTREAM_REV="9a2a3333228a853a6e1f0fbb4ce0176335c337df"
 # The mirror of that repository that serves blobs to this host.  The PIN is
 # the canonical tree's (git.kernel.org's) tip; this is only the way the bytes
 # travel.  Both trees carry the same commits, and the digest of every blob is
@@ -73,14 +73,12 @@ die()  { printf '\033[31m  !!\033[0m %s\n' "$*" >&2; exit 1; }
 # upstream path | destination (relative to the repo root) | sha256
 #
 # Every blob below was fetched from upstream and hashed at the pinned
-# revision on 2026-12-24 (linux-firmware b81d2b4f15d3, the tip of main that
-# day): FIVE of the twenty-seven changed and twenty-two hash identical to what
-# the port already ships.  The five that moved are Intel's WiFi -- the three
-# iwlwifi ucodes (gf-a0, gf4-a0 and hr-b0, all the -89 flavour) and the two
-# .pnvm files (gf-a0 and gf4-a0) -- which upstream rebuilt.  The 20 GPU
-# blobs, the NIC blob and Intel's Bluetooth sfi are unchanged since the
-# 2026-11-21 pin.  They are all listed so that a future run proves they are
-# still current instead of leaving them unchecked.
+# revision on 2026-12-29 (linux-firmware 9a2a3333228a, the tip of main that
+# day): the twenty-seven blobs carried at the 2026-12-24 pin hash identical,
+# and three were added -- Intel's Wi-Fi 7 FM core-107 ucodes for the BZ and GL
+# families (BE201/BE200) and the BZ PNVM (AOSP's gl PNVM module already
+# carries the same digest).  All are listed so that a future run proves they
+# are still current instead of leaving them unchecked.
 read -r -d '' BLOBS <<'EOF' || true
 i915/mtl_dmc.bin|firmware/i915/mtl_dmc.bin|1b3b826195d50fae6611d29e0eb348e641a3ada3e0436ee0b987124f47a0e0db
 i915/mtl_gsc_1.bin|firmware/i915/mtl_gsc_1.bin|01e8e2bb0eae90e3b4471703bb04d1bd13adb43373480fb10be6f101b877e0f3
@@ -107,6 +105,9 @@ intel/iwlwifi/iwlwifi-ma-b0-gf4-a0-89.ucode|android_17/device/aopc/aopc/firmware
 intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode|android_17/device/aopc/aopc/firmware/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode|9b7e3cd303b98fb7d9a9b0cc28db4ab43facc7255ec6d57a83f1b161082f8cfa
 intel/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm|android_17/device/aopc/aopc/firmware/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm|dde106c5d6f7bf2757de753d84d18be82ad09863f27483deab0e424c2b80ac99
 intel/iwlwifi/iwlwifi-ma-b0-gf4-a0.pnvm|android_17/device/aopc/aopc/firmware/iwlwifi/iwlwifi-ma-b0-gf4-a0.pnvm|18abfe57aaeb573dde49f521a8afcff0c313ad22a53a3ba57154a658ee77b3f4
+intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode|android_17/device/aopc/aopc/firmware/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode|75117e1bc7139e1aae3aff8af24a1118ad3f286e9473b547bedfde29868044d1
+intel/iwlwifi/iwlwifi-bz-b0-fm-c0.pnvm|android_17/device/aopc/aopc/firmware/iwlwifi/iwlwifi-bz-b0-fm-c0.pnvm|2da92f02418fbde8d8210eb582d9697faa222f8ee2da229e29b8a108ea5c4c5c
+intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode|android_17/device/aopc/aopc/firmware/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode|cb33a383c65f3bc3bb19db319f50eedcae07c2ea2e53bfb4c88173d0b51144ed
 intel/ibt-0180-0041.sfi|android_17/device/aopc/aopc/firmware/intel/ibt-0180-0041.sfi|d57add81bf2f748da38f3f05ad3ecc2260e5001b34de5dbe07cfe732dfd1c4b7
 rtl_nic/rtl8168h-2.fw|firmware/rtl_nic/rtl8168h-2.fw|0b4beab008e308f28296c13188ee23edfeff7d865e398a7ade170495c8cec7e6
 EOF

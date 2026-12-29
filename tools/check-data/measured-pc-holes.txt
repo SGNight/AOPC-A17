@@ -1,0 +1,15 @@
+# The PC's own marks that the port hides from the games, and that the
+# anti-cheat was SEEN to read.
+#
+# Measured on the port, 2026-12-20, with the kernel's own tracer (patch
+# 0007) on the armed run the port's launch script made
+# (out/gamelaunch/20261220-194040): the anti-cheat opened
+# /proc/sys/dev/i915/perf_stream_paranoid.  The directory is the Intel
+# driver's own knobs, and the name of the directory is the tell: a phone has
+# no i915 at all, so the answer there is "not there".
+#
+# The directory is on the port (stat'ed on the device, 2026-12-20: it holds
+# oa_max_sample_rate and perf_stream_paranoid), so the rule for it is a
+# rule that can fire.
+#
+/proc/sys/dev/i915

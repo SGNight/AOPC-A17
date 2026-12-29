@@ -1,0 +1,42 @@
+# the brand holes: the paths that make an emulator's brand fire, and that
+# still exist on the port.
+#
+# measured 2026-12-07: the anti-cheat's brand scan reads EVERY brand's rule
+# set -- 616 of the 972 paths, in the order the node list holds them, and it
+# STOPS at the first brand whose record passes (the last path it read was
+# win11's nfc_extras.odex, with no stat after it).  So the paths below are
+# the ones that can end the scan, and the ones the scan never reached
+# because a brand fired first are in here too.
+#
+# the check is over all 972 paths of the decrypted rule sets
+# (docs/codm/data/ace-emulator-rules.tsv), on the live port: 11 of them are
+# there.  The rest are not, and a path that is not there cannot fire a
+# record.
+#
+# the 20 paths of measured-live-marks.txt are NOT in this file: they are the
+# anti-cheat's PC marks (the virtio bus, the extra cores, the x86 oat tree),
+# not a brand's records.  They are a different lever.
+#
+# /proc/sys/dev/mac_hid/                        builtin_ourplay
+# /sys/module/snd_intel_sdw_acpi/               builtin_tencentyyb
+# /sys/module/snd_intel_sdw_acpi/parameters/     builtin_tencentyyb
+# /sys/module/snd_intel_sdw_acpi/parameters/sdw_link_mask   builtin_tencentyyb
+# /sys/module/snd_intel_sdw_acpi/uevent          builtin_tencentyyb
+# /system/framework/oat/x86/com.android.nfc_extras.odex      builtin_win11
+# /system/framework/oat/x86/com.android.nfc_extras.vdex      builtin_win11
+# /vendor/firmware/intel/                       builtin_tencentyyb
+# /vendor/firmware/intel/sof/                   builtin_tencentyyb
+# /vendor/firmware/intel/sof-tplg/              builtin_tencentyyb
+# /vendor/firmware/intel/sof-tplg/sof-hda-generic-2ch.tplg   builtin_tencentyyb
+#
+com.activision.callofduty.shooter /proc/sys/dev/mac_hid
+com.activision.callofduty.shooter /sys/module/snd_intel_sdw_acpi
+com.activision.callofduty.shooter /sys/module/snd_intel_sdw_acpi/parameters
+com.activision.callofduty.shooter /sys/module/snd_intel_sdw_acpi/parameters/sdw_link_mask
+com.activision.callofduty.shooter /sys/module/snd_intel_sdw_acpi/uevent
+com.activision.callofduty.shooter /system/framework/oat/x86/com.android.nfc_extras.odex
+com.activision.callofduty.shooter /system/framework/oat/x86/com.android.nfc_extras.vdex
+com.activision.callofduty.shooter /vendor/firmware/intel
+com.activision.callofduty.shooter /vendor/firmware/intel/sof
+com.activision.callofduty.shooter /vendor/firmware/intel/sof-tplg
+com.activision.callofduty.shooter /vendor/firmware/intel/sof-tplg/sof-hda-generic-2ch.tplg

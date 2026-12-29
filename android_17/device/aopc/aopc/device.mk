@@ -710,6 +710,11 @@ PRODUCT_PACKAGES += \
 # 14 MB in total, because which one a given card needs depends on its RF module
 # and that is not knowable from here. Flat in /vendor/firmware/: iwlwifi builds
 # a bare filename with no directory part.
+#
+# The same directory carries the Wi-Fi 7 FM (BE200/BE201/BE202) core-107 ucode
+# and the BZ PNVM. AOSP's gl modules only go up to c101, while kernel 7.3.11
+# asks FM cards for core 102-107 and picks c107 first; AOSP's gl PNVM module
+# already matches upstream, so only the missing BZ/GL files live here.
 PRODUCT_COPY_FILES += \
     $(foreach f,$(wildcard device/aopc/aopc/firmware/iwlwifi/*), \
         $(f):$(TARGET_COPY_OUT_VENDOR)/firmware/$(notdir $(f)))

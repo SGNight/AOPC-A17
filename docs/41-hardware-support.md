@@ -65,7 +65,10 @@ config/aopc.fragment:801   CONFIG_IWLMLD=y
 `MLD_OP_MODE`, and that enum entry only exists when `CONFIG_IWLMLD` is set.
 Without it those cards fall back to `iwlmvm`, which upstream no longer
 maintains for them. This covers every BE200/BE201/BE202/BE211 and the Killer
-BE1750/BE1790 (WiFi 7).
+BE1750/BE1790 (WiFi 7). The Wi-Fi 7 FM cards request core-107 firmware
+(`iwlwifi-gl-c0-fm-c0-c107.ucode` or `iwlwifi-bz-b0-fm-c0-c107.ucode`); those
+and the BZ PNVM are shipped from `device/aopc/aopc/firmware/iwlwifi/`, while
+AOSP supplies the older `gl` c101 and the GL PNVM.
 
 `CONFIG_IWLWIFI_OPMODE_MODULAR` is not in the fragment and cannot be: it has
 no prompt, so it is `default y if IWLWIFI=m / IWLMVM=m / IWLMLD=m`, and a
@@ -203,6 +206,13 @@ Touchscreen drivers are also included: `HID_ELAN`, `TOUCHSCREEN_ELAN`,
 `HID_MICROSOFT`, `SERIO_RAW`. A touchscreen and a touchpad are separate hardware
 on the same machine, and AOPC should not need to know which is present.
 
+Intel Touch Host Controller (THC) touchscreens are built in too:
+`CONFIG_INTEL_THC_HID=y` and `CONFIG_INTEL_QUICKI2C=y`. The Lunar Lake Yoga 9
+83LC touchscreen is THC I2C port 1 (`8086:A848`, handled by `intel-quicki2c`);
+without the `INTEL_THC_HID` gate the controller has no driver and no touchscreen
+input device appears. Lenovo Yoga tablet mode is `CONFIG_LENOVO_YMC=y` alongside
+`IDEAPAD_LAPTOP`, which reports the WMI tablet-mode switch as `SW_TABLET_MODE`.
+
 ## Graphics: GL and Vulkan driver selection
 
 AOPC ships one Mesa build for every machine. The loader selects the driver from
@@ -231,8 +241,9 @@ for older GCN parts), and `radeon` covers pre-GCN.
 Firmware comes from `gpufw.img`: full compressed `i915`, `xe`, `amdgpu`,
 `radeon` and `nvidia` trees in the second initrd, packed from the build
 machine's `/lib/firmware` (not pinned by this repository; `tools/mkdisk.sh`
-warns if the Xe force-probe blobs are missing). The 27 pinned measured blobs
-are also in `CONFIG_EXTRA_FIRMWARE` and checked by `tools/fetch-firmware.sh`.
+warns if the Xe force-probe blobs are missing). The 30 pinned measured blobs
+are checked by `tools/fetch-firmware.sh`; the 21 measured GPU/NIC blobs are
+also in `CONFIG_EXTRA_FIRMWARE`.
 
 Two rows in the table are gaps:
 

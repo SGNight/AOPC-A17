@@ -1,0 +1,37 @@
+# the input device holes: the paths that carry the PORT's own hardware.
+#
+# They are not brand records and not the port's own name: they are the
+# INPUT STACK, and the game's own view of them is the port's own laptop.
+#
+# measured 2026-12-11 on the port, from the games' own view (the port's own
+# instrument, aopc-build-tester):
+#
+#   /dev/input              thirteen event nodes
+#   /sys/class/input        the same thirteen plus the thirteen input dirs
+#   /proc/bus/input/devices the whole list with its NAMES: the laptop's
+#                           "Lid Switch", "Power Button", "Sleep Button",
+#                           "Video Bus" (LNXVIDEO), "AT Translated Set 2
+#                           keyboard", "Ideapad extra buttons", "ThinkPad
+#                           Extra Buttons", "Intel HID events", "Intel HID 5
+#                           button array", "FTCS0038:00 2808:0101 Mouse" and
+#                           "... Touchpad", the port's own virtual
+#                           "Samsung SM-X910 Touchscreen" (Phys=i2c-SM-X910,
+#                           /devices/virtual/input/input12) and the test's
+#                           own "AOPC Test Mouse".
+#
+# A phone's app cannot read any of it: the stock SELinux policy lets only
+# the input service open an event node, and the port runs permissive, so
+# the games here can.  A phone answers "not there", so the three paths
+# are hidden from the armed packages.
+#
+# The VIRTUAL TOUCH SCREEN'S OWN NAME stays: the device is named
+# "Samsung SM-X910 Touchscreen" on purpose, and that name is the tablet's.
+# What is hidden is the LIST, not the name.
+#
+# A/B on the port, 2026-12-11: three leaks with the rules off, zero with
+# them on.  See docs/codm/README.md and docs/34-the-mouse-lock-and-the-tap.md.
+#
+# One path per line.  A comment and an empty line are not a path.
+/dev/input
+/proc/bus/input/devices
+/sys/class/input

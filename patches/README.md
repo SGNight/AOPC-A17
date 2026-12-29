@@ -158,7 +158,7 @@ patches, and its check reads `libnb`'s patch table.
 - `0032`: `aopc`: default static boot flags on in the kernel
 - `0033`: `drm/xe`: build display support into the built-in driver
 - `0034`: `drm/xe`: map Crescent Island and Nova Lake-P firmware
-- `0035`: `platform/x86/ideapad-laptop`: ignore bogus EC rfkill state on Legion Pro 5 16IRX9 (83DF)
+- `0035`: `platform/x86/ideapad-laptop`: ignore bogus EC rfkill state on Legion Pro 5 16IRX9 (83DF) and Yoga 9 2-in-1 14ILL10 (83LC)
 
 ### `grub/` (1 patch)
 

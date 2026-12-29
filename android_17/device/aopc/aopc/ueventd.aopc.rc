@@ -27,6 +27,13 @@
 # Input: evdev from USB HID, i2c-hid (laptop touchpads) and PS/2.
 /dev/input/*              0660   root       input
 
+# rfkill control device. The Bluetooth HAL runs as bluetooth and opens it to
+# power the radio; wpa_supplicant runs as wifi and opens it too. The default is
+# 0600 root:root, so both fail ("unable to open /dev/rfkill: Permission
+# denied") and the Bluetooth HAL abort/restart-loops. One group cannot name
+# both, so the owner is bluetooth and the group is wifi.
+/dev/rfkill               0660   bluetooth  wifi
+
 # Audio: snd_hda_intel covers essentially all Intel and AMD PC audio.
 /dev/snd/*                0660   system     audio
 

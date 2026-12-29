@@ -1137,6 +1137,11 @@ CONFIG_TOUCHSCREEN_ELAN=y
 CONFIG_TOUCHSCREEN_GOODIX=y
 CONFIG_TOUCHSCREEN_ILITEK=y
 CONFIG_TOUCHSCREEN_USB_COMPOSITE=y
+# Intel Touch Host Controller (THC) touchscreens on recent laptops (Lunar Lake
+# 8086:A848 is its I2C port1). INTEL_THC_HID is the menu gate: without it the
+# touchscreen's controller has no driver and no input device is created.
+CONFIG_INTEL_THC_HID=y
+CONFIG_INTEL_QUICKI2C=y
 
 # Laptop platform drivers: Fn keys, rfkill (the WiFi/BT kill switch -- without
 # this the radio can be blocked in hardware and look like a missing driver),
@@ -1154,6 +1159,8 @@ CONFIG_ASUS_WMI=y
 CONFIG_ASUS_NB_WMI=y
 CONFIG_THINKPAD_ACPI=y
 CONFIG_IDEAPAD_LAPTOP=y
+# Lenovo Yoga tablet-mode switch (SW_TABLET_MODE) over the WMI YMC GUID.
+CONFIG_LENOVO_YMC=y
 CONFIG_ACER_WMI=y
 CONFIG_INTEL_HID_EVENT=y
 CONFIG_INTEL_VBTN=y

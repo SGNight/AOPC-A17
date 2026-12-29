@@ -1,13 +1,13 @@
-From 6fc3482aabf98697b11e41f575a41728f498f45e Mon Sep 17 00:00:00 2001
+From 00c9a312bc2e8747259defa07f97b9e90ea1b938 Mon Sep 17 00:00:00 2001
 From: Ni8 <thisismycoolid@gmail.com>
 Date: Tue, 29 Dec 2026 10:58:36 +0530
 Subject: [PATCH] platform/x86: ideapad-laptop: ignore bogus EC rfkill state on
- 83DF
+ 83DF and 83LC
 
-The EC on the Lenovo Legion Pro 5 16IRX9 (83DF) reports its WIFI and
-Bluetooth radio status as off through VPCCMD_R_WIFI and VPCCMD_R_BT even
-while the radios are enabled: the host's EC debugfs status says
-"Wifi status: off (0)" while Wi-Fi is connected.
+The EC on the Lenovo Legion Pro 5 16IRX9 (83DF) and Yoga 9 2-in-1 14ILL10
+(83LC) reports the WIFI and Bluetooth radio status as off through
+VPCCMD_R_WIFI and VPCCMD_R_BT even while the radios are enabled: the EC
+debugfs status says "Wifi status: off (0)" while Wi-Fi works.
 
 ideapad_register_rfkill() takes that 0 as rf_enabled, marks the
 ideapad_wlan/ideapad_bluetooth rfkill devices persistently soft-blocked
@@ -15,17 +15,19 @@ and, because persistent rfkill devices set the global state, blocks
 phy0 and hci0 as well. On Android nothing restores the unblocked state
 after probe, so wlan0 fails NETDEV_PRE_UP with -ERFKILL.
 
-Ignore the EC's radio state on this model and assume the radios start
+Ignore the EC's radio state on these models and assume the radios start
 enabled. Runtime toggling still goes through the EC as before.
 
 Compiled drivers/platform/x86/lenovo/ideapad-laptop.o with the port
 config; checkpatch is clean.
+
+Signed-off-by: Ni8 <thisismycoolid@gmail.com>
 ---
- drivers/platform/x86/lenovo/ideapad-laptop.c | 23 ++++++++++++++++++--
- 1 file changed, 21 insertions(+), 2 deletions(-)
+ drivers/platform/x86/lenovo/ideapad-laptop.c | 30 ++++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/platform/x86/lenovo/ideapad-laptop.c b/drivers/platform/x86/lenovo/ideapad-laptop.c
-index 1335f4e48870..e7b74b7f763e 100644
+index 1335f4e48870..521ab186ef0b 100644
 --- a/drivers/platform/x86/lenovo/ideapad-laptop.c
 +++ b/drivers/platform/x86/lenovo/ideapad-laptop.c
 @@ -198,6 +198,7 @@ struct ideapad_private {
@@ -47,15 +49,16 @@ index 1335f4e48870..e7b74b7f763e 100644
  		rf_enabled = 1;
  
  	rfkill_init_sw_state(priv->rfk[dev], !rf_enabled);
-@@ -2019,6 +2020,22 @@ static const struct dmi_system_id hw_rfkill_list[] = {
+@@ -2019,6 +2020,29 @@ static const struct dmi_system_id hw_rfkill_list[] = {
  	{}
  };
  
 +/*
-+ * On the Lenovo Legion Pro 5 16IRX9 (83DF) the EC reports both radios as off
-+ * through VPCCMD_R_WIFI and VPCCMD_R_BT even while the Wi-Fi is enabled. The
-+ * persistent soft-block seeded from that read then blocks phy0 and hci0 at
-+ * probe, so assume the radios start enabled on this model.
++ * On the Lenovo Legion Pro 5 16IRX9 (83DF) and Yoga 9 2-in-1 14ILL10
++ * (83LC) the EC reports both radios as off through VPCCMD_R_WIFI and
++ * VPCCMD_R_BT even while the Wi-Fi is enabled. The persistent soft-block
++ * seeded from that read then blocks phy0 and hci0 at probe, so assume the
++ * radios start enabled on these models.
 + */
 +static const struct dmi_system_id ec_rfkill_unreliable_list[] = {
 +	{
@@ -64,13 +67,19 @@ index 1335f4e48870..e7b74b7f763e 100644
 +			DMI_MATCH(DMI_PRODUCT_NAME, "83DF"),
 +		},
 +	},
++	{
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
++			DMI_MATCH(DMI_PRODUCT_NAME, "83LC"),
++		},
++	},
 +	{}
 +};
 +
  /*
   * On some models the EC toggles the touchpad muted LED on touchpad toggle
   * hotkey presses, but the EC does not actually disable the touchpad itself.
-@@ -2182,6 +2199,8 @@ static int ideapad_check_features(struct ideapad_private *priv)
+@@ -2182,6 +2206,8 @@ static int ideapad_check_features(struct ideapad_private *priv)
  	priv->features.touchpad_ctrl_via_ec = touchpad_ctrl_via_ec;
  	priv->features.ymc_ec_trigger =
  		ymc_ec_trigger || dmi_check_system(ymc_ec_trigger_quirk_dmi_table);
