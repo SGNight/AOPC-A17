@@ -32,10 +32,11 @@ The rationale for each patch is in `patches/README.md`.
   and related fixes. Dropped originals are in `patches/linux-dropped-nouveau/`.
 - Graphics: mesa3d (13, on upstream 26.3.3), libdrm (1, AOSP Android build glue
   on upstream 2.4.134), and minigbm (6).
-- Framework: `frameworks/base` (35), `frameworks/native` (20), and bionic (3).
-- Other Android projects: Launcher3 (7), Settings (4), hardware/interfaces (1,
-  audio), system/core (1), art (3), system/sepolicy (1), system/vold (1),
-  build/release (1), build/soong (3), build/make (1), cts (1), and
+- Framework: `frameworks/base` (35), `frameworks/native` (20), and bionic (4).
+- Other Android projects: `frameworks/libs/binary_translation` (7, Digitalis),
+  Launcher3 (7), Settings (4), hardware/interfaces (1, audio), system/core (1),
+  art (3), system/sepolicy (1), system/vold (1), build/release (1),
+  build/soong (3), build/make (1), cts (1), and
   packages/modules/Connectivity (1).
 
 The exact list for each project is in `patches/README.md`.
