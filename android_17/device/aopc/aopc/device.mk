@@ -618,6 +618,14 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.touchscreen.multitouch.jazzhand.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.multitouch.jazzhand.xml
 
+# --- Rotation ----------------------------------------------------------------
+# RotationPolicy.isRotationSupported() requires both features; without them
+# the Rotate tile stays disabled, even when accelerometer_rotation is set and
+# the sensor HAL reports real orientation.
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.screen.portrait.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.screen.portrait.xml \
+    frameworks/native/data/etc/android.hardware.screen.landscape.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.screen.landscape.xml
+
 # --- Default runtime-permission grants ---------------------------------------
 # Preinstalled user apps start with their dangerous permissions granted
 # (notifications, media/storage reads) instead of prompting on first launch.

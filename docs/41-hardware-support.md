@@ -210,8 +210,15 @@ Intel Touch Host Controller (THC) touchscreens are built in too:
 `CONFIG_INTEL_THC_HID=y` and `CONFIG_INTEL_QUICKI2C=y`. The Lunar Lake Yoga 9
 83LC touchscreen is THC I2C port 1 (`8086:A848`, handled by `intel-quicki2c`);
 without the `INTEL_THC_HID` gate the controller has no driver and no touchscreen
-input device appears. Lenovo Yoga tablet mode is `CONFIG_LENOVO_YMC=y` alongside
+input device appears. The 83LC panel is a Wacom HID device (`056A:53E6`);
+`CONFIG_HID_WACOM=y` makes the wacom driver claim it and mark the finger input
+`INPUT_PROP_DIRECT`, which Android requires to classify it as a touchscreen
+instead of a pointer. Lenovo Yoga tablet mode is `CONFIG_LENOVO_YMC=y` alongside
 `IDEAPAD_LAPTOP`, which reports the WMI tablet-mode switch as `SW_TABLET_MODE`.
+
+`device.mk` also copies `android.hardware.screen.portrait.xml` and
+`android.hardware.screen.landscape.xml`; `RotationPolicy.isRotationSupported()`
+requires both before the Rotate tile is available.
 
 ## Graphics: GL and Vulkan driver selection
 

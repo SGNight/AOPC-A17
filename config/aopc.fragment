@@ -1125,6 +1125,11 @@ CONFIG_HID_ALPS=y
 CONFIG_HID_APPLE=y
 CONFIG_HID_CHERRY=y
 CONFIG_HID_MICROSOFT=y
+# The Yoga 9 83LC Wacom touch panel is a PCI HID device (056A:53E6, BUS_PCI)
+# from intel-quicki2c. Only the wacom driver sets INPUT_PROP_DIRECT on its
+# finger input; without it hid-generic splits the same device into a pointer
+# and Android routes taps to the mouse cursor.
+CONFIG_HID_WACOM=y
 CONFIG_HID_LOGITECH=y
 CONFIG_HID_LOGITECH_DJ=y
 CONFIG_HID_LOGITECH_HIDPP=y

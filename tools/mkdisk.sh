@@ -263,8 +263,14 @@ HW_FW_DIRS="${HW_FW_DIRS:-rtw88 rtw89 rtlwifi mediatek ath10k ath11k ath12k ath9
 #
 # intel/ibt-* is Intel Bluetooth. It is globbed rather than taking all of
 # intel/, because that directory is 57 MB of which 26 MB is camera (ipu, vsc),
-# audio (sof) and ISH firmware this image has no driver for.
-HW_FW_GLOBS="${HW_FW_GLOBS:-regulatory.db regulatory.db.p7s iwlwifi-*.ucode* iwlwifi-*.pnvm* intel/ibt-* htc_9271.fw* htc_7010.fw* ath3k-1.fw* carl9170-1.fw* ar5523.bin*}"
+# audio (sof) and other ISH generations this image does not need.
+#
+# intel/ish/ish_lnlm.bin* is the generic Lunar Lake ISH image the host loader
+# requests after no vendor-specific name matches (the generic fallback in
+# ishtp/loader.c). It must be in the initrd: ISH is built in and probes before
+# /vendor is mounted. Compressed .xz/.zst are read directly through
+# CONFIG_FW_LOADER_COMPRESS_{XZ,ZSTD}.
+HW_FW_GLOBS="${HW_FW_GLOBS:-regulatory.db regulatory.db.p7s iwlwifi-*.ucode* iwlwifi-*.pnvm* intel/ibt-* intel/ish/ish_lnlm.bin* htc_9271.fw* htc_7010.fw* ath3k-1.fw* carl9170-1.fw* ar5523.bin*}"
 
 # nouveau.modeset is now passed EXPLICITLY, and defaults to on.
 #

@@ -256,9 +256,15 @@ The HAL polls sysfs attributes: `<channel>_raw` for the value, `<channel>_scale`
 for the scale, and `name` for the log. A driver implementing polled reads
 (the ACPI ALS and most I2C sensors) answers.
 
-HID sensor drivers do not: they fill an IIO buffer through a trigger and
-implement no `read_raw`, so reading their raw attribute fails with `ENODEV`.
-The buffered path (what libiio uses) is not implemented.
+HID sensor drivers answer too: `read_raw()` handles `IIO_CHAN_INFO_RAW` by
+issuing a synchronous HID request (`sensor_hub_input_attr_get_raw_value(...,
+SENSOR_HUB_SYNC, ...)`), so the same sysfs path works once the sensor hub is
+running. Intel ISH is built in (`CONFIG_INTEL_ISH_HID=y`) and the generic
+Lunar Lake image `intel/ish/ish_lnlm.bin.xz` ships in `gpufw.img`
+(`tools/mkdisk.sh`) because ISH probes before `/vendor` is mounted. The loader
+tries vendor-specific names first and falls back to `ish_lnlm.bin`; only the
+generic fallback is shipped, and the Yoga 9 83LC has no vendor-specific file in
+linux-firmware.
 
 The model therefore sits behind the IIO source: when a sensor exists but does
 not answer, the model answers that sample, and if the driver begins answering
