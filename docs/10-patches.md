@@ -35,7 +35,8 @@ The rationale for each patch is in `patches/README.md`.
 - Framework: `frameworks/base` (35), `frameworks/native` (20), and bionic (3).
 - Other Android projects: Launcher3 (7), Settings (4), hardware/interfaces (1,
   audio), system/core (2), art (3), system/sepolicy (1), system/vold (1),
-  build/release (1), build/soong (3), build/make (1), cts (1), and
-  packages/modules/Connectivity (1).
+  build/release (1), build/soong (3), build/make (1), cts (1),
+  packages/modules/Connectivity (1), and packages/modules/ConfigInfrastructure
+  (1).
 
 The exact list for each project is in `patches/README.md`.

@@ -1,0 +1,239 @@
+From 664742a954db683bcbc743bf152061f6a0e4cbd7 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Wed, 30 Dec 2026 01:26:41 -0900
+Subject: [PATCH] aconfigd: rebuild corrupt boot flag files and sync boot
+ copies
+
+After a fresh container write, apply_all_staged_overrides() recopies the
+boot files because local_overrides.pb was written after them. The non-fsync
+copy path removed the destination and created it again, so a power loss
+between those steps leaves a zero-length boot flag file with a newer mtime
+than the persist file. reuse_boot_storage_files() then only checked that
+the boot file existed and was newer, so every later boot reused the empty
+file and aconfig_storage_file panicked on a zero-length slice while ART and
+uprobestats started (bpfloader reboot loop).
+
+Validate boot flag files against the persist file size and storage version
+in reuse_boot_storage_files() so an existing empty, truncated or same-size
+corrupt boot file is rebuilt on the next boot. Make copy_file() always write
+a temp file and rename it into place, fsyncing the temp file when requested,
+and honor the same ro.aconfigd.boot_file_copy_fsync_enabled property for
+mainline containers and new storage requests instead of hardcoding fsync
+off.
+
+Change-Id: Id4aec0a518fbaf6464ab41148c52dbfd9a219cb1
+---
+ aconfigd/src/aconfigd.rs      | 24 ++++++----
+ aconfigd/src/storage_files.rs | 87 ++++++++++++++++++++++++++++++++++-
+ aconfigd/src/utils.rs         | 26 ++++-------
+ 3 files changed, 109 insertions(+), 28 deletions(-)
+
+diff --git a/aconfigd/src/aconfigd.rs b/aconfigd/src/aconfigd.rs
+index 2eafa8a..03f6bb4 100644
+--- a/aconfigd/src/aconfigd.rs
++++ b/aconfigd/src/aconfigd.rs
+@@ -223,13 +223,7 @@ impl Aconfigd {
+             }
+         }
+ 
+-        let fsync_setting_prop =
+-            rustutils::android::system_properties::read("ro.aconfigd.boot_file_copy_fsync_enabled")
+-                .map_err(|errmsg| AconfigdError::FailToReadSystemProperty {
+-                    name: String::from("ro.aconfigd.boot_file_copy_fsync_enabled"),
+-                    errmsg,
+-                })?;
+-        let fsync_required = (fsync_setting_prop == Some(String::from("on")));
++        let fsync_required = Self::boot_file_copy_fsync_enabled()?;
+ 
+         for container in initialized_containers {
+             self.storage_manager.apply_all_staged_overrides(container, fsync_required)?;
+@@ -238,6 +232,16 @@ impl Aconfigd {
+         Ok(())
+     }
+ 
++    fn boot_file_copy_fsync_enabled() -> Result<bool, AconfigdError> {
++        let fsync_setting_prop =
++            rustutils::android::system_properties::read("ro.aconfigd.boot_file_copy_fsync_enabled")
++                .map_err(|errmsg| AconfigdError::FailToReadSystemProperty {
++                    name: String::from("ro.aconfigd.boot_file_copy_fsync_enabled"),
++                    errmsg,
++                })?;
++        Ok(fsync_setting_prop == Some(String::from("on")))
++    }
++
+     /// Initialize mainline storage files, create or update existing persist
+     /// storage files and create new boot storage files for each mainline
+     /// container
+@@ -350,8 +354,9 @@ impl Aconfigd {
+             }
+         }
+ 
++        let fsync_required = Self::boot_file_copy_fsync_enabled()?;
+         for container in initialized_containers.iter() {
+-            self.storage_manager.apply_all_staged_overrides(container, false)?;
++            self.storage_manager.apply_all_staged_overrides(container, fsync_required)?;
+         }
+ 
+         Ok(())
+@@ -447,7 +452,8 @@ impl Aconfigd {
+             &self.security_patch,
+             &self.persist_storage_records,
+         )?;
+-        self.storage_manager.apply_all_staged_overrides(request_pb.container(), false)?;
++        let fsync_required = Self::boot_file_copy_fsync_enabled()?;
++        self.storage_manager.apply_all_staged_overrides(request_pb.container(), fsync_required)?;
+ 
+         let mut return_pb = ProtoStorageReturnMessage::new();
+         return_pb.mut_new_storage_message();
+diff --git a/aconfigd/src/storage_files.rs b/aconfigd/src/storage_files.rs
+index aa61382..6c00cd8 100644
+--- a/aconfigd/src/storage_files.rs
++++ b/aconfigd/src/storage_files.rs
+@@ -974,6 +974,54 @@ impl StorageFiles {
+             return Ok(false);
+         }
+ 
++        // A boot file truncated by a non-atomic copy before an unclean shutdown
++        // keeps a newer mtime than the persist file, so checking mtime alone
++        // reuses the corrupt file on every later boot.
++        for (boot, persist) in [
++            (&self.storage_record.boot_flag_val, &self.storage_record.persist_flag_val),
++            (&self.storage_record.boot_flag_info, &self.storage_record.persist_flag_info),
++        ] {
++            let boot_len = std::fs::metadata(boot)
++                .map_err(|errmsg| AconfigdError::FailToGetFileMetadata {
++                    file: boot.display().to_string(),
++                    errmsg,
++                })?
++                .len();
++            let persist_len = std::fs::metadata(persist)
++                .map_err(|errmsg| AconfigdError::FailToGetFileMetadata {
++                    file: persist.display().to_string(),
++                    errmsg,
++                })?
++                .len();
++            if boot_len == 0 || boot_len != persist_len {
++                warn!(
++                    "rebuild boot storage file {}: size {} does not match persist file size {}",
++                    boot.display(),
++                    boot_len,
++                    persist_len
++                );
++                return Ok(false);
++            }
++            let boot_version =
++                get_storage_file_version(&boot.display().to_string()).map_err(|errmsg| {
++                    AconfigdError::FailToGetFileVersion { file: boot.display().to_string(), errmsg }
++                })?;
++            let persist_version = get_storage_file_version(&persist.display().to_string())
++                .map_err(|errmsg| AconfigdError::FailToGetFileVersion {
++                    file: persist.display().to_string(),
++                    errmsg,
++                })?;
++            if boot_version != persist_version {
++                warn!(
++                    "rebuild boot storage file {}: version {} does not match persist file version {}",
++                    boot.display(),
++                    boot_version,
++                    persist_version
++                );
++                return Ok(false);
++            }
++        }
++
+         let mut persist_mtimes = vec![
+             get_file_mtime(&self.storage_record.persist_flag_val)?,
+             get_file_mtime(&self.storage_record.persist_flag_info)?,
+@@ -1960,7 +2008,44 @@ mod tests {
+         assert!(new_boot_val_mtime > boot_val_mtime);
+         assert!(new_boot_info_mtime > boot_info_mtime);
+ 
+-        // reuse boot file case 3: no boot file
++        // reuse boot file case 3: corrupt-header and truncated boot files are rebuilt even if newer
++        let mut corrupt_val =
++            std::fs::read(&storage_files.storage_record.persist_flag_val).unwrap();
++        for byte in corrupt_val.iter_mut().take(4) {
++            *byte = 0;
++        }
++        std::fs::write(&storage_files.storage_record.boot_flag_val, &corrupt_val).unwrap();
++        std::fs::write(&storage_files.storage_record.boot_flag_info, b"x").unwrap();
++        // Drop cached mappings so the assertions below read the rebuilt files.
++        storage_files.boot_flag_val = None;
++        storage_files.boot_flag_info = None;
++        storage_files.mutable_boot_flag_val = None;
++        storage_files.mutable_boot_flag_info = None;
++        storage_files.apply_all_staged_overrides(false).unwrap();
++        assert_eq!(
++            std::fs::metadata(&storage_files.storage_record.boot_flag_val).unwrap().len(),
++            std::fs::metadata(&storage_files.storage_record.persist_flag_val).unwrap().len()
++        );
++        assert_eq!(
++            std::fs::metadata(&storage_files.storage_record.boot_flag_info).unwrap().len(),
++            std::fs::metadata(&storage_files.storage_record.persist_flag_info).unwrap().len()
++        );
++        assert_eq!(storage_files.get_boot_flag_value(&context_one).unwrap(), "false");
++        assert_eq!(storage_files.get_boot_flag_value(&context_two).unwrap(), "true");
++
++        // reuse boot file case 4: zero-length boot file is rebuilt
++        std::fs::write(&storage_files.storage_record.boot_flag_val, b"").unwrap();
++        storage_files.boot_flag_val = None;
++        storage_files.mutable_boot_flag_val = None;
++        storage_files.apply_all_staged_overrides(false).unwrap();
++        assert_eq!(
++            std::fs::metadata(&storage_files.storage_record.boot_flag_val).unwrap().len(),
++            std::fs::metadata(&storage_files.storage_record.persist_flag_val).unwrap().len()
++        );
++        assert_eq!(storage_files.get_boot_flag_value(&context_one).unwrap(), "false");
++        assert_eq!(storage_files.get_boot_flag_value(&context_two).unwrap(), "true");
++
++        // reuse boot file case 5: no boot file
+         remove_file(&storage_files.storage_record.boot_flag_val).unwrap();
+         storage_files.apply_all_staged_overrides(false).unwrap();
+         assert!(
+diff --git a/aconfigd/src/utils.rs b/aconfigd/src/utils.rs
+index b8f1e8a..a0b2180 100644
+--- a/aconfigd/src/utils.rs
++++ b/aconfigd/src/utils.rs
+@@ -110,34 +110,24 @@ pub(crate) fn set_file_permission(file: &Path, mode: u32) -> Result<(), Aconfigd
+     Ok(())
+ }
+ 
+-/// Copy file
++/// Copy file atomically; fsync flushes the new data before the rename
+ pub(crate) fn copy_file(
+     src: &Path,
+     dst: &Path,
+     mode: u32,
+     fsync_required: bool,
+ ) -> Result<(), AconfigdError> {
+-    if fsync_required {
+-        copy_file_with_fsync(src, dst, mode)?;
+-    } else {
+-        copy_file_without_fsync(src, dst, mode)?;
+-    }
+-    Ok(())
+-}
+-
+-/// Copy file with fsync
+-pub(crate) fn copy_file_with_fsync(src: &Path, dst: &Path, mode: u32) -> Result<(), AconfigdError> {
+     let temp_file = dst.with_extension("new");
+     let dst_file = copy_file_without_fsync(src, &temp_file, mode)?;
+ 
+-    // Force kernel to flush file data in kernel buffer to filesystem
+-    dst_file.sync_all().map_err(|errmsg| AconfigdError::FailToCopyFile {
+-        src: src.display().to_string(),
+-        dst: temp_file.display().to_string(),
+-        errmsg,
+-    })?;
++    if fsync_required {
++        dst_file.sync_all().map_err(|errmsg| AconfigdError::FailToCopyFile {
++            src: src.display().to_string(),
++            dst: temp_file.display().to_string(),
++            errmsg,
++        })?;
++    }
+ 
+-    // Atomically rename temp file to target file
+     std::fs::rename(&temp_file, dst).map_err(|errmsg| AconfigdError::FailToCopyFile {
+         src: src.display().to_string(),
+         dst: dst.display().to_string(),

@@ -61,6 +61,7 @@ R1_BASES = {
     "hardware/interfaces": "0162af698935100a590b7359581ac8b1b80693e5",
     "packages/apps/Launcher3": "c612e6ece389f21c40f8cb9cd9a4b44239f00009",
     "packages/apps/Settings": "213829fb67f5e070029e0513a088f31bc8f5c1ed",
+    "packages/modules/ConfigInfrastructure": "333bc8067efc529ef4d197fec2f4f2cae1ad2ece",
     "packages/modules/Connectivity": "347fbd34b368d19f0d87e908ea101eed3601a731",
     "system/core": "545d2487e38192a2ce25040897ced877cf6b4f53",
     "system/sepolicy": "e066568e98d86db31a9346d30977f3632fa7073c",

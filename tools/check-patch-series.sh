@@ -180,6 +180,7 @@ run_series hwif      "android_17/hardware/interfaces"       "patches/android/har
 run_series launcher3 "android_17/packages/apps/Launcher3"   "patches/android/packages/apps/Launcher3"
 run_series settings  "android_17/packages/apps/Settings"    "patches/android/packages/apps/Settings"
 run_series conn      "android_17/packages/modules/Connectivity" "patches/android/packages/modules/Connectivity"
+run_series configinfra "android_17/packages/modules/ConfigInfrastructure" "patches/android/packages/modules/ConfigInfrastructure"
 run_series cts      "android_17/cts"                       "patches/android/cts"
 run_series minigbm   "android_17/external/minigbm"          "patches/android/external/minigbm"
 

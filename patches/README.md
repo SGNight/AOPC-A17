@@ -41,15 +41,16 @@ spells it:
 | `patches/android/hardware/interfaces/` | `android_17/hardware/interfaces` | 1 |
 | `patches/android/packages/apps/Launcher3/` | `android_17/packages/apps/Launcher3` | 7 |
 | `patches/android/packages/apps/Settings/` | `android_17/packages/apps/Settings` | 4 |
+| `patches/android/packages/modules/ConfigInfrastructure/` | `android_17/packages/modules/ConfigInfrastructure` | 1 |
 | `patches/android/packages/modules/Connectivity/` | `android_17/packages/modules/Connectivity` | 1 |
 | `patches/android/system/core/` | `android_17/system/core` | 2 |
 | `patches/android/system/sepolicy/` | `android_17/system/sepolicy` | 1 |
 | `patches/android/system/vold/` | `android_17/system/vold` | 1 |
 | `patches/linux/` | `linux/` (mainline v7.3.11) | 24 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| Total | | 129 |
+| Total | | 130 |
 
-That is 104 Android patches across 18 projects, 24 kernel patches, and 1 GRUB
+That is 105 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
 patch.
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -101,7 +102,7 @@ Numbering is per directory and patches apply in sorted order, so keep the
 Changes to libnb belong in the libnb repository, not in `patches/`.
 
 - AOSP fold (2026-12-24): 185 patches were folded down to 87 (later grown to
-  104) and renumbered from `0001` with no gaps.
+  105) and renumbered from `0001` with no gaps.
 - Kernel fold (2026-12-15): 29 patches were folded down to 17 (later grown to
   24). Folded patches kept the number of the first patch they absorbed, so
   gaps in `patches/linux/` are intentional (`0008` absorbs the maps filter
@@ -164,7 +165,7 @@ patches, and its check reads `libnb`'s patch table.
 
 - `0001`: `gfxmenu`: do not present the cleared screen before repaint
 
-### `android/` (104 patches across 18 projects)
+### `android/` (105 patches across 19 projects)
 
 - **`art/` (3):** `0001` `loadLibraryExt` fallback for native bridge; `0002` app-ABI naming for install artifacts; `0003` drop unused `this` capture in app-ISA test lambda (`-Werror`).
 - **`bionic/` (3):** `0001` identity table, cores, enumeration, and CPU file; `0002` per-process property area for armed apps; `0003` UID-based arming and AOPC guest CPU file.
@@ -185,6 +186,7 @@ patches, and its check reads `libnb`'s patch table.
 - **`hardware/interfaces/` (1):** `0001` PC built-in mic address, VINTF fragment & ALSA card selection by capability.
 - **`packages/apps/Launcher3/` (7):** `0001` null-check `mControllers`; `0002` desktop form factor & search-bar switch; `0003` AOPC UI owns taskbar/Win-tap/all-apps; `0004` overview sizing & all-apps fix; `0005` doubled grid density; `0006` wait for keyguard before revealing home & desktop pin receiver; `0007` match home page height to `DeviceProfile`.
 - **`packages/apps/Settings/` (4):** `0001` external display settings; `0002` primary display selection & tests; `0003` top-level Device category; `0004` keyboard shortcuts entry on System page.
+- **`packages/modules/ConfigInfrastructure/` (1):** `0001` aconfigd rebuilds zero-length or truncated boot flag files and syncs boot copies.
 - **`packages/modules/Connectivity/` (1):** `0001` API 37 netd kernel rows covering 7.3.x.
 - **`system/core/` (2):** `0001` run init hook after APEXes & keep `kptr_restrict` at 0; `0002` persist boot-stage logs to `/data/local/tmp/bootlogs`.
 - **`system/sepolicy/` (1):** `0001` yield Widevine label to vendor policy.
