@@ -60,7 +60,8 @@ PRODUCT_COPY_FILES += \
     device/aopc/aopc/aopc_install.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_install.sh \
     device/aopc/aopc/aopc_ksu_check.sh:$(TARGET_COPY_OUT_VENDOR)/bin/aopc_ksu_check.sh \
     device/aopc/aopc/aopc_seed.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_seed.sh \
-    device/aopc/aopc/aopc_console_tty.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_console_tty.sh
+    device/aopc/aopc/aopc_console_tty.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_console_tty.sh \
+    device/aopc/aopc/boot_log.sh:$(TARGET_COPY_OUT_SYSTEM)/etc/boot_log.sh
 # --- Mesa drirc (per-game GL identity spoofs; parsed because the Mesa build
 # enables xmlconfig -- see tools/build-mesa.sh --sysconfdir). Identity only;
 # spec: docs/19-gl-spoofing.md.

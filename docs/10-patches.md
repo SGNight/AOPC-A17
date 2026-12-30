@@ -34,7 +34,7 @@ The rationale for each patch is in `patches/README.md`.
   on upstream 2.4.134), and minigbm (6).
 - Framework: `frameworks/base` (35), `frameworks/native` (20), and bionic (3).
 - Other Android projects: Launcher3 (7), Settings (4), hardware/interfaces (1,
-  audio), system/core (1), art (3), system/sepolicy (1), system/vold (1),
+  audio), system/core (2), art (3), system/sepolicy (1), system/vold (1),
   build/release (1), build/soong (3), build/make (1), cts (1), and
   packages/modules/Connectivity (1).
 

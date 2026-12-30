@@ -22,9 +22,15 @@
   can read it with `adb shell 'cat /sys/fs/pstore/*'`. A boot that only painted
   has no pstore record, which is evidence against a hang and for slow console
   painting.
-- When a boot is truly dead, use `androidboot.aopc_logs=1`. Once Android is up,
-  the kernel ring buffer is in `/data/vendor/pc/kmsg.txt`, without slow console
-  painting.
+- When a boot is truly dead, read `/data/local/tmp/bootlogs/` from the disk on
+  debuggable builds: `dmesg_full_early.txt` is the ring buffer captured at
+  `post-fs-data`, `dmesg_<stage>.txt` splits it at the `BOOTLOG end <stage>`
+  markers, and `kmsg_stream.txt`/`logcat_stream.txt` stream from there to
+  `boot_completed`; the previous boot is `bootlogs.prev/`. Markers before
+  `post-fs-data` appear only in the early ring buffer because `/data` is not
+  writable yet. `androidboot.aopc_logs=1` additionally enables the legacy
+  collectors (`/data/vendor/pc/kmsg.txt`, `/data/local/tmp/bootlog.txt`),
+  without slow console painting.
 
 ## Build failures by error
 

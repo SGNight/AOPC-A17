@@ -1,0 +1,77 @@
+From 20319188596c18d3abaa6dd809c325cf0e5ec640 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Wed, 30 Dec 2026 01:58:06 -0900
+Subject: [PATCH] aopc_x86: persist boot-stage logs to /data before init can
+ fail
+
+Write one BOOTLOG kmsg record at the end of each init stage on debuggable builds, then at post-fs-data copy the early kernel log, split it by stage, start streaming kmsg and logcat into /data/local/tmp/bootlogs, and snapshot dmesg/logcat/getprop/ps at later stages. The previous boot's directory is kept as bootlogs.prev. The helper is installed at /system/etc/boot_log.sh by the device tree. The streaming service runs with background CPU priority and idle I/O priority so it stays out of the way of boot and the UI.
+
+Change-Id: Ib76c75802a51fc3493bbf3191a04591d27a6e2c0
+---
+ rootdir/init.rc | 56 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 8050ed922e..41ce2e3ee8 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -1325,3 +1325,59 @@ on property:sys.snapshotctl.map=requested
+ on property:sys.snapshotctl.unmap=requested
+     exec - root root system -- /system/bin/snapshotctl unmap
+     setprop sys.snapshotctl.unmap "finished"
++
++## Boot-stage logging (debuggable builds only). Output: /data/local/tmp/bootlogs
++# These actions are at the end of init.rc, so each one runs after the main body
++# of its stage. The kmsg line marks the END of that stage; /dev/kmsg makes each
++# write one record, and init does not unescape \n in rc strings.
++on early-init && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end early-init"
++
++on init && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end init"
++
++on early-fs && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end early-fs"
++
++on fs && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end fs"
++
++on post-fs && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end post-fs"
++
++on late-fs && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end late-fs"
++
++# First stage where both /data and /system/bin/sh are usable.
++on post-fs-data && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end post-fs-data"
++    exec u:r:su:s0 root shell log readproc -- /system/bin/sh /system/etc/boot_log.sh setup
++    start bootlog_follow
++    exec u:r:su:s0 root shell log readproc -- /system/bin/sh /system/etc/boot_log.sh post-fs-data
++
++on zygote-start && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end zygote-start"
++    exec u:r:su:s0 root shell log readproc -- /system/bin/sh /system/etc/boot_log.sh zygote-start
++
++on early-boot && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end early-boot"
++    exec u:r:su:s0 root shell log readproc -- /system/bin/sh /system/etc/boot_log.sh early-boot
++
++on boot && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end boot"
++    exec u:r:su:s0 root shell log readproc -- /system/bin/sh /system/etc/boot_log.sh boot
++
++on property:sys.boot_completed=1 && property:ro.debuggable=1
++    write /dev/kmsg "BOOTLOG end boot_completed"
++    exec u:r:su:s0 root shell log readproc -- /system/bin/sh /system/etc/boot_log.sh boot_completed
++    stop bootlog_follow
++
++# Streams logs continuously, so a hang between two stages is still recorded.
++service bootlog_follow /system/bin/sh /system/etc/boot_log.sh follow
++    user root
++    group shell log readproc
++    seclabel u:r:su:s0
++    disabled
++    oneshot
++    priority 19
++    ioprio idle 7
