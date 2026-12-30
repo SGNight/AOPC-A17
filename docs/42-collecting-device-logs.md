@@ -17,16 +17,18 @@ is the only evidence.
 
 ## Log files AOPC writes
 
-AOPC collects logs on every boot as plain text. On debuggable builds (the
-shipped `userdebug` image) the primary record is `/data/local/tmp/bootlogs/`,
-written by init's `BOOTLOG` stage markers and `/system/etc/boot_log.sh`; the
-previous boot's directory is kept as `/data/local/tmp/bootlogs.prev/`. The
-older collectors remain available behind `androidboot.aopc_logs=1`.
+AOPC collects logs as plain text. On debuggable builds (the shipped `userdebug`
+image), choosing **Verbose Boot** in the GRUB submenu (`androidboot.aopc_logs=1`)
+writes the staged record to `/data/local/tmp/bootlogs/` via init's `BOOTLOG`
+stage markers and `/system/etc/boot_log.sh`; the previous verbose boot's
+directory is kept as `/data/local/tmp/bootlogs.prev/`. Normal Boot does not run
+the logger, write markers, or rotate `bootlogs/`; anything already there is left
+untouched. The older collectors are also gated behind the same flag.
 
 | File | Location | Contents |
 |---|---|---|
-| `bootlogs/` | `/data/local/tmp/bootlogs/` | Current boot's staged kernel/logcat record (below) |
-| `bootlogs.prev/` | `/data/local/tmp/bootlogs.prev/` | Previous boot's staged record |
+| `bootlogs/` | `/data/local/tmp/bootlogs/` | Staged kernel/logcat record from the last Verbose Boot (below) |
+| `bootlogs.prev/` | `/data/local/tmp/bootlogs.prev/` | Previous Verbose Boot's staged record |
 | `kmsg.txt` | `/data/local/tmp/kmsg.txt` | Hardware inventory: PCI and USB hardware with bound drivers, input hardware, sound cards, backlight, power supply. Not the kernel log; see below |
 | `kmsg.prev.txt` | `/data/local/tmp/kmsg.prev.txt` | Previous boot's inventory |
 | `bootlog.txt` | `/data/local/tmp/bootlog.txt` | Legacy logcat stream, all buffers; only with `androidboot.aopc_logs=1` |
@@ -51,7 +53,8 @@ Inside `/data/local/tmp/bootlogs/`:
 | `pstore_*.txt` | Copies of any `/sys/fs/pstore/*` entries present at `post-fs-data` |
 
 Init writes one `BOOTLOG end <stage>` record to `/dev/kmsg` at the end of each
-stage on debuggable builds. At `post-fs-data`, the first stage where both
+stage on debuggable builds in Verbose Boot (`ro.boot.aopc_logs=1`); Normal Boot
+runs none of these actions. At `post-fs-data`, the first stage where both
 `/data` and `/system/bin/sh` are available, `boot_log.sh setup` copies the
 kernel ring buffer and starts `bootlog_follow`; the service runs at background
 CPU priority with idle I/O priority (init `priority 19`, `ioprio idle 7`; logcat
@@ -182,10 +185,11 @@ back as the shell user after every reboot. Run `adb root` first; then
 ./build.sh logs /dev/sdX        # or name it
 ```
 
-`bootlogs/` and `bootlogs.prev/` are copied whole (at most about 40 MiB of
-rotated logcat per boot, plus the stage snapshots). If `androidboot.aopc_logs=1`
-was used, the legacy `/data/local/tmp/kmsg.txt` inventory shadows
-`/data/vendor/pc/kmsg.txt`; the kernel stream is in `bootlogs/kmsg_stream.txt`.
+`bootlogs/` and `bootlogs.prev/` are copied whole when present (at most about
+40 MiB of rotated logcat per Verbose Boot, plus the stage snapshots). With the
+same `androidboot.aopc_logs=1` flag, the legacy `/data/local/tmp/kmsg.txt`
+inventory shadows `/data/vendor/pc/kmsg.txt`; the kernel stream is in
+`bootlogs/kmsg_stream.txt`.
 
 ### Moving the disk
 
@@ -287,14 +291,16 @@ boot had 7 and 5+ respectively.
 11. The old `on boot` trigger for the legacy collectors did not reliably fire;
     five consecutive boots on the AMD workstation produced an empty
     `/data/vendor/pc` and an empty `/data/local/tmp`, so they moved to
-    `post-fs-data`. The staged `bootlogs/` record also starts at `post-fs-data`;
-    a missing `bootlogs/` on a debuggable build means that stage was never
+    `post-fs-data`. The staged `bootlogs/` record also starts at `post-fs-data`,
+    but only on Verbose Boot; after a Normal Boot it is deliberately absent,
+    while a missing `bootlogs/` after a Verbose Boot means that stage was never
     reached. An empty log directory is not a clean boot.
 12. The legacy continuous log capture is off unless `androidboot.aopc_logs=1`,
     and it is not free: it writes about 109 lines per second, and a 98% drop in
-    missed frames was caused by the logging, not the GPU. The debuggable-build
-    `bootlog_follow` streams the same information at background CPU and idle I/O
-    priority and stops at `boot_completed`; when both are enabled they both run.
+    missed frames was caused by the logging, not the GPU. Verbose Boot runs the
+    debuggable-build `bootlog_follow` (background CPU and idle I/O priority,
+    stopped at `boot_completed`) and the legacy collectors together, because
+    both use the same flag; Normal Boot runs neither.
 13. A missing log is not a clean log. A log that does not exist means the game
     never wrote one.
 14. Game artifacts survive `pm clear`: it removes the app's data directory but
@@ -306,12 +312,12 @@ boot had 7 and 5+ respectively.
 
 ## What to attach to a bug report
 
-The command and its output, not a pruned path. The minimum useful set is the
-`bootlogs/` directory (or its `dmesg_full_early.txt`, `kmsg_stream.txt`,
-`logcat_stream.txt` and stage snapshots) plus `bootlogs.prev/` if the current
-boot is a retry, `pstore_*.txt` or `pstore.txt` if the kernel panicked, and the
-reader verdicts. With `androidboot.aopc_logs=1`, include the legacy
-`kmsg.txt`/`bootlog.txt` pair as well.
+The command and its output, not a pruned path. Reproduce on **Verbose Boot**,
+then attach the `bootlogs/` directory (or its `dmesg_full_early.txt`,
+`kmsg_stream.txt`, `logcat_stream.txt` and stage snapshots) plus
+`bootlogs.prev/` if the current boot is a retry, `pstore_*.txt` or `pstore.txt`
+if the kernel panicked, and the reader verdicts. Verbose Boot also writes the
+legacy `kmsg.txt`/`bootlog.txt` pair; include it when present.
 
 ```sh
 ./build.sh logs                          # or the live route

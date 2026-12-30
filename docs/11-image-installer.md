@@ -29,7 +29,10 @@ There are four top-level submenus:
 
 Each submenu contains "Normal Boot" (`loglevel=4`) and "Verbose Boot"
 (`loglevel=7`, with `printk.devkmsg=on androidboot.aopc_logs=1 earlycon=efifb
-console=tty0`). `GRUB_DEFAULT` defaults to 0; use `GRUB_DEFAULT=3` for the AMD
+console=tty0`). Verbose Boot also enables the staged `/data/local/tmp/bootlogs`
+record and the legacy `/data` log collectors; Normal Boot writes none of them
+and does not rotate an existing `bootlogs/`. `GRUB_DEFAULT` defaults to 0; use
+`GRUB_DEFAULT=3` for the AMD
 card. `GRUB_TIMEOUT` defaults to 5 in the script (the comment suggests 20 to
 give time to read the menu). Each entry begins with
 `echo "Starting AOPC (<menu>) ..."`.
