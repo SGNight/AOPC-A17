@@ -29,6 +29,7 @@ changes under DHCP, so use `tools/port-device.sh` instead of hard-coding it.
 - [Mesa graphics](05-mesa-graphics.md): Mesa build, graphics drivers, and GPU selection.
 - [Patches](10-patches.md): patch layout, workflow, and numbering.
 - [Disk image, GRUB and installer](11-image-installer.md): disk image creation, boot menu, installer, and USB writing.
+- [Dual-booting with Windows and Linux](55-dual-boot-windows-linux.md): sharing an ESP, adding GRUB2 entries, and extracting an AOPC image into separate ext4 partitions.
 - [Testing](12-testing.md): QEMU boot tests and runtime checks.
 - [Troubleshooting](13-troubleshooting.md): common failures, diagnostics, and fixes.
 - [Collecting logs](42-collecting-device-logs.md): getting kernel and Android logs from a running or unbootable system.
