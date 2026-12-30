@@ -1,0 +1,68 @@
+From 3e7ea37928eb6c63e5a35e5861c532e6fdf74f25 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Wed, 30 Dec 2026 11:13:49 +0530
+Subject: [PATCH] aopc: an armed process keeps its property area when
+ properties re-init
+
+An armed process's property areas are private copies made by
+aopc_identity_install_area(). When guest startup calls
+__system_properties_init() again, SystemProperties::Init() sees
+initialized_ and calls ResetAccess(). The path policy hides
+/dev/__properties__ from the armed process, so CheckAccess() fails and
+ResetAccess() unmaps the private copies. Liblog caches prop_info
+pointers into those areas; the next log check dereferences an unmapped
+area and the process dies with a host SIGSEGV before the app runs.
+
+Mark a node whose area was installed with SetArea() as its own and let
+ResetAccess() leave it alone: a private copy does not depend on access
+to the shared file.
+
+Change-Id: I6bf0fed8ddccadd4d3c120759a525fc6b877696d
+---
+ libc/system_properties/context_node.cpp                     | 6 ++++++
+ .../include/system_properties/context_node.h                | 3 ++-
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/libc/system_properties/context_node.cpp b/libc/system_properties/context_node.cpp
+index ebdc1bcff4..9de4fb6f6a 100644
+--- a/libc/system_properties/context_node.cpp
++++ b/libc/system_properties/context_node.cpp
+@@ -69,6 +69,11 @@ bool ContextNode::CheckAccessAndOpen() {
+ }
+ 
+ void ContextNode::ResetAccess() {
++  /* An armed process's own area is a private copy: the path policy hides the
++   * shared file, and unmapping here would dangle cached prop_info pointers. */
++  if (own_area_) {
++    return;
++  }
+   const bool no_access = !CheckAccess();
+ 
+   // Avoid dirtying memory / triggering CoW for shared nodes if the state hasn't changed.
+@@ -95,5 +100,6 @@ void ContextNode::SetArea(prop_area* pa) {
+     prop_area::unmap_prop_area(&pa_);
+   }
+   pa_ = pa;
++  own_area_ = true;
+   lock_.unlock();
+ }
+diff --git a/libc/system_properties/include/system_properties/context_node.h b/libc/system_properties/include/system_properties/context_node.h
+index 5971efa1ba..b696aaeb3a 100644
+--- a/libc/system_properties/include/system_properties/context_node.h
++++ b/libc/system_properties/include/system_properties/context_node.h
+@@ -35,7 +35,7 @@
+ class ContextNode {
+  public:
+   ContextNode(const char* context, const char* filename)
+-      : context_(context), pa_(nullptr), no_access_(false), filename_(filename) {
++      : context_(context), pa_(nullptr), no_access_(false), own_area_(false), filename_(filename) {
+     lock_.init(false);
+   }
+   ~ContextNode() {
+@@ -69,5 +69,6 @@ class ContextNode {
+   const char* context_;
+   prop_area* pa_;
+   bool no_access_;
++  bool own_area_;
+   const char* filename_;
+ };

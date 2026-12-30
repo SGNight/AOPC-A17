@@ -28,7 +28,7 @@ spells it:
 | Patch directory | Applies to | Count |
 |---|---|---:|
 | `patches/android/art/` | `android_17/art` | 3 |
-| `patches/android/bionic/` | `android_17/bionic` | 3 |
+| `patches/android/bionic/` | `android_17/bionic` | 4 |
 | `patches/android/build/make/` | `android_17/build/make` | 1 |
 | `patches/android/build/release/` | `android_17/build/release` | 1 |
 | `patches/android/build/soong/` | `android_17/build/soong` | 3 |
@@ -48,9 +48,9 @@ spells it:
 | `patches/android/system/vold/` | `android_17/system/vold` | 1 |
 | `patches/linux/` | `linux/` (mainline v7.3.11) | 24 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| Total | | 130 |
+| Total | | 136 |
 
-That is 110 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
+That is 111 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
 patch.
 
 The kernel sits beside `android/` rather than under it because it is a plain
