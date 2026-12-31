@@ -270,10 +270,16 @@ HW_FW_DIRS="${HW_FW_DIRS:-rtw88 rtw89 rtlwifi mediatek ath10k ath11k ath12k ath9
 # names the loader's DMI CRC patterns request (ishtp/loader.c). It must be in
 # the initrd: ISH is built in and probes before /vendor is mounted. Compressed
 # .xz/.zst are read directly through CONFIG_FW_LOADER_COMPRESS_{XZ,ZSTD}.
-# The globs below dereference symlinks: intel/ish/ ships its vendor variants
-# as symlinks into ../../LENOVO/ish (and HP/ and dell/), and a symlink copied
-# as-is into the initramfs points at a target that is not there.
-HW_FW_GLOBS="${HW_FW_GLOBS:-regulatory.db regulatory.db.p7s iwlwifi-*.ucode* iwlwifi-*.pnvm* intel/ibt-* intel/ish/ish_lnlm* htc_9271.fw* htc_7010.fw* ath3k-1.fw* carl9170-1.fw* ar5523.bin*}"
+# The flat top-level iwlwifi-* globs are symlinks into intel/iwlwifi/ on the
+# host.  Keep them as symlinks: the intel/iwlwifi directory is already in the
+# archive, and dereferencing them duplicated 95 MB of already-xz'd firmware
+# in gpufw.img (measured 2026-12-31: the zst image grew from 2.08 GB to
+# 2.19 GB).
+#
+# intel/ish/ish_lnlm* is the exception: those vendor variants are symlinks into
+# ../../LENOVO/ish (and HP/ and dell/), which are not in the archive, so they
+# are copied dereferenced in their own block below.
+HW_FW_GLOBS="${HW_FW_GLOBS:-regulatory.db regulatory.db.p7s iwlwifi-*.ucode* iwlwifi-*.pnvm* intel/ibt-* htc_9271.fw* htc_7010.fw* ath3k-1.fw* carl9170-1.fw* ar5523.bin*}"
 
 # nouveau.modeset is now passed EXPLICITLY, and defaults to on.
 #
@@ -560,10 +566,25 @@ for g in $HW_FW_GLOBS; do
         continue
     fi
     mkdir -p "$FWROOT/lib/firmware/$(dirname "$g")"
-    cp -aL "${files[@]}" "$FWROOT/lib/firmware/$(dirname "$g")/"
+    cp -a "${files[@]}" "$FWROOT/lib/firmware/$(dirname "$g")/"
     FW_COUNT=$(( FW_COUNT + matches ))
-    ok "$g: $matches files, $(du -shc --apparent-size -L "${files[@]}" | tail -1 | cut -f1)"
+    ok "$g: $matches files, $(du -shc --apparent-size "${files[@]}" | tail -1 | cut -f1)"
 done
+
+# The Lunar Lake ISH variants: dereference their symlinks into the vendor
+# directories that are not in the archive.
+shopt -s nullglob
+# shellcheck disable=SC2206
+ish_files=( $GPU_FW_SRC/intel/ish/ish_lnlm* )
+shopt -u nullglob
+if (( ${#ish_files[@]} > 0 )); then
+    mkdir -p "$FWROOT/lib/firmware/intel/ish"
+    cp -aL "${ish_files[@]}" "$FWROOT/lib/firmware/intel/ish/"
+    FW_COUNT=$(( FW_COUNT + ${#ish_files[@]} ))
+    ok "intel/ish/ish_lnlm*: ${#ish_files[@]} files, $(du -shc --apparent-size -L "${ish_files[@]}" | tail -1 | cut -f1)"
+else
+    warn "no firmware matching intel/ish/ish_lnlm* -- Intel ISH will probe and fail"
+fi
 
 if (( FW_COUNT > 0 )); then
     # -H newc is the only format the kernel's initramfs unpacker accepts.

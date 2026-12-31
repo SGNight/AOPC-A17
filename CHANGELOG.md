@@ -340,3 +340,7 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Reset `frameworks/libs/binary_translation` from the Digitalis branch to its pinned AOSP revision so the main tree no longer carries Digitalis native-bridge code.
 - Rebuilt `aopc-trunk_staging-userdebug` and the release image `AOPC-x86_64_30-12-2026.img` after the reset; compressed image checksum verified.
 - 83LC hardware sensor verification still pending.
+
+- Fixed slow preload app installs: the verifier-off setting was written before the settings service existed, so the Play verifier timed out each install; the write now runs after package manager wait and is read back.
+- Started `aopc-control` after `debug.aopc.seed.done=1` so it no longer publishes zero path rules for the first ~70 seconds of boot.
+- Stopped dereferencing top-level iwlwifi firmware symlinks in the image firmware initramfs; this removed 95 MB of duplicate firmware from `gpufw.img` and brings the compressed image back to its earlier size after the next image build.
