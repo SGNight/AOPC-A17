@@ -287,7 +287,8 @@ regardless.
 | GRUB entry | Vulkan HAL | GLES path | Use |
 |---|---|---|---|
 | `AOPC (Default Vulkan)` | ANV / NVK / RADV | the card's own driver | default: Vulkan games run, GLES games run fast |
-| `AOPC (OpenGL)` | none | the card's own driver | GLES only, and the AMD dGPU offload case |
+| `AOPC (OpenGL)` | none | the card's own driver | GLES only, no Vulkan |
+| `AOPC (AMD/Nvidia GPU)` | follows the render GPU | the card's own driver on AMD, zink on NVIDIA | render offload onto the discrete AMD or NVIDIA card |
 
 The measured difference is the cost of zink: on the live Intel machine, the
 card's own driver beat zink-over-ANV by 25–35% on vertex-bound work and by

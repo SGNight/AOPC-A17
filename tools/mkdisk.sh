@@ -368,7 +368,7 @@ AMDGPU_ARG="amdgpu.dcdebugmask=0x410 amdgpu.runpm=0"
 # there is a Vulkan driver and native GL where there is not.
 #
 # Set VULKAN_HAL=none to put the "Default Vulkan" entry on OpenGL ES, the
-# way the old "A/B: GLES3 on AMD dGPU" entry did.
+# way the old "A/B: GLES3 on the discrete GPU" entry did.
 VULKAN_HAL_ARG="androidboot.vulkan_hal=intel"
 [ "${VULKAN_HAL:-}" = "none" ] && \
     VULKAN_HAL_ARG="androidboot.vulkan_hal=none androidboot.aopc_mesa_renderer=none"
@@ -601,20 +601,19 @@ info "building standalone GRUB EFI image"
 # log capture write the kernel log.
 # KERNEL_EXTRA_ARGS appends to every entry.
 #
-# The four entries, in order:
+# The three entries, in order:
 #
-#   0  AOPC (Default Vulkan)   Vulkan (ANV, NVK or RADV), native GLES
-#   1  AOPC (OpenGL)           OpenGL ES on the discrete AMD card, no Vulkan
-#   2  AOPC (Nvidia GPU)       the discrete NVIDIA card (nouveau, NVK)
-#   3  AOPC (AMD GPU)          the discrete AMD card (radeonsi, RADV)
+#   0  AOPC (Default Vulkan)     Vulkan (ANV, NVK or RADV), native GLES
+#   1  AOPC (OpenGL)             OpenGL ES on the card's own driver, no Vulkan
+#   2  AOPC (AMD/Nvidia GPU)     render offload onto the discrete AMD or NVIDIA card
 #
 # Each of them opens a submenu with the same two items, "Normal Boot"
 # (loglevel=4) and "Verbose Boot" (loglevel=7).
 #
-# GRUB_DEFAULT still overrides the default: GRUB_DEFAULT=3 for the AMD card,
-# GRUB_DEFAULT=0 for the default one.
+# GRUB_DEFAULT still overrides the default: GRUB_DEFAULT=2 for the discrete
+# GPU entry, GRUB_DEFAULT=0 for the default one.
 #
-# GRUB_TIMEOUT defaults to 20 so there is time to read the four entries and pick
+# GRUB_TIMEOUT defaults to 5 so there is time to read the three entries and pick
 # one before the default boots.
 # Minimal kernel command line shared by every entry. Static flags
 # (dmesg_restrict, proc_mem.force_override, log_buf_len, ibt=off,
@@ -681,14 +680,14 @@ submenu "AOPC (OpenGL)" --class aopc {
     }
 }
 
-submenu "AOPC (dGPU Offload)" --class aopc {
+submenu "AOPC (AMD/Nvidia GPU)" --class aopc {
     menuentry "Normal Boot" --class aopc {
-        echo "Starting AOPC (dGPU Offload) ..."
+        echo "Starting AOPC (AMD/Nvidia GPU) ..."
         linux  /bzImage ${COMMON_ARGS} androidboot.fstab_suffix=${FSTAB_SUFFIX} androidboot.aopc_render_gpu=offload loglevel=4
         initrd /ramdisk.img${GPUFW_INITRD}
     }
     menuentry "Verbose Boot" --class aopc {
-        echo "Starting AOPC (dGPU Offload, verbose) ..."
+        echo "Starting AOPC (AMD/Nvidia GPU, verbose) ..."
         linux  /bzImage ${COMMON_ARGS} androidboot.fstab_suffix=${FSTAB_SUFFIX} androidboot.aopc_render_gpu=offload ${VERBOSE_ARGS}
         initrd /ramdisk.img${GPUFW_INITRD}
     }

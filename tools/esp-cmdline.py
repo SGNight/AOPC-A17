@@ -93,7 +93,7 @@ def default_entry(text):
 
     `set default=N` names one by number, not by title.  The number counts
     the top-level entries, and a top-level entry can be a SUBMENU -- the
-    port's menu is four submenus, and the default is the first of them --
+    port's menu is three submenus, and the default is the first of them --
     so the entry that actually boots is the submenu's FIRST menuentry.
 
     The menuentries inside a submenu are indented, which is why they are

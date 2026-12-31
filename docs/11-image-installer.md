@@ -18,22 +18,20 @@ The ESP holds a standalone GRUB loader that finds the ESP by the label
 the kernel command line be edited on a written drive without rebuilding the
 image.
 
-There are four top-level submenus:
+There are three top-level submenus:
 
 | Index | Menu | Description |
 |---|---|---|
 | 0 | AOPC (Default Vulkan) | Vulkan (ANV, NVK, or RADV) with native GLES |
-| 1 | AOPC (OpenGL) | OpenGL ES on the discrete AMD card, no Vulkan |
-| 2 | AOPC (Nvidia GPU) | Discrete NVIDIA card (nouveau, NVK) |
-| 3 | AOPC (AMD GPU) | Discrete AMD card (radeonsi, RADV) |
+| 1 | AOPC (OpenGL) | OpenGL ES on the card's own driver, no Vulkan |
+| 2 | AOPC (AMD/Nvidia GPU) | Render offload onto the discrete AMD or NVIDIA card |
 
 Each submenu contains "Normal Boot" (`loglevel=4`) and "Verbose Boot"
 (`loglevel=7`, with `printk.devkmsg=on androidboot.aopc_logs=1 earlycon=efifb
 console=tty0`). The staged `/data/local/tmp/bootlogs` record runs on every boot;
 Verbose Boot additionally enables the legacy `/data` log collectors and early
 console. `GRUB_DEFAULT` defaults to 0; use
-`GRUB_DEFAULT=3` for the AMD
-card. `GRUB_TIMEOUT` defaults to 5 in the script (the comment suggests 20 to
+`GRUB_DEFAULT=2` for the discrete GPU entry. `GRUB_TIMEOUT` defaults to 5 in the script (the comment suggests 20 to
 give time to read the menu). Each entry begins with
 `echo "Starting AOPC (<menu>) ..."`.
 

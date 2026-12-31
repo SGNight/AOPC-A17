@@ -10971,3 +10971,8 @@ at **L3**.
 - **Changes.** Exported `android_17/bionic` commit `3e7ea37928` as `patches/android/bionic/0004-aopc-an-armed-process-keeps-its-property-area-when-p.patch`; updated patch counts in `patches/README.md` and `docs/10-patches.md` (106 Android patches across 19 projects, 131 total).
 - **Checked.** `./tools/check-patch-series.sh` -> all series OK including `bionic` (4 patches); `./tools/precheck.sh --all`; `git diff --check`.
 - **Not claimed.** No Android build yet; runtime behavior awaits the image build and boot.
+
+## [2026-12-31] image - name the discrete-GPU GRUB entry AMD/Nvidia GPU
+- **Changes.** `tools/mkdisk.sh` renames the third submenu from `AOPC (dGPU Offload)` to `AOPC (AMD/Nvidia GPU)` (including the `Starting ...` echo lines). Corrected the entry list comments and `docs/11-image-installer.md` to the three submenus actually generated (Default Vulkan, OpenGL, AMD/Nvidia GPU) and updated `GRUB_DEFAULT=2` guidance. Updated `docs/41-hardware-support.md`, `aopc-help/app/src/main/assets/help/display-and-graphics.md` and `tools/esp-cmdline.py` to match.
+- **Checked.** `bash -n tools/mkdisk.sh`; `python3 -m py_compile tools/esp-cmdline.py`; `./tools/stage-aopchelp.sh`; `./tools/precheck.sh --all`; `git diff --check`.
+- **Not claimed.** No image rebuild; the renamed menu appears only after the next `./build.sh image` and ESP write.

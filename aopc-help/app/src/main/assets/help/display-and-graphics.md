@@ -15,7 +15,7 @@ A small script runs before the framework starts - during early init, and it hold
 
 On a hybrid machine the choice follows the panel: a laptop's screen hangs off the integrated part, so the integrated card is preferred. A desktop with a discrete card driving the monitor reverses that, and the discrete card is the one to pick.
 
-The boot menu also carries the choice. Alongside the default entry there is an **OpenGL** entry, an **NVIDIA GPU** entry and an **AMD GPU** entry. The GPU-specific entries ask for render offload: the card with no connectors does the rendering, and the card with the screen keeps scanning out.
+The boot menu also carries the choice. Alongside the default entry there is an **OpenGL** entry and an **AMD/Nvidia GPU** entry. The GPU entry asks for render offload: the discrete card with no connectors does the rendering, and the card with the screen keeps scanning out.
 
 ## Seeing which driver is running
 
