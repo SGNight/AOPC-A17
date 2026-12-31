@@ -265,12 +265,15 @@ HW_FW_DIRS="${HW_FW_DIRS:-rtw88 rtw89 rtlwifi mediatek ath10k ath11k ath12k ath9
 # intel/, because that directory is 57 MB of which 26 MB is camera (ipu, vsc),
 # audio (sof) and other ISH generations this image does not need.
 #
-# intel/ish/ish_lnlm.bin* is the generic Lunar Lake ISH image the host loader
-# requests after no vendor-specific name matches (the generic fallback in
-# ishtp/loader.c). It must be in the initrd: ISH is built in and probes before
-# /vendor is mounted. Compressed .xz/.zst are read directly through
-# CONFIG_FW_LOADER_COMPRESS_{XZ,ZSTD}.
-HW_FW_GLOBS="${HW_FW_GLOBS:-regulatory.db regulatory.db.p7s iwlwifi-*.ucode* iwlwifi-*.pnvm* intel/ibt-* intel/ish/ish_lnlm.bin* htc_9271.fw* htc_7010.fw* ath3k-1.fw* carl9170-1.fw* ar5523.bin*}"
+# intel/ish/ish_lnlm* is the Lunar Lake ISH firmware: the generic image and
+# every vendor/name/sku variant the host's linux-firmware provides under the
+# names the loader's DMI CRC patterns request (ishtp/loader.c). It must be in
+# the initrd: ISH is built in and probes before /vendor is mounted. Compressed
+# .xz/.zst are read directly through CONFIG_FW_LOADER_COMPRESS_{XZ,ZSTD}.
+# The globs below dereference symlinks: intel/ish/ ships its vendor variants
+# as symlinks into ../../LENOVO/ish (and HP/ and dell/), and a symlink copied
+# as-is into the initramfs points at a target that is not there.
+HW_FW_GLOBS="${HW_FW_GLOBS:-regulatory.db regulatory.db.p7s iwlwifi-*.ucode* iwlwifi-*.pnvm* intel/ibt-* intel/ish/ish_lnlm* htc_9271.fw* htc_7010.fw* ath3k-1.fw* carl9170-1.fw* ar5523.bin*}"
 
 # nouveau.modeset is now passed EXPLICITLY, and defaults to on.
 #
@@ -557,9 +560,9 @@ for g in $HW_FW_GLOBS; do
         continue
     fi
     mkdir -p "$FWROOT/lib/firmware/$(dirname "$g")"
-    cp -a "${files[@]}" "$FWROOT/lib/firmware/$(dirname "$g")/"
+    cp -aL "${files[@]}" "$FWROOT/lib/firmware/$(dirname "$g")/"
     FW_COUNT=$(( FW_COUNT + matches ))
-    ok "$g: $matches files, $(du -shc --apparent-size "${files[@]}" | tail -1 | cut -f1)"
+    ok "$g: $matches files, $(du -shc --apparent-size -L "${files[@]}" | tail -1 | cut -f1)"
 done
 
 if (( FW_COUNT > 0 )); then

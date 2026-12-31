@@ -282,12 +282,12 @@ for the scale, and `name` for the log. A driver implementing polled reads
 HID sensor drivers answer too: `read_raw()` handles `IIO_CHAN_INFO_RAW` by
 issuing a synchronous HID request (`sensor_hub_input_attr_get_raw_value(...,
 SENSOR_HUB_SYNC, ...)`), so the same sysfs path works once the sensor hub is
-running. Intel ISH is built in (`CONFIG_INTEL_ISH_HID=y`) and the generic
-Lunar Lake image `intel/ish/ish_lnlm.bin.xz` ships in `gpufw.img`
-(`tools/mkdisk.sh`) because ISH probes before `/vendor` is mounted. The loader
-tries vendor-specific names first and falls back to `ish_lnlm.bin`; only the
-generic fallback is shipped, and the Yoga 9 83LC has no vendor-specific file in
-linux-firmware.
+running. Intel ISH is built in (`CONFIG_INTEL_ISH_HID=y`) and the Lunar Lake
+images (`intel/ish/ish_lnlm*`, generic plus the vendor/name/sku variants) ship
+in `gpufw.img` (`tools/mkdisk.sh`) because ISH probes before `/vendor` is
+mounted. The loader tries vendor-specific names first and falls back to
+`ish_lnlm.bin`; the Yoga 9 83LC has no vendor-specific file in linux-firmware
+yet (see "ISH firmware on Intel Lunar Lake").
 
 The model sits behind the IIO source only for a kind the PC does not have: if
 a sensor device exists but its read fails, the source repeats its last real
@@ -392,3 +392,19 @@ adb logcat -d -s aopc_sensors       # "is modelled" or "has an IIO device"
 - A sampling period of zero spins the loop. Every requested period is clamped
   to what the sensor claims and never below the framework's fastest rate.
 
+## ISH firmware on Intel Lunar Lake
+
+The built-in ISH loader (`drivers/hid/intel-ish-hid/ishtp/loader.c`) asks for a
+DMI-CRC-qualified filename first (`intel/ish/ish_lnlm_<vendor>_<family>_<name>_<sku>.bin`
+and shorter variants), then `ish_lnlm_<vendor>.bin`, and finally the generic
+`ish_lnlm.bin`. `tools/mkdisk.sh` packs every `intel/ish/ish_lnlm*` file from
+the build host's `/lib/firmware` into `gpufw.img` (dereferencing symlinks, so
+the `LENOVO/ish`, `HP/ish` and `dell/ish` targets travel under their requested
+names). The pinned linux-firmware has no 83LC-specific ISH blob; the generic
+`ish_lnlm.bin` is version 5.8.0.7716, and an 83LC report says that image fails
+to load (`cmd 2 failed 10`). The Windows driver for the 83LC extracts
+`ishS_SI_5.8.0.7727.bin` and `ishS_MEU_aligned.bin` (not redistributable). To
+try a local drop-in, copy the extracted image to the build host as
+`/lib/firmware/intel/ish/ish_lnlm_53c4ffad.bin` (or `.xz`), then rebuild the
+image with `./build.sh image`; the loader will pick it before the generic
+fallback. This path has not been measured on the 83LC yet.
