@@ -344,3 +344,4 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Fixed slow preload app installs: the verifier-off setting was written before the settings service existed, so the Play verifier timed out each install; the write now runs after package manager wait and is read back.
 - Started `aopc-control` after `debug.aopc.seed.done=1` so it no longer publishes zero path rules for the first ~70 seconds of boot.
 - Stopped dereferencing top-level iwlwifi firmware symlinks in the image firmware initramfs; this removed 95 MB of duplicate firmware from `gpufw.img` and brings the compressed image back to its earlier size after the next image build.
+- Rebuilt Android and the release image after the boot fixes; release `AOPC-x86_64_31-12-2026.img.zst` is 2,089,600,247 bytes (back down from 2.19 GB).
