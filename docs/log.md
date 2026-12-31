@@ -11042,3 +11042,8 @@ at **L3**.
 - **Changes.** `AopcQsBridge.toggle` now intercepts `RotationLockTile.TILE_SPEC`, reads `Settings.System.USER_ROTATION`, advances it modulo 4 and calls `RotationPolicyWrapper.setRotationLockAtAngle(true, next, "AopcQsBridge")`, so each click locks the next quarter turn (0→1→2→3→0) instead of toggling rotation lock. No Material 3 expressive tile changes; existing Action Center theme and styling are untouched. Commit `294cb098ff0f63cae45c5f2d5acf7dfb11b0cca7` in `android_17/frameworks/base`; exported `patches/android/frameworks/base/0036-aopc_x86-the-rotation-tile-cycles-the-four-rotations.patch`; updated `patches/README.md`, `docs/10-patches.md`, `docs/17-aopc-ui.md` and `CHANGELOG.md`.
 - **Checked.** `git diff --check`; `./tools/check-patch-series.sh`; `./tools/precheck.sh --all`.
 - **Not claimed.** Not built or device-tested; the smooth display rotation depends on the framework's standard display-change transition and is not yet measured on hardware.
+
+## [2026-12-31] build - full kernel, Android and release image
+- **Changes.** None in source; ran `setsid nohup bash -c 'export PATH="$HOME/.local/bin/py311:$PATH"; ./build.sh all && ./build.sh image'` detached (`/tmp/opencode/full-build-20270101.log`).
+- **Checked.** Kernel built `bzImage` #146 and modules; Android build completed successfully in 1:21:56 (`ok android build complete`); image build wrote `release/AOPC-x86_64_31-12-2026.img.zst` (2,089,628,850 bytes) and `.sha256`; `sha256sum -c` -> `OK` (`819624bef137fa29616037db6c28020122ca7d788cc9dcf4f2b50ba56e9cab2a`).
+- **Not claimed.** No hardware boot of this image; 83LC ISH enumeration, auto-rotation and the rotation-tile transition remain unmeasured on hardware.
