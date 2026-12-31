@@ -576,6 +576,11 @@ else
     GPUFW_INITRD=""
 fi
 
+# Folder-boot packaging reuses this firmware build without assembling a disk.
+if [[ "${GPUFW_ONLY:-0}" = "1" ]]; then
+    ok "GPU firmware ready: $WORK/gpufw.img"
+    exit 0
+fi
 
 info "building standalone GRUB EFI image"
 # The DEFAULT is entry 0, the default Vulkan one.

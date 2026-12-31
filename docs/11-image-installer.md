@@ -8,6 +8,10 @@ standalone GRUB loader, `bzImage`, ramdisk, and `gpufw.img`), `system`, `vendor`
 `metadata`, and `userdata`. Product and system_ext are folded into `/system`.
 `COMPRESS=1` produces `android-pc.img.zst` and its sha256 file for release.
 
+For an existing ext4 partition (including a dual-boot Linux disk or a USB
+stick), `./build.sh folder` assembles the alternative folder layout described
+below without writing a disk.
+
 The ISO target was dropped because optical boot cannot work (`sr.c`
 `GENHD_FL_NO_PART`).
 
@@ -213,6 +217,75 @@ simg2img $OUT/system.img /tmp/system.raw
 
 For the QEMU loop, script this against a loopback mount of `android-pc.img` so
 rebuilding and booting is one command.
+
+### Folder layout on an ext4 partition
+
+`./build.sh folder` (or `tools/mk-aopc-src.sh` directly) builds the folder
+layout under `out/aopc-src/`:
+
+```text
+AOPC/
+  findme                 marker searched by GRUB
+  kernel                 bzImage
+  initrd.img             ramdisk.img
+  gpufw.img              GPU/radio/ISH firmware initramfs
+  system.img             raw unsparsed ext4 image, loop-mounted read-only
+  vendor.img             raw unsparsed ext4 image, loop-mounted read-only
+  metadata/              directory bind-mounted at /metadata
+  userdata/              directory bind-mounted at /data
+  grub.cfg               six menu entries (three submenus, Normal/Verbose)
+  themes/grub-theme/     themed menu assets
+EFI/AOPC/grubx64.efi     standalone GRUB loader
+```
+
+The loader searches for `/AOPC/findme` on any block device and executes
+`/AOPC/grub.cfg`. Each menu entry boots `/AOPC/kernel` and `/AOPC/initrd.img`
+(plus `/AOPC/gpufw.img`) with `SRC=/AOPC`, `androidboot.fstab_suffix=aopc`, and
+no `androidboot.boot_part_uuid`. First-stage init probes ext4 block devices
+read-only (with `noload`) for `SRC/findme`, mounts the matching ext4 filesystem
+at `/oem`, attaches `system.img`/`vendor.img` through loop devices, and
+bind-mounts `metadata` and `userdata`. The dedicated GPT image above is
+unchanged and still works.
+
+Format and mount an ext4 partition, then install only the `/AOPC` tree:
+
+```bash
+sudo mkfs.ext4 -L AOPC /dev/sdXN          # only for a new/empty partition
+sudo mount /dev/sdXN /mnt/data
+sudo ./build.sh folder --install /mnt/data
+```
+
+`--install` creates or updates `/AOPC` on the mounted partition; it never
+removes other files, so a Linux installation can share the same ext4
+filesystem as long as it does not already have an `/AOPC` directory. Existing
+`metadata/` and `userdata/` contents are preserved. Boot AOPC down before
+replacing `system.img` or `vendor.img`: the installer refuses if the target
+image is attached to a loop device. `metadata/` and `userdata/` are ordinary
+directories, not image files, so they use the free space of the ext4
+partition and grow/shrink with it.
+
+Install the EFI loader on the EFI filesystem (which can be separate from the
+ext4 partition):
+
+```bash
+sudo mount /dev/sdX1 /mnt/esp
+sudo ./build.sh folder --esp /mnt/esp
+# or for a USB stick / removable path that firmware boots without NVRAM:
+sudo ./build.sh folder --esp /mnt/esp --removable
+```
+
+`--esp` copies the loader to `/EFI/AOPC/grubx64.efi` by default, leaving
+`/EFI/BOOT/BOOTX64.EFI` untouched on a shared ESP. Add an EFI boot entry with
+`efibootmgr` (for example
+`efibootmgr --create --disk /dev/sdX --part 1 --label AOPC --loader '\EFI\AOPC\grubx64.efi'`)
+or select it from the firmware boot menu. `--removable` writes
+`/EFI/BOOT/BOOTX64.EFI` instead, which is what a USB stick needs when firmware
+has no NVRAM entry for it.
+
+`WORK=/path ./build.sh folder` changes the staging directory;
+`GRUB_DEFAULT` and `GRUB_TIMEOUT` apply to the generated menu as in the GPT
+image. `tools/mkdisk.sh`'s `GPUFW_ONLY=1` mode is reused internally to build
+`gpufw.img` from the host's firmware directories.
 
 ### Secure Boot and deferred features
 
