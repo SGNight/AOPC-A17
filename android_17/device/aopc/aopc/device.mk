@@ -60,7 +60,8 @@ PRODUCT_COPY_FILES += \
     device/aopc/aopc/aopc_install.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_install.sh \
     device/aopc/aopc/aopc_ksu_check.sh:$(TARGET_COPY_OUT_VENDOR)/bin/aopc_ksu_check.sh \
     device/aopc/aopc/aopc_seed.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_seed.sh \
-    device/aopc/aopc/aopc_console_tty.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_console_tty.sh
+    device/aopc/aopc/aopc_console_tty.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/aopc_console_tty.sh \
+    device/aopc/aopc/boot_log.sh:$(TARGET_COPY_OUT_SYSTEM)/etc/boot_log.sh
 # --- Mesa drirc (per-game GL identity spoofs; parsed because the Mesa build
 # enables xmlconfig -- see tools/build-mesa.sh --sysconfdir). Identity only;
 # spec: docs/19-gl-spoofing.md.
@@ -616,6 +617,14 @@ PRODUCT_COPY_FILES += \
 # pointers.
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.touchscreen.multitouch.jazzhand.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.multitouch.jazzhand.xml
+
+# --- Rotation ----------------------------------------------------------------
+# RotationPolicy.isRotationSupported() requires both features; without them
+# the Rotate tile stays disabled, even when accelerometer_rotation is set and
+# the sensor HAL reports real orientation.
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.screen.portrait.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.screen.portrait.xml \
+    frameworks/native/data/etc/android.hardware.screen.landscape.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.screen.landscape.xml
 
 # --- Default runtime-permission grants ---------------------------------------
 # Preinstalled user apps start with their dangerous permissions granted
@@ -1655,6 +1664,7 @@ PRODUCT_PACKAGES += \
 # proximity sensor is not among them: the tablet the port claims to be has
 # none, so the port does not claim one.
 PRODUCT_COPY_FILES += \
+    device/aopc/aopc/sensors/60-sensor.hwdb:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/hwdb.d/60-sensor.hwdb \
     frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml \
     frameworks/native/data/etc/android.hardware.sensor.gyroscope.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.gyroscope.xml \
     frameworks/native/data/etc/android.hardware.sensor.compass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.compass.xml \

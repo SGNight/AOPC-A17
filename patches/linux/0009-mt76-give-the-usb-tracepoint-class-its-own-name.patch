@@ -1,5 +1,5 @@
 From 54012847ba70b679d9a8b1d805d28081f70a26f9 Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Wed, 2 Dec 2026 18:41:14 +0530
 Subject: [PATCH] mt76: give the usb tracepoint class its own name
 

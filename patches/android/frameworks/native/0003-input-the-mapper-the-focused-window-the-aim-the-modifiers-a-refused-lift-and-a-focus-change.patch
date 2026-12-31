@@ -1,5 +1,5 @@
 From 646bd9c78e4b4f067309bc2fbf735fa529609e7c Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 08:24:56 +0530
 Subject: [PATCH] input: the mapper: the focused window, the aim, the modifiers, a refused lift and a focus change
 

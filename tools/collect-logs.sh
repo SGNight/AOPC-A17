@@ -6,9 +6,10 @@
 #   ./build.sh logs                 auto-detect the USB disk
 #   ./build.sh logs /dev/sdX        name it explicitly
 #
-# The guest writes /data/kmsg.txt and /data/bootlog.txt (see
-# aopc_kmsg_file.sh / aopc_logcat_file.sh). userdata is plain ext4, so this just
-# mounts it read-only and copies them out. Nothing is written to the device.
+# The guest writes /data/local/tmp/bootlogs/ (see boot_log.sh), plus the legacy
+# /data/kmsg.txt and /data/bootlog.txt (aopc_kmsg_file.sh / aopc_logcat_file.sh).
+# userdata is plain ext4, so this just mounts it read-only and copies them out.
+# Nothing is written to the device.
 #
 set -uo pipefail
 
@@ -67,7 +68,17 @@ sudo mount -o ro "$PART" "$MNT" 2>/dev/null \
 SUBDIRS=(local/tmp vendor/pc .)
 
 copied=0
-for f in kmsg.txt kmsg.prev.txt bootlog.txt bootlog.prev.txt aopc_install.log props.txt; do
+# The staged boot log directories from init/boot_log.sh.
+for d in local/tmp/bootlogs local/tmp/bootlogs.prev; do
+    src="$MNT/$d"
+    [[ -d "$src" ]] || continue
+    name=${d##*/}
+    sudo cp -a "$src" "$OUT/$name" 2>/dev/null && copied=1
+    sudo chown -R "${SUDO_USER:-$USER}" "$OUT/$name" 2>/dev/null
+    printf '  %-20s %-10s %s\n' "$name/" "$(du -sh "$OUT/$name" | cut -f1)" local/tmp
+done
+
+for f in kmsg.txt kmsg.prev.txt bootlog.txt bootlog.prev.txt aopc_install.log props.txt pstore.txt pstore.prev.txt; do
     for d in "${SUBDIRS[@]}"; do
         src="$MNT/$d/$f"
         [[ -f "$src" ]] || continue
@@ -83,7 +94,9 @@ done
 (( copied )) || die "no logs found on $PART (looked in ${SUBDIRS[*]}) -- did the boot get far enough to mount /data?"
 
 # ------------------------------------------------------------- summary ----
-K="$OUT/kmsg.txt"; L="$OUT/bootlog.txt"
+# Prefer the staged boot log when present; fall back to the legacy files.
+K="$OUT/bootlogs/kmsg_stream.txt"; [[ -f "$K" ]] || K="$OUT/kmsg.txt"
+L="$OUT/bootlogs/logcat_stream.txt"; [[ -f "$L" ]] || L="$OUT/bootlog.txt"
 
 echo; info "graphics hardware"
 if [[ -f "$K" ]]; then

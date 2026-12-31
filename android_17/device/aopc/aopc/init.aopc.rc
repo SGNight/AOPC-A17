@@ -294,6 +294,13 @@ on post-fs-data
 # aopc_runtime.te for the type and the file_contexts rule.
 on property:debug.aopc.seed.done=1
     restorecon_recursive /data/aopc
+    # Start the control daemon only after the seed has written the identity
+    # directory and the uid map.  Starting both at sys.boot_completed raced:
+    # the daemon ran before /data/aopc/identity existed and logged "cannot
+    # write /data/aopc/identity/identity.uids: No such file or directory"
+    # every six seconds, publishing 0 path rules for ~70 s (boot 2026-12-31
+    # 08:38:52-08:40:05).
+    start aopc-control
 
 on boot
     # No kernel wakelock here, and none is wanted. Writing /sys/power/wake_lock
@@ -615,11 +622,8 @@ on property:sys.boot_completed=1
     # apps are installed while the machine is still booting instead of after
     # the user is already at the desktop. The block above says why.
 
-    # The control daemon comes after aopc-seed, because the seed writes the uid map
-    # the daemon authorises connections against. The order is not load-bearing -- the
-    # daemon re-reads the map on every accept -- but a daemon that starts first would
-    # refuse the first connection for want of a map.
-    start aopc-control
+    # aopc-control is started from debug.aopc.seed.done=1 above, after the
+    # seed has created the identity directory and the uid map.
 
 
 # There is NO trigger that sets the Mesa driver override any more.

@@ -1,9 +1,11 @@
 # The sensors HAL
 
-Status: built and measured on AOPC. The kernel and image of 2026-12-20 are on
-the reference machine; the sensor list, live values and HAL log are in
-[Verification](#verification). The list matches a Samsung tablet, and the values
-move the way a tablet held in a hand moves.
+Status: built and measured on AOPC. The source offers 19 sensors matching a
+Samsung tablet; the reference-PC measurements and the 2026-12-31 83LC report
+are in [Verification](#verification). The 83LC report confirmed its ISH
+firmware loads but still saw the modelled accelerometer, which exposed an
+ISH client-driver registration race fixed by kernel patch `0036` (not yet
+built or re-measured).
 
 ## What it is
 
@@ -13,7 +15,8 @@ AOPC's `android.hardware.sensors` HAL: an AIDL service, version 3, in
 | File | Contents |
 |---|---|
 | `aopc_sensors.cpp` | Service: sensor list, sampling thread, fast message queue |
-| `sensor_source.{h,cpp}` | Raw value source: kernel IIO devices, or the model |
+| `sensor_source.{h,cpp}` | Raw value source: kernel IIO devices, or the model; applies the mount matrix |
+| `60-sensor.hwdb` | systemd sensor database, installed to `/vendor/etc/sensors/hwdb.d/` |
 | `sensor_fusion.{h,cpp}` | Derived sensors: gravity, rotation vectors, orientation, triggers |
 | `Android.bp` | Packaging: `/vendor/bin/hw/aopc_sensors`, init rc, VINTF fragment |
 | `aopc_sensors.rc` | init service |
@@ -123,13 +126,41 @@ Three things are deliberately omitted:
 
 Three raw motion sensors are read from the kernel's IIO subsystem when the PC
 has the sensor and the kernel has the driver, and from the model otherwise. The
-light sensor is read the same way.
+light sensor is read the same way. Each sensor is decided on its own: a real
+accelerometer, gyroscope or magnetometer is used when its IIO device exists,
+and the model answers only for the kinds the PC does not have. When a real
+device does exist, the model's values for that kind are never used.
+
+Real vector readings are rotated into the display's coordinates before they
+reach the fusion and the framework. `sensor_source.cpp` looks the sensor up in
+the systemd-format `60-sensor.hwdb` installed at
+`/vendor/etc/sensors/hwdb.d/60-sensor.hwdb` (and the legacy
+`/vendor/etc/hwdb.d/60-sensor.hwdb`), matching both the sensor parent's
+`modalias` and `/sys/class/dmi/id/modalias` (`sensor:<label>:modalias:...` and
+`sensor:modalias:...`). The kernel's own mount-matrix attributes are
+`in_accel_mount_matrix`, `in_anglvel_mount_matrix` and `in_magn_mount_matrix`
+(plus `in_mount_matrix` / `mount_matrix`). The accelerometer prefers the hwdb
+`ACCEL_MOUNT_MATRIX` and falls back to its kernel matrix; the gyroscope and
+magnetometer prefer their own kernel matrix and use `ACCEL_MOUNT_MATRIX` only
+as a fallback, so all three stay in one frame when a machine has no separate
+entry for the others. If no entry or kernel matrix matches, the identity is
+used.
+
+The shipped hwdb is systemd's `60-sensor.hwdb` (GPL-2.0/LGPL-2.1, see systemd);
+the Yoga 9 83LC has no entry in it yet, so its rotation needs a measured entry
+or the kernel's matrix rather than a guess.
+
+Android's rotation policy only uses the accelerometer. The SettingsProvider
+overlay sets `def_accelerometer_rotation=true` (AOSP's phone default is
+`false`), and `aopc_seed.sh` migrates a database created with the old default
+once. A real accelerometer is still required: the model sways only about 1°
+around portrait and never reaches landscape.
 
 | Sensor | Model value | Real source |
 |---|---|---|
 | Accelerometer | The weight, tilted with the tablet | `in_accel_{x,y,z}_raw` |
-| Gyroscope | The rate the tablet is turning at | `in_gyro_{x,y,z}_raw` |
-| Magnetic field | `(0, 25.0, −43.3)` µT, north and down | `in_mag_{x,y,z}_raw` |
+| Gyroscope | The rate the tablet is turning at | `in_anglvel_{x,y,z}_raw` |
+| Magnetic field | `(0, 25.0, −43.3)` µT, north and down | `in_magn_{x,y,z}_raw` |
 | Light | 250 lux | `in_illuminance_raw` |
 
 `sensor_fusion.cpp` derives the rest:
@@ -256,14 +287,22 @@ The HAL polls sysfs attributes: `<channel>_raw` for the value, `<channel>_scale`
 for the scale, and `name` for the log. A driver implementing polled reads
 (the ACPI ALS and most I2C sensors) answers.
 
-HID sensor drivers do not: they fill an IIO buffer through a trigger and
-implement no `read_raw`, so reading their raw attribute fails with `ENODEV`.
-The buffered path (what libiio uses) is not implemented.
+HID sensor drivers answer too: `read_raw()` handles `IIO_CHAN_INFO_RAW` by
+issuing a synchronous HID request (`sensor_hub_input_attr_get_raw_value(...,
+SENSOR_HUB_SYNC, ...)`), so the same sysfs path works once the sensor hub is
+running. Intel ISH is built in (`CONFIG_INTEL_ISH_HID=y`) and the Lunar Lake
+images (`intel/ish/ish_lnlm*`, generic plus the vendor/name/sku variants) ship
+in `gpufw.img` (`tools/mkdisk.sh`) because ISH probes before `/vendor` is
+mounted. The loader tries vendor-specific names first and falls back to
+`ish_lnlm.bin`; the Yoga 9 83LC matches
+`intel/ish/ish_lnlm_53c4ffad_81ef44b8.bin`, which is not in linux-firmware yet
+(see "ISH firmware on Intel Lunar Lake").
 
-The model therefore sits behind the IIO source: when a sensor exists but does
-not answer, the model answers that sample, and if the driver begins answering
-it takes over automatically. A present but silent sensor would be worse than a
-present modelled one.
+The model sits behind the IIO source only for a kind the PC does not have: if
+a sensor device exists but its read fails, the source repeats its last real
+sample (zero before the first answer) and never invents model values for it. If
+the driver begins answering, the real samples resume automatically. The model
+is used only when no device of that kind exists at all.
 
 IIO devices are looked up again every five seconds, so a sensor hub plugged in
 after startup is picked up. This is a directory listing of a small directory,
@@ -274,10 +313,13 @@ with negligible cost.
 PC-side checks without Android:
 
 - `tools/host-tests/sensors-model-test.sh` tests classification, model,
-  fallback, scaling, re-lookup, and fusion against the framework's own
-  mathematics: for ten poses, the calculated attitude is compared with the
-  legacy `getRotationMatrix` matrix for the same gravity and magnetic field,
-  and with the quaternions the matrix produces. 100 checks pass.
+  fallback, scaling, re-lookup, mount-matrix parsing/rotation (hwdb and kernel
+  attributes), label-prefixed and adjacent hwdb records, silent-device last
+  value, a real sensor discovered after startup replacing the model, and fusion
+  against the framework's own mathematics: for ten poses, the calculated
+  attitude is compared with the legacy `getRotationMatrix` matrix for the same
+  gravity and magnetic field, and with the quaternions the matrix produces.
+  117 checks pass.
 - `aopc_sensors.cpp`, `sensor_source.cpp` and `sensor_fusion.cpp` compile clean
   with `-Wall -Wextra -Werror`, using hand-written stubs of the AIDL headers
   because the real ones exist only after a build.
@@ -286,17 +328,25 @@ PC-side checks without Android:
 Measured on AOPC on 2026-12-20 with the kernel and image of that day:
 
 ```
-adb shell dumpsys sensorservice     # 21 h/w sensors, 21 running
+adb shell dumpsys sensorservice     # the sensor list
 adb shell ls /sys/bus/iio/devices/   # iio:device0 -- the ALS
 adb logcat -d -s aopc_sensors       # "has an IIO device (als)" / "is modelled"
 ```
 
-- The framework reports 21 sensors: the reference phone's list, names, makers
-  and rates.
-- Values are live: the accelerometer reads `-0.04, 0.02, 9.80` (model jitter
-  around 9.80665), and light reads about 1765 lux from the ACPI ALS.
-- The HAL log says which raw sensors are real: the light has an IIO device
-  (`als`); the other four are modelled.
+- The 2026-12-20 measurement verified the framework list, names, makers and
+  rates of the then-current set; the source now defines 19 sensors (the
+  Samsung list in this page).
+- Values are live: the accelerometer read `-0.04, 0.02, 9.80` (model jitter
+  around 9.80665), and light read about 1765 lux from the ACPI ALS.
+- The HAL log says which raw sensors are real on the reference PC: the light
+  has an IIO device (`als`); the accelerometer, gyroscope and magnetometer are
+  modelled.
+- The 2026-12-31 83LC report loaded ISH firmware
+  (`intel/ish/ish_lnlm_53c4ffad_81ef44b8.bin`, 526,848 bytes, base version
+  5.8.0.7720) and still logged `aopc_sensors: the accelerometer is modelled:
+  the kernel has no IIO device for it` and `aopc_sensors: initialized, 19
+  sensors`. Kernel patch `0036` addresses the registration race; the result
+  is not yet measured.
 
 To re-measure after a change:
 
@@ -311,14 +361,15 @@ adb logcat -d -s aopc_sensors       # "is modelled" or "has an IIO device"
 
 ## Limitations
 
-- The HAL has been measured on AOPC: 21 sensors answered on 2026-12-20, with
-  values read from the framework's dump.
+- The HAL offers 19 sensors; the 2026-12-31 83LC report logged `initialized,
+  19 sensors`, and the 2026-12-20 reference-PC measurements verified the list
+  and values of the then-current set.
 - The values are not identical to the reference phone's. Names, makers, modes
-  and rates were copied; four of five raw sensors are modelled. The modelled
-  accelerometer reads 9.80–9.80665 against the reference phone's 9.78, with
-  0.05 jitter in both. The light is a real value from AOPC's own room, not the
-  reference phone's.
-- ACE's verdict is not known to be unchanged. Adding 21 sensors to a system
+  and rates were copied; on the reference PC three of the four raw sensors are
+  modelled (the ACPI light sensor is real). The modelled accelerometer reads
+  9.80–9.80665 against the reference phone's 9.78, with 0.05 jitter in both.
+  The light is a real value from AOPC's own room, not the reference phone's.
+- ACE's verdict is not known to be unchanged. Adding 19 sensors to a system
   that had none changes what anti-cheat reads; rounds need to be re-run
   (`docs/codm/README.md`).
 - A real HID IIO sensor on another laptop is untested for useful data. The
@@ -359,3 +410,46 @@ adb logcat -d -s aopc_sensors       # "is modelled" or "has an IIO device"
   undeclared one, which is skipped.
 - A sampling period of zero spins the loop. Every requested period is clamped
   to what the sensor claims and never below the framework's fastest rate.
+
+## ISH firmware on Intel Lunar Lake
+
+The built-in ISH loader (`drivers/hid/intel-ish-hid/ishtp/loader.c`) asks for a
+DMI-CRC-qualified filename first (`intel/ish/ish_lnlm_<vendor>_<family>_<name>_<sku>.bin`
+and shorter variants), then `ish_lnlm_<vendor>.bin`, and finally the generic
+`ish_lnlm.bin`. For the Yoga 9 2-in-1 14ILL10 (83LC) the loader requests
+`intel/ish/ish_lnlm_53c4ffad_81ef44b8.bin`. `tools/mkdisk.sh` packs every
+`intel/ish/ish_lnlm*` file from the build host's `/lib/firmware` into
+`gpufw.img` (dereferencing symlinks, so the `LENOVO/ish`, `HP/ish` and
+`dell/ish` targets travel under their requested names). `gpufw.img` is a
+generated cpio archive, not a fixed-size image: the 2026-12-31 build was about
+356 MiB and the 1 GiB ESP had about 619 MiB free, so the 526,848-byte blob
+fits without enlarging anything.
+
+The pinned linux-firmware has no 83LC-specific ISH blob; the generic
+`ish_lnlm.bin` is version 5.8.0.7716, and an 83LC report says that image fails
+to load (`cmd 2 failed 10`). The Windows driver for the 83LC extracts
+`ishS_SI_5.8.0.7727.bin` and `ishS_MEU_aligned.bin` (not redistributable). A
+2026-12-31 test boot with a separate initramfs containing the 526,848-byte
+Lenovo image confirmed the kernel loaded it:
+
+```
+ISH loader: load firmware: intel/ish/ish_lnlm_53c4ffad_81ef44b8.bin
+ISH loader: firmware loaded. size:526848
+ISH loader: FW base version: 5.8.0.7720
+ISH loader: FW project version: 1.0.6.12644
+```
+
+The same report still showed `the accelerometer is modelled: the kernel has no
+IIO device for it` and `initialized, 19 sensors`. The built-in ISH client
+registration race was the cause: `ishtp_cl_driver_register()` returned
+`-ENODEV` until firmware enumeration had added a client device, but the
+built-in `ish_hid_init()` runs at `late_initcall` before the asynchronous
+firmware load finishes, and nothing retried. Kernel patch `0036` removes the
+gate and registers the ISHTP bus at `subsys_initcall`, so the client driver
+registers before devices exist and binds when enumeration registers them.
+That fix has not yet been built or re-measured on the 83LC.
+
+To try a local drop-in, copy the extracted image to the build host as
+`/lib/firmware/intel/ish/ish_lnlm_53c4ffad_81ef44b8.bin` (or `.xz`), then
+rebuild the image with `./build.sh image`; the loader will pick it before the
+generic fallback.

@@ -25,18 +25,20 @@ patches/android/<manifest project path>/*.patch -> android_17/<same path>
 
 The rationale for each patch is in `patches/README.md`.
 
-- Kernel (24): virtio-gpu ABGR/XBGR acceptance, firmware_loader timeout of 5 s,
+- Kernel (25): virtio-gpu ABGR/XBGR acceptance, firmware_loader timeout of 5 s,
   nouveau headless-3D guard, SELinux permissive reporting, proc hardening, the
   file-syscall tracer, hidden x86 modules in app maps, the mt76 tracepoint class
   rename, path policy, the armed-app memory answer, the phone's release string,
-  and related fixes. Dropped originals are in `patches/linux-dropped-nouveau/`.
+  built-in ISHTP client registration before firmware enumeration, and related
+  fixes. Dropped originals are in `patches/linux-dropped-nouveau/`.
 - Graphics: mesa3d (13, on upstream 26.3.3), libdrm (1, AOSP Android build glue
   on upstream 2.4.134), and minigbm (6).
-- Framework: `frameworks/base` (35), `frameworks/native` (20), and bionic (4).
+- Framework: `frameworks/base` (36), `frameworks/native` (21), and bionic (4).
 - Other Android projects: `frameworks/libs/binary_translation` (7, Digitalis),
-  Launcher3 (7), Settings (4), hardware/interfaces (1, audio), system/core (1),
-  art (3), system/sepolicy (1), system/vold (1), build/release (1),
-  build/soong (3), build/make (1), cts (1), and
-  packages/modules/Connectivity (1).
+  Launcher3 (7), Settings (4), hardware/interfaces (1, audio), system/core (3),
+  system/fs/fs_mgr (1), art (3), system/sepolicy (1), system/vold (1),
+  build/release (1), build/soong (3), build/make (1), cts (1),
+  packages/modules/Connectivity (1), and packages/modules/ConfigInfrastructure
+  (1).
 
 The exact list for each project is in `patches/README.md`.

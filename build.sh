@@ -12,6 +12,7 @@
 #   ./build.sh android           build the AOSP target
 #   ./build.sh all               kernel then android
 #   ./build.sh image             assemble a bootable GPT disk image (.img + .zst)
+#   ./build.sh folder [ARGS]     assemble the folder-backed /AOPC tree (see --help)
 #   ./build.sh run               boot that image in QEMU/KVM as a generic PC
 #   ./build.sh test              boot it and report whether it came up cleanly
 #   ./build.sh usb [/dev/sdX]    write to a USB stick, keeping userdata (--wipe-data for a full write)
@@ -1079,6 +1080,10 @@ cmd_image() {
     exec "$X86_ROOT/tools/mkdisk.sh"
 }
 cmd_test()  { exec "$X86_ROOT/tools/test-vm.sh" "${@:2}" ; }
+cmd_folder() {
+    [[ -x "$X86_ROOT/out/grub/bin/grub-mkstandalone" ]]         || "$X86_ROOT/tools/build-grub.sh"
+    exec "$X86_ROOT/tools/mk-aopc-src.sh" "$@"
+}
 cmd_usb()   { exec "$X86_ROOT/tools/write-usb.sh" "${@:2}" ; }
 cmd_logs()  { exec "$X86_ROOT/tools/collect-logs.sh" "${@:2}" ; }
 cmd_run()   { exec "$X86_ROOT/tools/run-qemu.sh" "${@:2}" ; }
@@ -1097,6 +1102,7 @@ case "${1:-}" in
     android)       cmd_android ;;
     all)           cmd_all ;;
     image)         cmd_image ;;
+    folder)        cmd_folder "${@:2}" ;;
     test)          cmd_test "$@" ;;
     usb)           cmd_usb "$@" ;;
     logs)          cmd_logs "$@" ;;

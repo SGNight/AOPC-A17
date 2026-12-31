@@ -1,5 +1,5 @@
 From f331d62317adb9df401f8677b21fdcdc8312abd8 Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 10:46:48 +0530
 Subject: [PATCH] fs: the path policy's table holds 1024 rules
 

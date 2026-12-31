@@ -1,5 +1,5 @@
 From d849f9feb88ee02c585f4fab74ea572cef4fed9c Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Sat, 10 Oct 2026 21:55:37 +0530
 Subject: [PATCH] aopc_x86: mount foreign volumes read-only, never write off
  the boot disk

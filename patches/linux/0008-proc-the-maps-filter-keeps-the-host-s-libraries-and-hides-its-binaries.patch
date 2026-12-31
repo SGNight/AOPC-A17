@@ -1,5 +1,5 @@
 From 9cdb716597c4c407b91f1753b3e6e1feb3fa6f60 Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 15:42:19 +0530
 Subject: [PATCH] proc: the maps filter keeps the host's libraries and hides
  its binaries

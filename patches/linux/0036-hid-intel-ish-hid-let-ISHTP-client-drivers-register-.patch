@@ -1,0 +1,69 @@
+From 0c330e90eefac28c33cae08470b05c8c9455d6f0 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Thu, 31 Dec 2026 14:30:25 +0100
+Subject: [PATCH] hid: intel-ish-hid: let ISHTP client drivers register before
+ firmware loads
+
+The built-in ISH HID client is a late_initcall, but the firmware load is
+asynchronous and finishes later. ishtp_cl_driver_register() returned
+-ENODEV until the first client device appeared after firmware
+enumeration, so the built-in driver failed to register and was never
+retried: firmware loaded successfully on Lunar Lake, yet no IIO sensor
+device appeared.
+
+Remove the ready gate and let the bus match the driver when client
+devices are registered later, as other Linux buses do. Register the
+ISHTP bus at subsys_initcall so it precedes every built-in client
+driver; module builds still get module_init through the initcall macro.
+
+Fixes built-in ISH sensor enumeration on Lunar Lake (83LC Yoga 9).
+---
+ drivers/hid/intel-ish-hid/ishtp/bus.c | 10 ++--------
+ 1 file changed, 2 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/hid/intel-ish-hid/ishtp/bus.c b/drivers/hid/intel-ish-hid/ishtp/bus.c
+index 44db90ad5495..94667c6fcc02 100644
+--- a/drivers/hid/intel-ish-hid/ishtp/bus.c
++++ b/drivers/hid/intel-ish-hid/ishtp/bus.c
+@@ -22,7 +22,6 @@ MODULE_PARM_DESC(ishtp_use_dma, "Use DMA to send messages");
+ 
+ #define to_ishtp_cl_driver(d) container_of(d, struct ishtp_cl_driver, driver)
+ #define to_ishtp_cl_device(d) container_of(d, struct ishtp_cl_device, dev)
+-static bool ishtp_device_ready;
+ 
+ /**
+  * ishtp_recv() - process ishtp message
+@@ -463,8 +462,6 @@ static struct ishtp_cl_device *ishtp_bus_add_device(struct ishtp_device *dev,
+ 		return NULL;
+ 	}
+ 
+-	ishtp_device_ready = true;
+-
+ 	return device;
+ }
+ 
+@@ -490,14 +487,11 @@ static void ishtp_bus_remove_device(struct ishtp_cl_device *device)
+  * Once a client driver is probed, it created a client
+  * instance and registers with the bus.
+  *
+- * Return: Return value of driver_register or -ENODEV if not ready
++ * Return: Return value of driver_register
+  */
+ int ishtp_cl_driver_register(struct ishtp_cl_driver *driver,
+ 			     struct module *owner)
+ {
+-	if (!ishtp_device_ready)
+-		return -ENODEV;
+-
+ 	driver->driver.name = driver->name;
+ 	driver->driver.owner = owner;
+ 	driver->driver.bus = &ishtp_cl_bus_type;
+@@ -950,7 +944,7 @@ static void __exit ishtp_bus_unregister(void)
+ 	bus_unregister(&ishtp_cl_bus_type);
+ }
+ 
+-module_init(ishtp_bus_register);
++subsys_initcall(ishtp_bus_register);
+ module_exit(ishtp_bus_unregister);
+ 
+ MODULE_DESCRIPTION("ISHTP bus driver");

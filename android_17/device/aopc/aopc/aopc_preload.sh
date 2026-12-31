@@ -95,7 +95,13 @@ INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-120}"
 # The name is NOT "package_verifier_include_adb" -- that is the name a reader
 # would guess, and setting it does nothing (it is a different key entirely;
 # Settings.Global.PACKAGE_VERIFIER_INCLUDE_ADB is "verifier_verify_adb_installs").
-settings put global verifier_verify_adb_installs 0 2>/dev/null
+#
+# It is written AFTER wait_for_package_manager, not here: the settings service
+# is part of system_server, so before the package manager exists `settings put`
+# exits with "cmd: Can't find service settings" and the value never lands.
+# Measured on the port 2026-12-31 (boot 08:38): the write failed that way, the
+# setting was absent from settings_global.xml, and every preload install went
+# to Finsky's verifier and timed out after 10-12 s (nine apps, 114 s).
 
 # Wait for the package manager, and for user 0 to be unlocked.
 #
@@ -192,6 +198,14 @@ install_one() {
 # filter and every http(s) link opens a chooser. No-op where it was never
 # installed; the marker goes too, so nothing can resurrect it.
 if wait_for_package_manager; then
+    # The settings service is up now; keep the Play Store's verifier out of
+    # the adb/root installs below. Read the value back so a failure is visible.
+    if settings put global verifier_verify_adb_installs 0 2>/dev/null \
+            && [ "$(settings get global verifier_verify_adb_installs 2>/dev/null)" = "0" ]; then
+        log -t "$TAG" "install verification disabled for adb/root installs"
+    else
+        log -t "$TAG" "could not disable the install verifier: settings put failed"
+    fi
     log -t "$TAG" "preload: package manager is up, installing"
 else
     exit 0

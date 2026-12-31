@@ -1,0 +1,71 @@
+From 294cb098ff0f63cae45c5f2d5acf7dfb11b0cca7 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Thu, 31 Dec 2026 15:20:48 +0100
+Subject: [PATCH] aopc_x86: the rotation tile cycles the four rotations
+
+The Action Center's rotation tile reached the stock RotationLockTile, whose
+click only toggles rotation lock. With config_allowAllRotations false it
+snaps to natural rotation, so the tile never rotated the screen.
+
+Intercept that spec in the bridge and advance USER_ROTATION through
+0, 90, 180 and 270 on each click, locking that rotation through
+RotationPolicy. The stock tile behaves unchanged in the stock shade.
+
+Change-Id: Idc8aa163a92bc8dedaa1194232de44078d6ff48a
+---
+ .../com/android/systemui/qs/AopcQsBridge.kt   | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+index c8693060343dc..a89bf0abccaee 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/AopcQsBridge.kt
+@@ -20,8 +20,11 @@ import android.app.UiModeManager
+ import android.content.Context
+ import android.content.res.Configuration
+ import android.os.PowerManager
++import android.os.UserHandle
++import android.provider.Settings
+ import android.service.quicksettings.Tile
+ import android.util.Log
++import android.view.Surface
+ import com.android.systemui.CoreStartable
+ import com.android.systemui.dagger.SysUISingleton
+ import com.android.systemui.dagger.qualifiers.Application
+@@ -38,6 +41,7 @@ import com.android.systemui.qs.tiles.RotationLockTile
+ import com.android.systemui.qs.tiles.ScreenRecordTile
+ import com.android.systemui.qs.tiles.UiModeNightTile
+ import com.android.systemui.qs.tiles.WifiTile
++import com.android.systemui.rotation.RotationPolicyWrapper
+ import com.android.systemui.statusbar.policy.ConfigurationController
+ import com.aopc.systemui.actioncenter.QsHostBridge
+ import com.aopc.systemui.actioncenter.QsTileInfo
+@@ -61,6 +65,7 @@ class AopcQsBridge @Inject constructor(
+     private val qsHost: QSHost,
+     @param:Application private val context: Context,
+     private val configurationController: ConfigurationController,
++    private val rotationPolicy: RotationPolicyWrapper,
+ ) : QsHostBridge, CoreStartable, ConfigurationController.ConfigurationListener {
+ 
+     private val _tiles = MutableStateFlow(emptyList<QsTileInfo>())
+@@ -173,6 +178,20 @@ class AopcQsBridge @Inject constructor(
+                 publish()
+                 return
+             }
++            RotationLockTile.TILE_SPEC -> {
++                // The stock tile only toggles rotation lock, and with all rotations disabled it
++                // snaps back to natural rotation. Cycle the four user rotations instead.
++                val current =
++                    Settings.System.getIntForUser(
++                        context.contentResolver,
++                        Settings.System.USER_ROTATION,
++                        Surface.ROTATION_0,
++                        UserHandle.USER_CURRENT,
++                    )
++                val next = (current + 1).mod(4)
++                rotationPolicy.setRotationLockAtAngle(true, next, "AopcQsBridge")
++                return
++            }
+         }
+         val tile =
+             synchronized(lock) {

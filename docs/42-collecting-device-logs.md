@@ -17,21 +17,48 @@ is the only evidence.
 
 ## Log files AOPC writes
 
-AOPC collects logs on every boot into two directories as plain text.
+AOPC collects logs as plain text. Every boot writes the staged record to
+`/data/local/tmp/bootlogs/` via init's `BOOTLOG` stage markers and
+`/system/etc/boot_log.sh`; the previous boot's directory is kept as
+`/data/local/tmp/bootlogs.prev/`. The older continuous collectors remain gated
+behind `androidboot.aopc_logs=1` (Verbose Boot in the GRUB submenu).
 
 | File | Location | Contents |
 |---|---|---|
+| `bootlogs/` | `/data/local/tmp/bootlogs/` | Staged kernel/logcat record from the last boot (below) |
+| `bootlogs.prev/` | `/data/local/tmp/bootlogs.prev/` | Previous boot's staged record |
 | `kmsg.txt` | `/data/local/tmp/kmsg.txt` | Hardware inventory: PCI and USB hardware with bound drivers, input hardware, sound cards, backlight, power supply. Not the kernel log; see below |
 | `kmsg.prev.txt` | `/data/local/tmp/kmsg.prev.txt` | Previous boot's inventory |
-| `bootlog.txt` | `/data/local/tmp/bootlog.txt` | logcat stream, all buffers |
-| `bootlog.prev.txt` | `/data/local/tmp/bootlog.prev.txt` | Previous boot's logcat |
-| `bootlog.1.txt` | `/data/local/tmp/bootlog.1.txt` | Rotation copy of `bootlog.txt` after it passes the cap |
+| `bootlog.txt` | `/data/local/tmp/bootlog.txt` | Legacy logcat stream, all buffers; only with `androidboot.aopc_logs=1` |
+| `bootlog.prev.txt` | `/data/local/tmp/bootlog.prev.txt` | Previous boot's legacy logcat |
+| `bootlog.1.txt` | `/data/local/tmp/bootlog.1.txt` | Rotation copy of legacy `bootlog.txt` after it passes the cap |
 | `props.txt` | `/data/local/tmp/props.txt` | GPU, Mesa and init state |
 | `aopc_install.log` | `/data/local/tmp/aopc_install.log` | Sideload install transcript |
-| `kmsg.txt` (vendor) | `/data/vendor/pc/kmsg.txt` | `/dev/kmsg` stream, written by `vendor_shell` |
+| `kmsg.txt` (vendor) | `/data/vendor/pc/kmsg.txt` | Legacy `/dev/kmsg` stream, written by `vendor_shell`; only with `androidboot.aopc_logs=1` |
 | `pstore.txt` | `/data/vendor/pc/pstore.txt` | Kernel panics, written on every boot |
 | `screencap.png` | `/data/local/tmp/screencap.png` | Screen capture |
 | `aopc-seed/` | `/data/local/tmp/aopc-seed/` | First-boot seed markers |
+
+Inside `/data/local/tmp/bootlogs/`:
+
+| File | Contents |
+|---|---|
+| `dmesg_full_early.txt` | Kernel ring buffer copied at `post-fs-data`, covering every stage before `/data` was writable |
+| `dmesg_<stage>.txt` | Early stages split out at `BOOTLOG end <stage>` markers (`early-init`, `init`, `early-fs`, `fs`, `post-fs`, `late-fs`), then cumulative snapshots at `post-fs-data`, `zygote-start`, `early-boot`, `boot`, `boot_completed` |
+| `kmsg_stream.txt`, `.1`-`.4` | `/dev/kmsg` stream from `post-fs-data` until `boot_completed`, rotated in 8192-record chunks (at most about 40 MiB) |
+| `logcat_stream.txt`, `.1`-`.4` | Continuous logcat, all buffers, rotated in 8 MiB chunks (at most 40 MiB); stops at `boot_completed` |
+| `logcat_<stage>.txt`, `getprop_<stage>.txt`, `ps_<stage>.txt` | Cumulative snapshots at `post-fs-data`, `zygote-start`, `early-boot`, `boot`, `boot_completed` |
+| `pstore_*.txt` | Copies of any `/sys/fs/pstore/*` entries present at `post-fs-data` |
+
+Init writes one `BOOTLOG end <stage>` record to `/dev/kmsg` at the end of each
+stage on every boot. At `post-fs-data`, the first stage where both
+`/data` and `/system/bin/sh` are available, `boot_log.sh setup` copies the
+kernel ring buffer and starts `bootlog_follow`; the service runs at background
+CPU priority with idle I/O priority (init `priority 19`, `ioprio idle 7`; logcat
+also sets itself to the background scheduling policy) and is stopped at
+`sys.boot_completed=1`. If a boot wedges before `post-fs-data`, nothing is
+written to `/data` because `/data` is not available yet; the kernel ring buffer
+still has the evidence if a panic captured it in pstore.
 
 Two more locations:
 
@@ -40,28 +67,30 @@ Two more locations:
 | Native crash tombstones | `/data/tombstones/` |
 | Game's own log (XOR 0x73) | `/storage/emulated/0/Android/data/<pkg>/cache/Cache/Log/` |
 
-The logcat file is capped at 100 MiB. The collector writes about 109 lines per
-second, so an uncapped file fills the userdata partition: on 2026-12-20 it
-reached 93% full, with 4.7 GB for one boot and 8.4 GB for the previous boot.
-A full partition is a broken system: the package manager refuses to stage
-anything (`Requested internal only, but not enough space`), and nothing can be
-installed until logs are cleared by hand. The collector now rotates
+The legacy `bootlog.txt` collector is capped at 100 MiB. It writes about 109
+lines per second, so an uncapped file fills the userdata partition: on
+2026-12-20 it reached 93% full, with 4.7 GB for one boot and 8.4 GB for the
+previous boot. A full partition is a broken system: the package manager refuses
+to stage anything (`Requested internal only, but not enough space`), and nothing
+can be installed until logs are cleared by hand. The legacy collector rotates
 `bootlog.txt` to `bootlog.1.txt` after the cap, trims that copy and the previous
 boot's log to the same cap, and checks the size every second. A slower check
 overshot the cap by 600 MB against a log being written at 40 MB/s.
 `AOPC_LOG_MAX_BYTES` changes the cap.
 
-`kmsg.txt` is not the kernel log. The kernel ring buffer is restricted:
-`dmesg_restrict=1` puts both `syslog(2)` and `/dev/kmsg` behind `CAP_SYSLOG`,
-and the shell that writes the file has no capabilities. The file ends with
-`=== kernel log follows ===` and
+`kmsg.txt` under `/data/local/tmp` is not the kernel log. The kernel ring buffer
+is restricted: `dmesg_restrict=1` puts both `syslog(2)` and `/dev/kmsg` behind
+`CAP_SYSLOG`, and the shell that writes the file has no capabilities. The file
+ends with `=== kernel log follows ===` and
 `=== /dev/kmsg unreadable (dmesg_restrict, needs CAP_SYSLOG) ===`, and carries
 the hardware inventory instead, because sysfs needs no capability and answers
 the hardware questions. Read the kernel's messages with `dmesg` as root
-(`su 0 sh -c 'dmesg'`); the `/dev/kmsg` stream written as `vendor_shell` is in
-`/data/vendor/pc/kmsg.txt`.
+(`su 0 sh -c 'dmesg'`); the boot record is in `bootlogs/dmesg_*.txt` and
+`bootlogs/kmsg_stream.txt`, and the legacy `/dev/kmsg` stream written as
+`vendor_shell` is in `/data/vendor/pc/kmsg.txt`.
 
-Read the kernel log and `bootlog.txt` together. init's messages are split
+Read the kernel log and logcat together (`bootlogs/dmesg_*`,
+`bootlogs/kmsg_stream.txt`, `bootlogs/logcat_*`). init's messages are split
 across two streams: the kernel side early, the logd side after logd starts, so
 a message is often split between them.
 
@@ -141,26 +170,23 @@ back as the shell user after every reboot. Run `adb root` first; then
 1. finds the disk by partition label rather than index (the userdata
    partition is labelled `userdata`);
 2. mounts it read-only (`sudo mount -o ro`), writing nothing to the disk;
-3. copies the logs into `out/hw-logs/<YYYYMMDD-HHMMSS>/`;
-4. prints a summary: DRM driver that bound, firmware errors, `/dev/dri` nodes,
-   the three GPU choices side by side, network lines, and a histogram of
-   interesting errors.
+3. copies the logs, including `bootlogs/` and `bootlogs.prev/`, into
+   `out/hw-logs/<YYYYMMDD-HHMMSS>/`;
+4. prints a summary from `bootlogs/` when present (otherwise the legacy
+   `bootlog.txt`/`kmsg.txt`): DRM driver that bound, firmware errors,
+   `/dev/dri` nodes, the three GPU choices side by side, network lines, and a
+   histogram of interesting errors.
 
 ```sh
 ./build.sh logs                 # auto-detect
 ./build.sh logs /dev/sdX        # or name it
 ```
 
-Two current limitations:
-
-- It does not copy `pstore.txt`, even though `/data/vendor/pc` is one of the
-  directories it checks. After a kernel panic, copy it manually:
-  `sudo mount -o ro /dev/sdX5 /mnt`, then read `/mnt/vendor/pc/pstore.txt`.
-- `/data/local/tmp/kmsg.txt` shadows `/data/vendor/pc/kmsg.txt`: the script
-  takes the first match and stops, so the `/dev/kmsg` stream file is not copied
-  when the `local/tmp` inventory exists. The two files differ (inventory vs
-  stream); copy both by hand if needed, and read the kernel log with `dmesg`
-  as root.
+`bootlogs/` and `bootlogs.prev/` are copied whole when present (at most about
+40 MiB of rotated logcat per boot, plus the stage snapshots). With the same
+`androidboot.aopc_logs=1` flag, the legacy `/data/local/tmp/kmsg.txt`
+inventory shadows `/data/vendor/pc/kmsg.txt`; the kernel stream is in
+`bootlogs/kmsg_stream.txt`.
 
 ### Moving the disk
 
@@ -197,7 +223,9 @@ and are distinguished by the log.
 ### `system_server` crash loop
 
 The signature is a repeating `FATAL EXCEPTION IN SYSTEM PROCESS` in
-`/data/local/tmp/bootlog.txt`, with the cause above it.
+`bootlogs/logcat_boot_completed.txt` or `bootlogs/logcat_stream.txt` (legacy
+`/data/local/tmp/bootlog.txt` when `androidboot.aopc_logs=1`), with the cause
+above it.
 
 When it is the platform cause, `PackageParser` refuses every APEX:
 "Requires development platform Baklava but this is a release platform".
@@ -257,13 +285,18 @@ boot had 7 and 5+ respectively.
    (0400), matching a phone.
 10. SELinux is permissive, so `avc: denied` lines are noise: thousands appear
     at loglevel=7, which makes the verbose GRUB entry look hung.
-11. The boot trigger that starts the collectors does not reliably fire. Five
-    consecutive boots on the AMD workstation produced an empty
-    `/data/vendor/pc` and an empty `/data/local/tmp`. The collectors also start
-    from `post-fs-data`, but an empty log directory is not a clean boot.
-12. Continuous log capture is off unless `androidboot.aopc_logs=1`, and it is
-    not free: it writes about 109 lines per second, and a 98% drop in missed
-    frames was caused by the logging, not the GPU.
+11. The old `on boot` trigger for the legacy collectors did not reliably fire;
+    five consecutive boots on the AMD workstation produced an empty
+    `/data/vendor/pc` and an empty `/data/local/tmp`, so they moved to
+    `post-fs-data`. The staged `bootlogs/` record also starts at `post-fs-data`
+    on every boot; a missing `bootlogs/` means that stage was never reached.
+    An empty log directory is not a clean boot.
+12. The legacy continuous log capture is off unless `androidboot.aopc_logs=1`,
+    and it is not free: it writes about 109 lines per second, and a 98% drop in
+    missed frames was caused by the logging, not the GPU. The staged
+    `bootlog_follow` (background CPU and idle I/O priority, stopped at
+    `boot_completed`) runs on every boot; the legacy collectors run only on
+    Verbose Boot.
 13. A missing log is not a clean log. A log that does not exist means the game
     never wrote one.
 14. Game artifacts survive `pm clear`: it removes the app's data directory but
@@ -275,9 +308,12 @@ boot had 7 and 5+ respectively.
 
 ## What to attach to a bug report
 
-The command and its output, not a pruned path. The minimum useful set is the
-`kmsg.txt` and `bootlog.txt` pair from one boot, `pstore.txt` if the kernel
-panicked, and the reader verdicts:
+The command and its output, not a pruned path. Attach the `bootlogs/`
+directory (or its `dmesg_full_early.txt`, `kmsg_stream.txt`,
+`logcat_stream.txt` and stage snapshots) plus `bootlogs.prev/` if the current
+boot is a retry, `pstore_*.txt` or `pstore.txt` if the kernel panicked, and the
+reader verdicts. On Verbose Boot also include the legacy `kmsg.txt`/`bootlog.txt`
+pair when present.
 
 ```sh
 ./build.sh logs                          # or the live route

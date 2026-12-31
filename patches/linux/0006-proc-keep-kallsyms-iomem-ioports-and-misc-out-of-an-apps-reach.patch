@@ -1,5 +1,5 @@
 From a00fcf10573fa1b3dbde883ffb3759c5dc8b88df Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Sat, 31 Oct 2026 17:15:16 +0530
 Subject: [PATCH] proc: keep kallsyms, iomem, ioports and misc out of an app's
  reach

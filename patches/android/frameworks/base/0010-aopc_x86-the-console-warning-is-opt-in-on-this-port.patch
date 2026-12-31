@@ -1,5 +1,5 @@
 From 443aef500e665cfe73adc68177d2b709c3474c41 Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Sat, 31 Oct 2026 09:03:30 +0530
 Subject: [PATCH] aopc_x86: the console warning is opt-in on this port
 

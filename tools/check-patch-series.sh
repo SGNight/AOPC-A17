@@ -174,6 +174,7 @@ run_series release   "android_17/build/release"             "patches/android/bui
 run_series make      "android_17/build/make"                "patches/android/build/make"
 run_series sepolicy  "android_17/system/sepolicy"           "patches/android/system/sepolicy"
 run_series core      "android_17/system/core"               "patches/android/system/core"
+run_series fs_mgr    "android_17/system/fs/fs_mgr"         "patches/android/system/fs/fs_mgr"
 run_series btrans    "android_17/frameworks/libs/binary_translation" "patches/android/frameworks/libs/binary_translation"
 run_series vold      "android_17/system/vold"               "patches/android/system/vold"
 run_series art       "android_17/art"                       "patches/android/art"
@@ -181,6 +182,7 @@ run_series hwif      "android_17/hardware/interfaces"       "patches/android/har
 run_series launcher3 "android_17/packages/apps/Launcher3"   "patches/android/packages/apps/Launcher3"
 run_series settings  "android_17/packages/apps/Settings"    "patches/android/packages/apps/Settings"
 run_series conn      "android_17/packages/modules/Connectivity" "patches/android/packages/modules/Connectivity"
+run_series configinfra "android_17/packages/modules/ConfigInfrastructure" "patches/android/packages/modules/ConfigInfrastructure"
 run_series cts      "android_17/cts"                       "patches/android/cts"
 run_series minigbm   "android_17/external/minigbm"          "patches/android/external/minigbm"
 

@@ -1,5 +1,5 @@
 From 766c5805224142c5b32e1c5e9d2c0952f63d16aa Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Mon, 26 Oct 2026 08:58:32 +0530
 Subject: [PATCH] aopc_x86: the macOS-style lock screen, and how to unlock it
 

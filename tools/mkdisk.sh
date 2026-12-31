@@ -263,7 +263,22 @@ HW_FW_DIRS="${HW_FW_DIRS:-rtw88 rtw89 rtlwifi mediatek ath10k ath11k ath12k ath9
 #
 # intel/ibt-* is Intel Bluetooth. It is globbed rather than taking all of
 # intel/, because that directory is 57 MB of which 26 MB is camera (ipu, vsc),
-# audio (sof) and ISH firmware this image has no driver for.
+# audio (sof) and other ISH generations this image does not need.
+#
+# intel/ish/ish_lnlm* is the Lunar Lake ISH firmware: the generic image and
+# every vendor/name/sku variant the host's linux-firmware provides under the
+# names the loader's DMI CRC patterns request (ishtp/loader.c). It must be in
+# the initrd: ISH is built in and probes before /vendor is mounted. Compressed
+# .xz/.zst are read directly through CONFIG_FW_LOADER_COMPRESS_{XZ,ZSTD}.
+# The flat top-level iwlwifi-* globs are symlinks into intel/iwlwifi/ on the
+# host.  Keep them as symlinks: the intel/iwlwifi directory is already in the
+# archive, and dereferencing them duplicated 95 MB of already-xz'd firmware
+# in gpufw.img (measured 2026-12-31: the zst image grew from 2.08 GB to
+# 2.19 GB).
+#
+# intel/ish/ish_lnlm* is the exception: those vendor variants are symlinks into
+# ../../LENOVO/ish (and HP/ and dell/), which are not in the archive, so they
+# are copied dereferenced in their own block below.
 HW_FW_GLOBS="${HW_FW_GLOBS:-regulatory.db regulatory.db.p7s iwlwifi-*.ucode* iwlwifi-*.pnvm* intel/ibt-* htc_9271.fw* htc_7010.fw* ath3k-1.fw* carl9170-1.fw* ar5523.bin*}"
 
 # nouveau.modeset is now passed EXPLICITLY, and defaults to on.
@@ -359,7 +374,7 @@ AMDGPU_ARG="amdgpu.dcdebugmask=0x410 amdgpu.runpm=0"
 # there is a Vulkan driver and native GL where there is not.
 #
 # Set VULKAN_HAL=none to put the "Default Vulkan" entry on OpenGL ES, the
-# way the old "A/B: GLES3 on AMD dGPU" entry did.
+# way the old "A/B: GLES3 on the discrete GPU" entry did.
 VULKAN_HAL_ARG="androidboot.vulkan_hal=intel"
 [ "${VULKAN_HAL:-}" = "none" ] && \
     VULKAN_HAL_ARG="androidboot.vulkan_hal=none androidboot.aopc_mesa_renderer=none"
@@ -556,6 +571,21 @@ for g in $HW_FW_GLOBS; do
     ok "$g: $matches files, $(du -shc --apparent-size "${files[@]}" | tail -1 | cut -f1)"
 done
 
+# The Lunar Lake ISH variants: dereference their symlinks into the vendor
+# directories that are not in the archive.
+shopt -s nullglob
+# shellcheck disable=SC2206
+ish_files=( $GPU_FW_SRC/intel/ish/ish_lnlm* )
+shopt -u nullglob
+if (( ${#ish_files[@]} > 0 )); then
+    mkdir -p "$FWROOT/lib/firmware/intel/ish"
+    cp -aL "${ish_files[@]}" "$FWROOT/lib/firmware/intel/ish/"
+    FW_COUNT=$(( FW_COUNT + ${#ish_files[@]} ))
+    ok "intel/ish/ish_lnlm*: ${#ish_files[@]} files, $(du -shc --apparent-size -L "${ish_files[@]}" | tail -1 | cut -f1)"
+else
+    warn "no firmware matching intel/ish/ish_lnlm* -- Intel ISH will probe and fail"
+fi
+
 if (( FW_COUNT > 0 )); then
     # -H newc is the only format the kernel's initramfs unpacker accepts.
     ( cd "$FWROOT" && find . -print0 | cpio --null -o -H newc --quiet ) > "$WORK/gpufw.img"
@@ -567,6 +597,11 @@ else
     GPUFW_INITRD=""
 fi
 
+# Folder-boot packaging reuses this firmware build without assembling a disk.
+if [[ "${GPUFW_ONLY:-0}" = "1" ]]; then
+    ok "GPU firmware ready: $WORK/gpufw.img"
+    exit 0
+fi
 
 info "building standalone GRUB EFI image"
 # The DEFAULT is entry 0, the default Vulkan one.
@@ -592,20 +627,19 @@ info "building standalone GRUB EFI image"
 # log capture write the kernel log.
 # KERNEL_EXTRA_ARGS appends to every entry.
 #
-# The four entries, in order:
+# The three entries, in order:
 #
-#   0  AOPC (Default Vulkan)   Vulkan (ANV, NVK or RADV), native GLES
-#   1  AOPC (OpenGL)           OpenGL ES on the discrete AMD card, no Vulkan
-#   2  AOPC (Nvidia GPU)       the discrete NVIDIA card (nouveau, NVK)
-#   3  AOPC (AMD GPU)          the discrete AMD card (radeonsi, RADV)
+#   0  AOPC (Default Vulkan)     Vulkan (ANV, NVK or RADV), native GLES
+#   1  AOPC (OpenGL)             OpenGL ES on the card's own driver, no Vulkan
+#   2  AOPC (AMD/Nvidia GPU)     render offload onto the discrete AMD or NVIDIA card
 #
 # Each of them opens a submenu with the same two items, "Normal Boot"
 # (loglevel=4) and "Verbose Boot" (loglevel=7).
 #
-# GRUB_DEFAULT still overrides the default: GRUB_DEFAULT=3 for the AMD card,
-# GRUB_DEFAULT=0 for the default one.
+# GRUB_DEFAULT still overrides the default: GRUB_DEFAULT=2 for the discrete
+# GPU entry, GRUB_DEFAULT=0 for the default one.
 #
-# GRUB_TIMEOUT defaults to 20 so there is time to read the four entries and pick
+# GRUB_TIMEOUT defaults to 5 so there is time to read the three entries and pick
 # one before the default boots.
 # Minimal kernel command line shared by every entry. Static flags
 # (dmesg_restrict, proc_mem.force_override, log_buf_len, ibt=off,
@@ -672,14 +706,14 @@ submenu "AOPC (OpenGL)" --class aopc {
     }
 }
 
-submenu "AOPC (dGPU Offload)" --class aopc {
+submenu "AOPC (AMD/Nvidia GPU)" --class aopc {
     menuentry "Normal Boot" --class aopc {
-        echo "Starting AOPC (dGPU Offload) ..."
+        echo "Starting AOPC (AMD/Nvidia GPU) ..."
         linux  /bzImage ${COMMON_ARGS} androidboot.fstab_suffix=${FSTAB_SUFFIX} androidboot.aopc_render_gpu=offload loglevel=4
         initrd /ramdisk.img${GPUFW_INITRD}
     }
     menuentry "Verbose Boot" --class aopc {
-        echo "Starting AOPC (dGPU Offload, verbose) ..."
+        echo "Starting AOPC (AMD/Nvidia GPU, verbose) ..."
         linux  /bzImage ${COMMON_ARGS} androidboot.fstab_suffix=${FSTAB_SUFFIX} androidboot.aopc_render_gpu=offload ${VERBOSE_ARGS}
         initrd /ramdisk.img${GPUFW_INITRD}
     }

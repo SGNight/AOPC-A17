@@ -10,7 +10,7 @@ app references, measurements, and troubleshooting notes. The scripts in the
 repository (`build.sh`, `tools/*.sh`) are the executable source of truth; if a
 page disagrees with a script, the script is correct.
 
-Current versions: Android 17 r2, Linux kernel v7.3.11 with 24 patches, Mesa
+Current versions: Android 17 r2, Linux kernel v7.3.11 with 25 patches, Mesa
 26.3.3, KernelSU built in. ADB runs over TCP at port 33445; the PC's address
 changes under DHCP, so use `tools/port-device.sh` instead of hard-coding it.
 

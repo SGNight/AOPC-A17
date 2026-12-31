@@ -471,6 +471,12 @@ PRODUCT_PRODUCT_PROPERTIES += \
 PRODUCT_PRODUCT_PROPERTIES += \
     ro.vendor.api_level=202604
 
+# aconfigd rewrites boot flag copies after writing local_overrides.pb; make
+# each copy a synced temp-file rename so an unclean shutdown cannot leave a
+# zero-length boot file that panics ART/uprobestats before aconfigd heals it.
+PRODUCT_PRODUCT_PROPERTIES += \
+    ro.aconfigd.boot_file_copy_fsync_enabled=on
+
 # Keyboard-and-mouse machine: tablet characteristics give a sane default UI
 # without the phone-specific telephony assumptions.
 PRODUCT_CHARACTERISTICS := tablet

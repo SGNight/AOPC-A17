@@ -1,0 +1,129 @@
+From b8092d5f38652ef428fc1c9477166b9e78531621 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Thu, 31 Dec 2026 22:53:46 +1030
+Subject: [PATCH] aopc: a mouse drag moves the tap, and the tap ends where the
+ drag stopped
+
+A click on a blind-to-the-mouse app is a tap injected under the tablet's
+touch screen, but a press that held and moved stayed a tap at the press
+point: the dispatcher consumed the DOWN, BUTTON_PRESS, BUTTON_RELEASE and
+UP, and let the MOVE events through as mouse movement the app cannot see.
+Angry Birds 2's slingshot needs press, hold and drag, so the touch has to
+follow the pointer while the primary button is down.
+
+A MOVE during the tap now updates the tap point and injects an
+ACTION_MOVE with the same downTime, and the UP lands at the last point.
+Movement with the button up, and hover, are still the player's mouse.
+
+Change-Id: I1f3fc5b4c1d7d6727bc801b3f2829288a549c603
+---
+ .../dispatcher/InputDispatcher.cpp            | 48 +++++++++++++++----
+ .../inputflinger/dispatcher/InputDispatcher.h |  6 +--
+ 2 files changed, 41 insertions(+), 13 deletions(-)
+
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index fdd0a9f8c15..fd87e4a354d 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -5457,9 +5457,11 @@ bool InputDispatcher::injectGameKeyMapperEvent(const MotionEvent& event) {
+  * <p>So the click is a tap, and the tap is injected under the port's own touch screen -- the
+  * tablet's panel -- so the app sees the tap from the device it believes it has.
+  *
+- * <p>Only the click is a tap. The mouse's movement is how the player looks around, and a
+- * movement that arrives as a touch is a drag on the screen, which the game would read as a
+- * swipe and not as a look.
++ * <p>Movement without a button is the player's own mouse movement, and it stays a mouse
++ * movement: it is how the player looks around, and a movement that arrives as a touch is a
++ * drag on the screen, which the game would read as a swipe and not as a look. Movement while
++ * the primary button is held is the click's drag, so it moves the touch with the pointer --
++ * a press, hold and drag is a sling or a slider, not a tap frozen at one point.
+  *
+  * <p>The switch is the blindfold: the app that cannot see the mouse is the app whose clicks
+  * are taps. The property is read the way the app reads it, under the port's own name
+@@ -5472,19 +5474,26 @@ bool InputDispatcher::injectGameKeyMapperEvent(const MotionEvent& event) {
+  */
+ bool InputDispatcher::aopcMouseTap(const NotifyMotionArgs& args, const std::string& underPackage,
+                                    int32_t underUid) {
+-    // Only the mouse, and only on the display the panel is on: the panel is the built-in
+-    // screen, and a click on another display has no panel to land on.
++    // Only the mouse. A click starts only on the display the panel is on: the panel is the
++    // built-in screen, and a click on another display has no panel to land on. Once a
++    // click has started, its events must still be handled if the pointer crosses to another
++    // display, or the injected touch is never lifted.
+     //
+     // The touchpad's own taps are the desktop's: they are a gesture on the desk and not a
+     // click on the screen, and the port's rule is about the screen.
+     if (!isFromSource(args.source, AINPUT_SOURCE_CLASS_POINTER) ||
+         isFromSource(args.source, AINPUT_SOURCE_TOUCHSCREEN) ||
+-        isFromSource(args.source, AINPUT_SOURCE_TOUCHPAD) ||
+-        args.displayId != ui::LogicalDisplayId::DEFAULT) {
++        isFromSource(args.source, AINPUT_SOURCE_TOUCHPAD)) {
++        return false;
++    }
++    if (args.displayId != ui::LogicalDisplayId::DEFAULT && !mAopcClickOurs) {
+         return false;
+     }
+     const int32_t action = args.action & AMOTION_EVENT_ACTION_MASK;
+     if (action == AMOTION_EVENT_ACTION_DOWN) {
++        if (args.displayId != ui::LogicalDisplayId::DEFAULT) {
++            return false;
++        }
+         // A click that never ended -- the mouse was taken away -- leaves the flags up, and
+         // the click that starts here is a new one.
+         if (mAopcClickOurs) {
+@@ -5543,8 +5552,8 @@ bool InputDispatcher::aopcMouseTap(const NotifyMotionArgs& args, const std::stri
+     if (action == AMOTION_EVENT_ACTION_UP) {
+         if (mAopcTapDown) {
+             mAopcTapDown = false;
+-            // The tap ends where it began: a tap does not move, and the pointer may have
+-            // drifted while the button was down.
++            // The tap ends where the pointer last was: a click that dragged moves the
++            // touch with it, and a click that did not drag stays where it began.
+             aopcInjectTap(AMOTION_EVENT_ACTION_UP, mAopcTapX, mAopcTapY, mAopcTapDownTime,
+                           args.eventTime);
+         }
+@@ -5571,7 +5580,26 @@ bool InputDispatcher::aopcMouseTap(const NotifyMotionArgs& args, const std::stri
+         }
+         return true;
+     }
+-    // The movement and the hover that follow the click are the player's own, and they are
++    // A move while the tap is down is a drag: the touch follows the pointer, so a press,
++    // hold and move on a blind app drags instead of tapping a single point. The move is
++    // consumed so the original mouse move does not arrive as a second event.
++    if (action == AMOTION_EVENT_ACTION_MOVE) {
++        if (!mAopcTapDown) {
++            // No tap is in flight: the move is the player's own mouse movement.
++            return false;
++        }
++        if (args.displayId != ui::LogicalDisplayId::DEFAULT) {
++            // The pointer left the panel's display mid-drag. The touch stays at its last
++            // point on the panel, and the release still ends both the touch and the click.
++            return true;
++        }
++        mAopcTapX = args.xCursorPosition;
++        mAopcTapY = args.yCursorPosition;
++        aopcInjectTap(AMOTION_EVENT_ACTION_MOVE, mAopcTapX, mAopcTapY, mAopcTapDownTime,
++                      args.eventTime);
++        return true;
++    }
++    // The hover and any movement without the button are the player's own, and they are
+     // not part of the click: they reach the app as they are.
+     return false;
+ }
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+index c3d49f375bd..f9e3a9f720a 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -691,9 +691,9 @@ private:
+     // the app does not answer.
+     //
+     // So the click is a tap. The tap is injected under the port's own touch screen -- the
+-    // tablet's panel -- so the app sees the tap from the device it believes it has. Only
+-    // the click is a tap: the mouse's movement is how the player looks around, and a
+-    // movement that arrives as a touch is a drag on the screen.
++    // tablet's panel -- so the app sees the tap from the device it believes it has. Mouse
++    // movement with the button up is how the player looks around; movement with the button
++    // held moves the tap with the pointer, so a press, hold and drag is a drag.
+     //
+     // The blindfold is the switch. The property is the port's own statement that an app
+     // cannot see the mouse, and it is named after the app's uid:

@@ -1,5 +1,5 @@
 From 05196dd99d170b899fb8b82d7373bcbc6a8971d2 Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 13:58:15 +0530
 Subject: [PATCH] trace: an opt-in tracer for the file syscalls an app makes
 

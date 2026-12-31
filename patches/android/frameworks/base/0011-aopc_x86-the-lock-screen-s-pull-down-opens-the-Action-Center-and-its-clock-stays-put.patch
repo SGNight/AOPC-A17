@@ -1,5 +1,5 @@
 From 88baa31dede2c1a6f16ec39f24fa6264482b0ded Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Sat, 31 Oct 2026 10:19:52 +0530
 Subject: [PATCH] aopc_x86: the lock screen's pull-down opens the Action
  Center, and its clock stays put

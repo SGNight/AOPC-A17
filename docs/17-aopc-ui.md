@@ -217,7 +217,10 @@ theme, alarm, cast, and reduce brightness. DND and music mute are local shell
 controls (`QsTileStore`/`QsController`) using system broadcasts for state.
 Battery saver and dark theme are handled by the bridge directly where stock
 tile policies would otherwise make them unavailable on this always-on AC
-machine.
+machine. The rotation tile is intercepted the same way: instead of the stock
+lock toggle, each click locks `USER_ROTATION` to the next quarter turn
+(0→1→2→3→0), which the framework rotates with its standard display-change
+transition.
 
 The grid has three tiles per row, grows upward above the brightness slider, and
 can be edited with the pencil. Pins persist in `aopc_ui_shortcuts`/`pinned_specs`
@@ -313,6 +316,7 @@ Key framework patches under `patches/android/frameworks/base/`:
 | `0020` | Adds the white vector-pointer fill used by dark cursor mode |
 | `0024` | Audited UI patch set and display naming fixes |
 | `0035` | Adds the alarm tile to the catalogue |
+| `0036` | Makes the rotation tile cycle the four user rotations |
 
 AOPC side: `device/aopc/aopc_ui_overlay/` defines `AopcLauncherOverlay`;
 `device/aopc/aopc_statusbar_overlay/` defines `AopcStatusBarOverlay`.

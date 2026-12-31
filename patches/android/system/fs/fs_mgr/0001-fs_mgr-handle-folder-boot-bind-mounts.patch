@@ -1,0 +1,46 @@
+From 10c1bd1997b9d9c6fdfc33b51367da9a118c7d3d Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Wed, 30 Dec 2026 20:34:35 -0800
+Subject: [PATCH] fs_mgr: handle folder-boot bind mounts
+
+AOPC folder boot binds /metadata and /data to directories on the SRC ext4 filesystem. Skip block-device checks for MS_BIND entries, and skip a /data entry whose mount point is already mounted so mount_all --late does not wait 20s for the missing /dev/block/by-name/userdata partition.
+
+Change-Id: I7a12a14c3a7e604666bcc7426e539d19b56dd558
+---
+ fs_mgr.cpp | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/fs_mgr.cpp b/fs_mgr.cpp
+index 506b69ad..a8c7e4c9 100644
+--- a/fs_mgr.cpp
++++ b/fs_mgr.cpp
+@@ -769,7 +769,7 @@ static void SetReadAheadSize(const std::string& entry_block_device, off64_t size
+ //
+ static bool check_if_preventative_fsck_needed(const FstabEntry& entry) {
+     const char* flag_file = "/metadata/vold/preventative_fsck";
+-    if (entry.mount_point != "/data") return false;
++    if (entry.mount_point != "/data" || (entry.flags & MS_BIND) != 0) return false;
+ 
+     // Don't error check - both default to empty string, which is OK
+     std::string prop = android::base::GetProperty("ro.preventative_fsck", "");
+@@ -1454,6 +1454,7 @@ static void WrapUserdataIfNeeded(FstabEntry* entry, const std::string& actual_bl
+     const auto& block_device =
+             actual_block_device.empty() ? entry->blk_device : actual_block_device;
+     if (entry->mount_point != "/data" || !entry->metadata_key_dir.empty() ||
++        (entry->flags & MS_BIND) != 0 ||
+         android::base::StartsWith(block_device, "/dev/block/dm-")) {
+         return;
+     }
+@@ -1568,6 +1569,12 @@ int fs_mgr_mount_all(Fstab* fstab, int mount_mode) {
+              IsMountPointMounted(current_entry.mount_point))) {
+             continue;
+         }
++        // AOPC folder boot bind-mounts /data in first stage; the stock latemount
++        // entry would wait for its by-name block device and mount over it.
++        if (current_entry.mount_point == "/data" &&
++            IsMountPointMounted(current_entry.mount_point)) {
++            continue;
++        }
+ 
+         // Don't mount entries that are managed by vold or not for the mount mode.
+         if (current_entry.fs_mgr_flags.vold_managed || current_entry.fs_mgr_flags.recovery_only ||

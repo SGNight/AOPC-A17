@@ -1,5 +1,5 @@
 From c6f5c0686a1b64c1d229d326cb79ea652ff239ba Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Mon, 12 Oct 2026 07:53:10 +0530
 Subject: [PATCH] aopc_x86: the desktop's own shell, its keys and the lock screen's boot contract
 
