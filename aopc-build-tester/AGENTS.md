@@ -9,7 +9,7 @@ AOPC Build Tester concise technical guide. Long-form notes are in
 An ARM APK (arm64-v8a or armeabi-v7a) that must run in the AOPC guest
 process — the process an ARM game uses — so the native bridge and identity
 path are exercised. It reports identity (`android.os.Build`, properties,
-`/proc` files, path policy), GPU/Vulkan/EGL/GL, the Houdini translator, DRM,
+`/proc` files, path policy), GPU/Vulkan/EGL/GL, the Digitalis translator, DRM,
 and x86 scans. The verdict line is in logcat so scripts can read it.
 
 ## Files

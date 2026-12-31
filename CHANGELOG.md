@@ -356,3 +356,5 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 
 ## 2027-01-01
 - Audited the Digitalis ARM64-to-x86_64 bridge, added host CPU feature guards and translation-cache/profile-counter fixes (patches 0008-0010), and documented the bridge in its README (patch 0011).
+- Updated Build Tester for Digitalis: it now reports bridge configuration under `translator:` (including `berberis.mode`, `ro.berberis.flags`, tracing/profiling/entry-point and LLNDK API level), scans for `berberis`/`digitalis` marks, and documents the Digitalis runner/binfmt paths.
+- Rebuilt Android and the release image with the updated Build Tester (staged APK sha256 `f04b16fd87ef7e14…`); prepared the `v2027-01-01-digitalis` draft release with the compressed image and checksum.

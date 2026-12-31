@@ -581,8 +581,8 @@ public class ProbeActivity extends Activity {
 
     private String javaLevel = "";
     private String gpuLevel = "";
-    private String houdiniVersion = "";
-    private String houdiniProps = "";
+    private String translatorVersion = "";
+    private String translatorProps = "";
     private String cpuinfoSummary = "";
     /** The port's own files that leaked, and the listings that leaked. */
     private int fileLeaks = 0;
@@ -620,14 +620,14 @@ public class ProbeActivity extends Activity {
      *
      * The desktop's caption shows the window title, so this is the first
      * thing on the screen and the last thing it can hide.  It describes
-     * what the app measures -- the identity an app sees, the Houdini
+     * what the app measures -- the identity an app sees, the Digitalis
      * translator that runs it, and the DRM (Widevine, ClearKey) including
      * whether a session opens -- and it carries no values: the findings
      * are the panels below.
      */
     private static final String HEADER =
             "AOPC Build Tester - what an app sees on this port: the identity,"
-            + " the Houdini translator, and the DRM (Widevine, ClearKey)"
+            + " the Digitalis translator, and the DRM (Widevine, ClearKey)"
             + " sessions";
 
     /** The DRM plugin's answers, filled in by the worker thread. */
@@ -817,9 +817,10 @@ public class ProbeActivity extends Activity {
 
         // The translator that is running this app: its own version, and
         // the bridge it was loaded through.
-        houdiniVersion = readTranslatorVersion();
-        houdiniProps = nativeTranslator();
-        note("houdini", houdiniVersion + "  " + houdiniProps.replace("\n", "  "));
+        translatorVersion = readTranslatorVersion();
+        translatorProps = nativeTranslator();
+        note("translator", translatorVersion + "  "
+                + translatorProps.replace("\n", "  "));
 
         // The DRM plugin this app can reach: the Widevine one when the
         // port has it, the AOSP ClearKey one when it does not.
@@ -1333,8 +1334,8 @@ public class ProbeActivity extends Activity {
 
         String runnerSummary() {
             return "the port's own exception: the policy hides it from"
-                    + " every package on the app list but this one, which runs it to"
-                    + " read the translator's version.  The games' view is measured from"
+                    + " every package on the app list but this one, which inspects it"
+                    + " as the instrument.  The games' view is measured from"
                     + " the host, where each package is asked with its own uid:"
                     + " tools/check-app-list-view.sh";
         }
@@ -1361,10 +1362,9 @@ public class ProbeActivity extends Activity {
      * an armed app.  The GAMES' view is measured from the host, where each
      * package is asked with its own uid: tools/check-app-list-view.sh.
      *
-     * The exception stays honest: the instrument may read the translator's
-     * runner (that is how it learns the translator's version) and the games
-     * may not, so the runner's own path is a leak only if the GAMES can see
-     * it.
+     * The exception stays honest: the instrument may inspect the
+     * translator's runners and the games may not, so the runner's own path
+     * is a leak only if the GAMES can see it.
      */
     private static final String MEASURED_PKG = "com.activision.callofduty.shooter";
 
@@ -1783,8 +1783,8 @@ public class ProbeActivity extends Activity {
         // each with its own label, green when the answer is there and red
         // when it is not.
         boolean drmFound = drmInfo.contains("vendor=");
-        boolean houdiniFound = !houdiniVersion.isEmpty()
-                && !houdiniVersion.startsWith("(");
+        boolean translatorFound = !translatorVersion.isEmpty()
+                && !translatorVersion.startsWith("(");
         LinearLayout runtimeCard = panel();
 
         runtimeCard.addView(groupLabel("TRANSLATOR"));
@@ -1792,15 +1792,15 @@ public class ProbeActivity extends Activity {
         TextView versionView = new TextView(this);
         versionView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         versionView.setTextSize(20);
-        versionView.setText(houdiniFound ? houdiniVersion
-                : "version not found: " + houdiniVersion);
-        versionView.setTextColor(houdiniFound ? DARK_OK : DARK_BAD);
+        versionView.setText(translatorFound ? translatorVersion
+                : "version not found: " + translatorVersion);
+        versionView.setTextColor(translatorFound ? DARK_OK : DARK_BAD);
         runtimeCard.addView(versionView);
 
         TextView bridgeView = new TextView(this);
         bridgeView.setTypeface(Typeface.DEFAULT);
         bridgeView.setTextSize(13);
-        bridgeView.setText(houdiniProps.replace("\n", "  "));
+        bridgeView.setText(translatorProps.replace("\n", "  "));
         bridgeView.setTextColor(DARK_DIM);
         runtimeCard.addView(bridgeView);
 
@@ -1933,7 +1933,7 @@ public class ProbeActivity extends Activity {
         entry(out, "gpu ids", lines.get("gpu ids"));
         entry(out, "egl", lines.get("egl"));
         entry(out, "gl", lines.get("gl"));
-        entry(out, "houdini", lines.get("houdini"));
+        entry(out, "translator", lines.get("translator"));
         String drm = lines.get("drm");
         if (drm != null) {
             for (String line : drm.split("\n")) {
@@ -2669,9 +2669,10 @@ public class ProbeActivity extends Activity {
     /**
      * Is the native bridge in THIS process?
      *
-     * libnb.so is the shim ART loads, and libhoudini.so is the translator it
-     * loads in turn.  If they are in the maps, ART initialised the bridge
-     * here; if they are not, os.arch is uname()'s answer and nothing else.
+     * libberberis_arm64.so is the Digitalis native bridge ART loads for an
+     * ARM guest, and the proxy libraries it maps are the translator's own.
+     * If they are in the maps, ART initialised the bridge here; if they are
+     * not, os.arch is uname()'s answer and nothing else.
      */
     private static String bridgeInThisProcess() {
         StringBuilder found = new StringBuilder();
@@ -3050,9 +3051,10 @@ public class ProbeActivity extends Activity {
     /**
      * The Digitalis translator's own version.
      *
-     * Digitalis's native bridge logs ro.berberis.version when it is set;
+     * Digitalis's native bridge reads ro.berberis.version when it is set;
      * the AOPC image does not set it, so the bridge library in this
-     * process's maps is the fallback identity.
+     * process's maps is the fallback identity.  The runtime configuration
+     * properties are reported separately by nativeTranslator().
      */
     private static String readTranslatorVersion() {
         try {
@@ -3073,7 +3075,7 @@ public class ProbeActivity extends Activity {
                 && !bridge.startsWith("unavailable")) {
             return "Digitalis (" + bridge + ")";
         }
-        return "(ro.berberis.version unset; native bridge not in maps yet)";
+        return "(Digitalis bridge not in maps yet; ro.berberis.version unset)";
     }
 
     /**
@@ -3229,9 +3231,11 @@ public class ProbeActivity extends Activity {
     /**
      * The directories whose listings carry the port's own names.
      *
-     * A walk of /system/lib64 finds "libhoudini.so", a walk of /system/xbin
-     * finds "su", and a walk of /data finds the module's own directory.
-     * Every one of them is on the list every anti-cheat walks a device for.
+     * A walk of /system/bin finds the Digitalis runners, a walk of
+     * /system/xbin finds "su", and a walk of /data finds the module's own
+     * directory.  Every one of them is on the list every anti-cheat walks a
+     * device for.  The old Houdini names stay in HIDDEN_NAMES as regression
+     * checks: their absence is part of the Digitalis image's contract too.
      */
     private static final String[] PORT_DIRS = {
             "/system/lib64", "/system/xbin", "/system/bin", "/data",
@@ -3350,18 +3354,11 @@ public class ProbeActivity extends Activity {
      * the interpreter's path is the one the anti-cheat's own rule set
      * names (the rule YYX-CloudInstanPlay, id 45).
      *
-     * They used to live in /system/etc/houdini/, which was visible to the
-     * games: it held the guest's own /proc/cpuinfo, and the translator's
-     * blob hardcodes the path, so neither the name nor the path could be
-     * changed.  The bridge rewrites that path in memory now (the libnb
-     * patch 0009) and the file moved with it, so the directory that named
-     * the translator is not in the image any more.
-     *
-     * Measured on the port, 2026-12-12: the file named /system/bin/houdini64
-     * then, which is exactly the path the anti-cheat's rule set names, and
-     * the game read it (stat, open and listing all "there").  The rename
-     * changed the name and the strings moved into the port's own
-     * directory, which the policy hides.
+     * Digitalis ships them in /system/etc/binfmt_misc, and the path policy
+     * hides that directory and /system/etc/init/berberis.rc from every
+     * package on the app list.  The runner name is the Digitalis one; the
+     * strings must not be readable from the guest, and this check reports
+     * both the armed visibility and the interpreter the file names.
      */
     private String interpreterPathReport() {
         StringBuilder out = new StringBuilder();

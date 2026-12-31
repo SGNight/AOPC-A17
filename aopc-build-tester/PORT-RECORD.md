@@ -8,10 +8,11 @@ tree's `docs/log.md`.
 
 The tester answers "what does an ARM game see on this x86_64 Android
 system?" in an actual guest process. It is an ARM APK with an ARM native
-library so installd selects an ARM ABI and the zygote initialises the native
-bridge before the app starts. In an x86_64 process (`launcher3`, `systemui`,
-a plain Java-only app) the bridge is never initialised and `os.arch` keeps the
-x86_64 answer, which says nothing about how a game runs.
+library so installd selects an ARM ABI and the zygote initialises the
+Digitalis native bridge (`libberberis_arm64.so`) before the app starts. In an
+x86_64 process (`launcher3`, `systemui`, a plain Java-only app) the bridge is
+never initialised and `os.arch` keeps the x86_64 answer, which says nothing
+about how a game runs.
 
 ## Files
 
@@ -56,7 +57,8 @@ One fact per line, `label: value`, so scripts can grep the log
 - `before:` / `jni before:` - Java and native `Build` fields
 - `gpu:` / `egl:` / `gl:` / `card:` / `gpu ids:` - graphics identity and
   whether reported GPU IDs match the PCI card
-- `houdini:` - native bridge and translator details
+- `translator:` - Digitalis bridge, mode/flags/tracing/profiling/entry-point
+  configuration, and LLNDK API level
 - `drm:` / `session` - DRM plugins, properties/limits/schemes, legacy `android.drm` engines, and a Widevine session attempt (L3 auto-provisioning)
 - `cpuinfo:`, `maps:`, `area`, `policy:`, `props:`, `verdict:`
 - `native JNI:`, `reflective:`, `unsafe:`, `restore:` - write-route probes

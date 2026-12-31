@@ -620,9 +620,9 @@ Java_aopc_osarch_probe_ProbeActivity_nativeGuestExec(JNIEnv* env, jclass cls,
  * can measure what a GAME sees by asking a process under that name.
  *
  * The instrument needs that, because it holds an EXCEPTION for the
- * translator's runner: it may read the runner (that is how it learns the
- * translator's version) and the games may not.  A measurement that only
- * looked at the instrument itself would call the runner a leak.
+ * translator's runners: it may inspect them and the games may not.  A
+ * measurement that only looked at the instrument itself would call the
+ * runner a leak.
  *
  * The shell is the tool: it answers "is this path there" and "what names
  * are in this directory" with the same syscalls a game would use, and its
@@ -1462,21 +1462,40 @@ Java_aopc_osarch_probe_ProbeActivity_nativePropsAbsent(JNIEnv* env, jclass cls,
 /* ------------------------------------------------------------------ */
 
 /*
- * The translator's own version.
+ * The Digitalis bridge and translator configuration.
  *
- * Intel's Houdini carries its version as a string in the blob ("version:
- * 17.0.0_z.39885.g"); there is no property and no file for it.  The app
- * cannot see the translator in its own maps -- the port filters an app's
- * maps on purpose, so the translator is not in the list the app reads --
- * so the blob itself is read and the marker looked for.
- *
- * The blob is 7.4 MB and the marker sits near its end, so the file is read
- * in chunks and the marker is looked for across the chunk boundary.
+ * ART loads libberberis_arm64.so through ro.dalvik.vm.native.bridge; the
+ * identity table answers that property to apps as "0" (the phone answer),
+ * so the value here is the app's own view.  Berberis reads the remaining
+ * properties on start-up: berberis.mode selects the translation gear,
+ * ro.berberis.flags carries build flags such as disable-ir-check, and
+ * tracing/profiling/entry_point are opt-in debug knobs.  They are reported
+ * as runtime configuration, not as a version: Digitalis has no version
+ * property of its own, so the Java half falls back to the bridge library
+ * in this process's maps.
  */
 
 JNIEXPORT jstring JNICALL
 Java_aopc_osarch_probe_ProbeActivity_nativeTranslator(JNIEnv* env, jclass cls) {
-    static char out[512];
+    static char out[1024];
+    static const char* const labels[] = {
+        "native bridge=",
+        "\nllndk.api_level=",
+        "\nberberis.mode=",
+        "\nro.berberis.flags=",
+        "\nberberis.tracing=",
+        "\nberberis.profiling=",
+        "\nberberis.entry_point=",
+    };
+    static const char* const names[] = {
+        "ro.dalvik.vm.native.bridge",
+        "ro.llndk.api_level",
+        "berberis.mode",
+        "ro.berberis.flags",
+        "berberis.tracing",
+        "berberis.profiling",
+        "berberis.entry_point",
+    };
 
     out[0] = '\0';
 
@@ -1484,19 +1503,13 @@ Java_aopc_osarch_probe_ProbeActivity_nativeTranslator(JNIEnv* env, jclass cls) {
         return (*env)->NewStringUTF(env, "no __system_property_get in this process");
     }
 
-    /* The two properties that say what is running this app.  They are read
-     * from the guest's own property table, so they are the app's answers and
-     * not the host's: the module's shadow has already had its say about
-     * them. */
-    char value[PROP_VALUE_MAX];
-    value[0] = '\0';
-    __system_property_get("ro.dalvik.vm.native.bridge", value);
-    append(out, sizeof(out), "native bridge=");
-    append(out, sizeof(out), value);
-    value[0] = '\0';
-    __system_property_get("ro.llndk.api_level", value);
-    append(out, sizeof(out), "\nllndk.api_level=");
-    append(out, sizeof(out), value);
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        char value[PROP_VALUE_MAX];
+        value[0] = '\0';
+        __system_property_get(names[i], value);
+        append(out, sizeof(out), labels[i]);
+        append(out, sizeof(out), value);
+    }
 
     return (*env)->NewStringUTF(env, out);
 }
@@ -2153,8 +2166,9 @@ static const char* const g_enum_accepted[] = {
 /* The words that carry the port's own marks, in a name or in a value. */
 static const char* const g_enum_marks[] = {
     "aopc", "teambr", "emulator", "x86", "intel", "amd", "nouveau", "mesa",
-    "houdini", "magisk", "kernelsu", "ksud", "userdebug", "test-keys",
-    "amdgpu", "qemu", "goldfish", "ranchu", "genymotion", "bluestacks",
+    "houdini", "berberis", "digitalis", "magisk", "kernelsu", "ksud",
+    "userdebug", "test-keys", "amdgpu", "qemu", "goldfish", "ranchu",
+    "genymotion", "bluestacks",
 };
 
 /* An exact match, without libc: the library is built with -nostdlib. */
@@ -3020,10 +3034,13 @@ Java_aopc_osarch_probe_ProbeActivity_nativeAceScan(JNIEnv* env, jclass cls,
     ace_map_files_scan(out, sizeof(out), host_maps, host_total);
 
     /* --- scan 2: the properties ------------------------------------- */
-    /* The anti-cheat's own three comparisons (its sub_28D628), each one
-     * of them enough on its own: the native bridge's own switch says
-     * "1", the ISA property says "x86", or the native bridge property
-     * names libhoudini.so. */
+    /* The anti-cheat's own three comparisons (its sub_28D628), preserved
+     * exactly, each one of them enough on its own: the native bridge's own
+     * switch says "1", the ISA property says "x86", or the native bridge
+     * property names libhoudini.so.  On this Digitalis branch the real port
+     * bridge is libberberis_arm64.so, but the identity table answers the
+     * property to apps as "0", so the literal Houdini comparison still
+     * cannot hit. */
     static const char* scan2_names[] = {
         "ro.enable.native.bridge.exec",
         "ro.dalvik.vm.isa.arm",
@@ -3060,6 +3077,8 @@ Java_aopc_osarch_probe_ProbeActivity_nativeAceScan(JNIEnv* env, jclass cls,
         "ro.hardware",
         "ro.build.type",
         "ro.product.cpu.abilist",
+        "berberis.mode",
+        "ro.berberis.flags",
     };
     append(out, sizeof(out), "scan2 context: ");
     if (__system_property_get != 0) {

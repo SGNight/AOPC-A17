@@ -2,7 +2,7 @@
 
 An ARM APK (`aopc.osarch.probe`) that reports what an Android app actually
 sees on AOPC: the system identity (`android.os.Build`, properties,
-`/proc` files and path policy), the native bridge, GPU/Vulkan/EGL/OpenGL
+`/proc` files and path policy), the Digitalis native bridge, GPU/Vulkan/EGL/OpenGL
 answers, the DRM plugin, and the common x86_64 system scans. It runs in an
 ARM process, the process an ARM game runs in, where the native bridge is
 initialised, rather than in an x86_64 system process.
@@ -25,7 +25,8 @@ The probe therefore ships a tiny no-libc ARM native library
 - Java- and JNI-visible `Build` fields before/after bootstrapping
 - GPU identity from Vulkan, EGL and OpenGL, plus PCI card ID comparison
 - DRM plugin identity (Widevine, ClearKey), algorithms, provisioning model/IDs, HDCP/session limits, supported crypto schemes, and a Widevine session attempt (auto-provisions L3 on first use)
-- Houdini/native bridge version and LLNDK API level
+- Digitalis bridge identity, translation mode (`berberis.mode`), flags and
+  LLNDK API level
 - `/proc/cpuinfo`, core count, `/proc/self/maps`, property enumeration and
   x86_64-revealing paths
 - Whether `android.os.Build` static-final fields can be rewritten through
