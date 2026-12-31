@@ -36,8 +36,8 @@ spells it:
 | `patches/android/external/libdrm/` | `android_17/external/libdrm` | 1 |
 | `patches/android/external/mesa3d/` | `android_17/external/mesa3d` (Mesa 26.3.3) | 13 |
 | `patches/android/external/minigbm/` | `android_17/external/minigbm` | 6 |
-| `patches/android/frameworks/base/` | `android_17/frameworks/base` | 35 |
-| `patches/android/frameworks/native/` | `android_17/frameworks/native` | 20 |
+| `patches/android/frameworks/base/` | `android_17/frameworks/base` | 36 |
+| `patches/android/frameworks/native/` | `android_17/frameworks/native` | 21 |
 | `patches/android/hardware/interfaces/` | `android_17/hardware/interfaces` | 1 |
 | `patches/android/packages/apps/Launcher3/` | `android_17/packages/apps/Launcher3` | 7 |
 | `patches/android/packages/apps/Settings/` | `android_17/packages/apps/Settings` | 4 |
@@ -47,11 +47,11 @@ spells it:
 | `patches/android/system/fs/fs_mgr/` | `android_17/system/fs/fs_mgr` | 1 |
 | `patches/android/system/sepolicy/` | `android_17/system/sepolicy` | 1 |
 | `patches/android/system/vold/` | `android_17/system/vold` | 1 |
-| `patches/linux/` | `linux/` (mainline v7.3.11) | 24 |
+| `patches/linux/` | `linux/` (mainline v7.3.11) | 25 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| Total | | 133 |
+| Total | | 136 |
 
-That is 108 Android patches across 20 projects, 24 kernel patches, and 1 GRUB
+That is 110 Android patches across 20 projects, 25 kernel patches, and 1 GRUB
 patch.
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -105,7 +105,7 @@ Changes to libnb belong in the libnb repository, not in `patches/`.
 - AOSP fold (2026-12-24): 185 patches were folded down to 87 (later grown to
   106) and renumbered from `0001` with no gaps.
 - Kernel fold (2026-12-15): 29 patches were folded down to 17 (later grown to
-  24). Folded patches kept the number of the first patch they absorbed, so
+  25). Folded patches kept the number of the first patch they absorbed, so
   gaps in `patches/linux/` are intentional (`0008` absorbs the maps filter
   follow-ups, `0010` the path policy, `0016` the table size, `0017` the memory
   body, `0022` the uid).
@@ -135,7 +135,7 @@ patches, and its check reads `libnb`'s patch table.
 
 ## Current series
 
-### `linux/` (24 patches, mainline `v7.3.11`)
+### `linux/` (25 patches, mainline `v7.3.11`)
 
 - `0001`: `drm/virtio`: accept `ABGR8888` and `XBGR8888` framebuffers
 - `0002`: `firmware_loader`: default fallback timeout to 5s instead of 60s
@@ -161,12 +161,13 @@ patches, and its check reads `libnb`'s patch table.
 - `0033`: `drm/xe`: build display support into the built-in driver
 - `0034`: `drm/xe`: map Crescent Island and Nova Lake-P firmware
 - `0035`: `platform/x86/ideapad-laptop`: ignore bogus EC rfkill state on Legion Pro 5 16IRX9 (83DF) and Yoga 9 2-in-1 14ILL10 (83LC)
+- `0036`: `hid/intel-ish-hid`: let ISHTP client drivers register before firmware loads, so built-in ISH sensors enumerate after asynchronous firmware load
 
 ### `grub/` (1 patch)
 
 - `0001`: `gfxmenu`: do not present the cleared screen before repaint
 
-### `android/` (106 patches across 19 projects)
+### `android/` (110 patches across 20 projects)
 
 - **`art/` (3):** `0001` `loadLibraryExt` fallback for native bridge; `0002` app-ABI naming for install artifacts; `0003` drop unused `this` capture in app-ISA test lambda (`-Werror`).
 - **`bionic/` (4):** `0001` identity table, cores, enumeration, and CPU file; `0002` per-process property area for armed apps; `0003` UID-based arming and AOPC guest CPU file; `0004` an armed process keeps its property area when properties re-init.
@@ -177,13 +178,13 @@ patches, and its check reads `libnb`'s patch table.
 - **`external/libdrm/` (1):** `0001` Android build glue for `libdrm` 2.4.134.
 - **`external/mesa3d/` (13, Mesa 26.3.3):** `0001` PC EGL (any KMS device, no DRM master, display GPU); `0002` `softpipe` dmabuf import; `0003` `nouveau` display target & pushbuf dump; `0004` `zink` dma-buf plane offset; `0005` read app name out of Android; `0006` vendor meson subprojects for offline build; `0007` drop NDK `Android.mk` glue; `0008` Soong conversion for Mesa 26.3.3; `0009` `zink` survive missing validation layer; `0010` per-app identity in `drirc`; `0011` enable shader cache by default on Android; `0012` update `drirc` comments to match folded patch numbers; `0013` share the Vulkan identity options across Intel, AMD and Nouveau drivers.
 - **`external/minigbm/` (6):** `0001` linear-only `pc` platform & virgl context first; `0002` dumb-buffer backend for `amdgpu` and `simpledrm`; `0003` DRM node selection logging and connected-connector preference; `0004` AMD `GEM_MMAP`, GTT allocation, 256-byte stride; `0005` vendor naming for gralloc and library; `0006` the allocator service declares its AIDL interface, so init can start it on demand.
-- **`frameworks/base/` (35):**
-  - Shell, lock screen and desktop: `0001` desktop shell/keys & `sys.aopc.keyguard_shown`; `0002` empty top bar & stock `QSTiles`; `0005` macOS-style lock screen; `0007` desktop windows/caption/policy; `0008` unlock hint above padlock; `0009` switchable stock top bar/shade; `0010` opt-in console warning; `0011` lock-screen pull-down opens Action Center; `0012` default second display `POSITION_RIGHT`; `0014` `aapt2` knows platform name; `0015` insets leash returns source; `0019` shell panels survive immersive apps; `0020` white-fill cursor palette; `0021` null-return on bitmap OOM; `0022` macOS default wallpaper; `0024` UI patch audit for r2; `0025` boot message font map; `0026` padlock content-scope alpha; `0027` single date & notification column on lock screen; `0028` ICU context for lock-screen date; `0030` shade window sized by state; `0031` attach stock top bar only when window succeeded; `0032` retry boot message after failure; `0034` notification column cap scoped to lock screen; `0035` expose Alarm QS tile.
+- **`frameworks/base/` (36):**
+  - Shell, lock screen and desktop: `0001` desktop shell/keys & `sys.aopc.keyguard_shown`; `0002` empty top bar & stock `QSTiles`; `0005` macOS-style lock screen; `0007` desktop windows/caption/policy; `0008` unlock hint above padlock; `0009` switchable stock top bar/shade; `0010` opt-in console warning; `0011` lock-screen pull-down opens Action Center; `0012` default second display `POSITION_RIGHT`; `0014` `aapt2` knows platform name; `0015` insets leash returns source; `0019` shell panels survive immersive apps; `0020` white-fill cursor palette; `0021` null-return on bitmap OOM; `0022` macOS default wallpaper; `0024` UI patch audit for r2; `0025` boot message font map; `0026` padlock content-scope alpha; `0027` single date & notification column on lock screen; `0028` ICU context for lock-screen date; `0030` shade window sized by state; `0031` attach stock top bar only when window succeeded; `0032` retry boot message after failure; `0034` notification column cap scoped to lock screen; `0035` expose Alarm QS tile; `0036` cycle the four user rotations from the rotation QS tile.
   - Keymapper, input and translated apps: `0003` 10-minute input leash; `0004` native game key mapper `IInputManager` bridge; `0006` long bind-application timeout; `0013` ordered mapper state delivery; `0016` tablet touch screen; `0017` mouse blindfold; `0033` renamed touch screen treated as new request.
   - Identity and hiding: `0018` zygote arms fork and carries identity; `0023` PackageManager hides configured packages; `0029` redact `ADB_ENABLED` for third-party apps (cached & direct provider paths).
-- **`frameworks/native/` (20):**
+- **`frameworks/native/` (21):**
   - Input and PC mouse: `0001` middle-button drag & hover ANR fix; `0009` loader answers with AOPC names; `0010` touch screen on i2c bus; `0011` SurfaceFlinger compositing on display GPU under PRIME offload; `0014` blindfold property omits emulator wording.
-  - Native keymapper (`GameKeyMapper.{cpp,h}`): `0002` core C++ engine in `libinputflinger`; `0003` focused-window gate, aim, modifiers, refused-lift retry, focus change; `0004` mouse side buttons, lock, zoom; `0005` control ID, state blob, push & frame rate; `0006` free look, stick touch & look area; `0007` timeline/run/order; `0008` unified sliding stick; `0012` mouse/tap/rapid tick/aim/reset/cursor switch; `0013` recoil & precise aim; `0015` gamepad axes drive bound stick; `0016` hotkey requests mapper; `0017` 21-field pan bounds (`>= 19`), separate analog stick, modifier-aware click swallowing; `0018` publish focus package outside dispatcher lock; `0019` rename shadowing `count` to `controlCount` (`-Wshadow`); `0020` cursor unfades when shown, disabled mapper suppresses tap, POV/look touch starts on first movement.
+  - Native keymapper (`GameKeyMapper.{cpp,h}`): `0002` core C++ engine in `libinputflinger`; `0003` focused-window gate, aim, modifiers, refused-lift retry, focus change; `0004` mouse side buttons, lock, zoom; `0005` control ID, state blob, push & frame rate; `0006` free look, stick touch & look area; `0007` timeline/run/order; `0008` unified sliding stick; `0012` mouse/tap/rapid tick/aim/reset/cursor switch; `0013` recoil & precise aim; `0015` gamepad axes drive bound stick; `0016` hotkey requests mapper; `0017` 21-field pan bounds (`>= 19`), separate analog stick, modifier-aware click swallowing; `0018` publish focus package outside dispatcher lock; `0019` rename shadowing `count` to `controlCount` (`-Wshadow`); `0020` cursor unfades when shown, disabled mapper suppresses tap, POV/look touch starts on first movement; `0021` mouse drag moves the injected tap and the tap ends where the drag stopped.
 - **`hardware/interfaces/` (1):** `0001` PC built-in mic address, VINTF fragment & ALSA card selection by capability.
 - **`packages/apps/Launcher3/` (7):** `0001` null-check `mControllers`; `0002` desktop form factor & search-bar switch; `0003` AOPC UI owns taskbar/Win-tap/all-apps; `0004` overview sizing & all-apps fix; `0005` doubled grid density; `0006` wait for keyguard before revealing home & desktop pin receiver; `0007` match home page height to `DeviceProfile`.
 - **`packages/apps/Settings/` (4):** `0001` external display settings; `0002` primary display selection & tests; `0003` top-level Device category; `0004` keyboard shortcuts entry on System page.

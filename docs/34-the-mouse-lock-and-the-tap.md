@@ -163,7 +163,7 @@ A second tap path exists in the input dispatcher, independent of Game Key Mapper
 
 AOPC presents itself as a tablet to an app carrying its identity. The blindfold hides the mouse from the app's input device list, so a click arriving as a mouse click is one the app cannot answer. The rule injects the click as a touchscreen tap under AOPC's own touch screen, the tablet panel, so the app sees the touch from the device it believes it has and the device id and touch id agree. That addresses the device-id difference left open in the Panda comparison.
 
-Only the click is converted. Mouse movement stays a mouse movement, because movement delivered as a touch would be a drag and a game reads a drag as a swipe, not a look.
+Only the click is converted. Mouse movement with the button up stays a mouse movement, because movement delivered as a touch would be a drag and a game reads a drag as a swipe, not a look. Movement while the primary button is held is the click's drag, so the injected touch follows the pointer and the tap is lifted where the drag ends.
 
 ### What the rule does
 
@@ -173,7 +173,7 @@ Only the click is converted. Mouse movement stays a mouse movement, because move
 | Whose click? | a click over a window whose owner is blindfolded: `persist.aopc.input.<uid>.hide_input=1` |
 | Where does the tap land? | at the pointer position, which the framework moves with the mouse |
 | Under which device? | AOPC's own touch screen panel, looked up by name, never by id; its id moves between boots (11 in one measurement, 14 later) |
-| What about movement? | unchanged |
+| What about movement? | with the button up, unchanged; with the primary button held, it moves the tap with the pointer |
 
 The uid is the window's own owner uid; nothing is queried from the package manager.
 
@@ -185,7 +185,7 @@ Measured order for a click:
 DOWN -> BUTTON_PRESS -> BUTTON_RELEASE -> UP -> HOVER_MOVE
 ```
 
-The button release arrives before the pointer up. A flag ending the click on release would never see the up, leaving a finger down permanently. The tap ends at pointer up; the click ends when both have been seen.
+The button release arrives before the pointer up. A flag ending the click on release would never see the up, leaving a finger down permanently. The tap ends at pointer up; the click ends when both have been seen. A press, hold and drag injects `ACTION_MOVE` at each pointer position with the same `downTime`, and the `UP` lands at the last moved point.
 
 ### Mapper keeps priority
 
@@ -361,7 +361,8 @@ The conversion is in the dispatcher in AOPC's tree, not in an app or the input r
 
 | part | where it lives | commit in the tree | AOPC patch |
 |---|---|---|---|
-| rule: click becomes a tap under the panel | `android_17/frameworks/native/services/inputflinger/dispatcher/InputDispatcher.cpp`: `aopcMouseTap()` :5473 (called from `notifyMotion` :5227), `aopcInjectTap()` :5607, `aopcTouchScreenDeviceIdLocked()` :5653, `aopcUidIsBlindToMouse()` :5588 | `c3fa945d247` "aopc: the click on the tablet's screen is a tap on the screen" (2026-12-11) | `patches/android/frameworks/native/0012-aopc-the-mouse-the-tap-the-rapid-tick-the-aim-the-reset-and-the-cursor-switch.patch` |
+| rule: click becomes a tap under the panel | `android_17/frameworks/native/services/inputflinger/dispatcher/InputDispatcher.cpp`: `aopcMouseTap()` :5475 (called from `notifyMotion` :5227), `aopcInjectTap()` :5637, `aopcUidIsBlindToMouse()` :5618, `aopcTouchScreenDeviceIdLocked()` :5683 | `c3fa945d247` "aopc: the click on the tablet's screen is a tap on the screen" (2026-12-11) | `patches/android/frameworks/native/0012-aopc-the-mouse-the-tap-the-rapid-tick-the-aim-the-reset-and-the-cursor-switch.patch` |
+| drag: movement while the button is held moves the tap | same file | `a7cda6c289e` "aopc: a mouse drag moves the tap, and the tap ends where the drag stopped" (2026-12-31) | `patches/android/frameworks/native/0021-aopc-a-mouse-drag-moves-the-tap-and-the-tap-ends-whe.patch` |
 | switch name renamed so an app cannot read the emulator word | same file | `d4fe7517f7a` "aopc: the blindfold's property does not say emulator" (2026-12-18) | `patches/android/frameworks/native/0014-aopc-the-blindfold-s-property-does-not-say-emulator.patch` |
 | comment naming the property read | same file | `52c4e9e2716` (2026-12-18) | same patch as the rename |
 | other half: mouse omitted from the app's device list | `android_17/frameworks/base/core/java/android/hardware/input/InputManagerGlobal.java` (`HIDE_INPUT_PROPERTY_PREFIX` :256, `isInputHiddenForUid` :284) and `services/core/java/com/android/server/input/InputManagerService.java` | `5124086f7c699` "aopc: an app can be blind to the mouse and the keys" | `patches/android/frameworks/base/0017-aopc-the-blindfold-the-app-that-cannot-see-the-mouse.patch` |

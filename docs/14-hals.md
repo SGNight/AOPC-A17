@@ -179,7 +179,7 @@ has an accelerometer, gyroscope, compass, light sensor, and proximity sensor.
 The HAL reads kernel IIO devices when the PC has them and models them when it
 does not. It derives gravity, rotation vectors, orientation, and triggers
 itself so the sensor list matches the reference phone's rather than mixing HAL
-names with framework names. It exposes 21 sensors with the reference phone's
+names with framework names. It exposes 19 sensors with the reference tablet's
 names and makers. See [49-sensors](49-sensors.md).
 
 Vibrator and NFC remain omitted: no PC has a vibration motor, and an NFC reader

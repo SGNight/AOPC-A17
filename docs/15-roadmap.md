@@ -15,7 +15,7 @@ Last reviewed: 2026-10-25.
 |---|---|---|
 | 0 | Baseline: AOSP sync, kernel clone, PC dependencies | Done |
 | 1 | Cuttlefish reference build | Skipped by design; AOPC targets real hardware |
-| 2 | Kernel: config, patches, firmware | Done; v7.3.11, 24 patches |
+| 2 | Kernel: config, patches, firmware | Done; v7.3.11, 25 patches |
 | 3 | Device target, boot to shell | Done |
 | 4 | Boot to UI, SwiftShader first | Done, then replaced by Mesa GLES on Intel |
 | 5 | minigbm and Intel GPU | Done; `iris` builds and runs on hardware |

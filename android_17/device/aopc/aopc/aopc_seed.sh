@@ -78,6 +78,20 @@ case "$(settings get global device_name 2>/dev/null)" in
         ;;
 esac
 
+# --- Auto-rotation ----------------------------------------------------------
+# AOSP ships def_accelerometer_rotation=false (phones default portrait), so a
+# fresh database was seeded with rotation off before the sensors HAL had a
+# real accelerometer to drive it. The SettingsProvider overlay sets the new
+# default; this migrates a device provisioned with the old default once. The
+# marker makes later user choices survive.
+if [ ! -f "$MARK_DIR/accelerometer_rotation" ]; then
+    if [ "$(settings get system accelerometer_rotation 2>/dev/null)" != "1" ]; then
+        settings put system accelerometer_rotation 1 &&
+            log -t "$TAG" "auto-rotation enabled for the tablet default"
+    fi
+    : > "$MARK_DIR/accelerometer_rotation"
+fi
+
 # --- Keyguard --------------------------------------------------------------
 # The old device.mk shipped ro.lockscreen.disable.default=true, which
 # LockSettingsStorage bakes into locksettings.db at first boot. That flag is

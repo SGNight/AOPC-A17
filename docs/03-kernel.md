@@ -15,7 +15,7 @@
 ## Kernel patches
 
 `patches/linux/` is applied by `./build.sh sync patches`. The current series
-has 24 patches:
+has 25 patches:
 
 | Patch | Purpose |
 |---|---|
@@ -43,6 +43,7 @@ has 24 patches:
 | `0033-drm-xe-build-display-support-into-the-built-in-driver` | Build `drm/xe` display support into the built-in driver (`DRM_XE_DISPLAY=y`) |
 | `0034-drm-xe-map-firmware-for-Crescent-Island-and-Nova-Lake-P` | Map Crescent Island and Nova Lake-P firmware names (`xe/cri_guc_70.bin`, `nvlpg`/`nvlpm`/`nvl_gsc_1`) |
 | `0035-platform-x86-ideapad-laptop-ignore-bogus-EC-rfkill-state-on-83DF-and-83LC` | Ignore bogus EC rfkill state on the IdeaPad 83DF and Yoga 9 83LC |
+| `0036-hid-intel-ish-hid-let-ISHTP-client-drivers-register-` | Let built-in ISHTP client drivers register before asynchronous firmware enumeration |
 
 See [patches](10-patches.md) for the add and apply workflow.
 
