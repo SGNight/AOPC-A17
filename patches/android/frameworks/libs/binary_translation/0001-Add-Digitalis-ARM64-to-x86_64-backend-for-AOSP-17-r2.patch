@@ -1,10 +1,11 @@
-From 55282a921cd3174e7408fc78c9693703b7fb0aed Mon Sep 17 00:00:00 2001
+From 0016a2aa3784bbbc7393c0734357a4ff365da912 Mon Sep 17 00:00:00 2001
 From: Ni8 <thisismycoolid@gmail.com>
-Date: Wed, 30 Dec 2026 22:15:00 +0545
+Date: Thu, 31 Dec 2026 23:09:34 +0545
 Subject: [PATCH] Add Digitalis ARM64-to-x86_64 backend for AOSP 17 r2
 
-Integrates SGNight/digitalis android17 (475dbdf1) onto AOSP 17.0.0_r2, resolving merge conflicts for the ARM64 guest backend while keeping upstream 17 r2 APIs and layout.
+Integrates DigitalisX64/digitalis android17 (84f377ae) onto AOSP 17.0.0_r2, resolving merge conflicts for the ARM64 guest backend while keeping upstream 17 r2 APIs and layout.
 ---
+ .github/workflows/commit-lint.yml             |    91 +
  Android.bp                                    |   261 +
  android_api/Android.bp                        |    28 +-
  android_api/digitalis_extra_proxy/Android.bp  |   119 +
@@ -245,6 +246,7 @@ Integrates SGNight/digitalis android17 (475dbdf1) onto AOSP 17.0.0_r2, resolving
  runtime/arm64/translator_x86_64.cc            |   415 +
  runtime/arm64/translator_x86_64_test.cc       |   463 +
  runtime/berberis.cc                           |    11 +
+ runtime/run_main.cc                           |    30 +-
  runtime/runtime_library/Android.bp            |    16 +
  .../runtime_library/runtime_library.h         |    14 +
  runtime/runtime_library/runtime_library.cc    |    37 +-
@@ -275,7 +277,8 @@ Integrates SGNight/digitalis android17 (475dbdf1) onto AOSP 17.0.0_r2, resolving
  test_utils/code_window_tests_main.cc          |    53 +
  tests/ndk_program_tests/setjmp_test.cc        |    19 +
  tests/ndk_program_tests/signal_test.cc        |    28 +
- 270 files changed, 215709 insertions(+), 574 deletions(-)
+ 272 files changed, 215826 insertions(+), 578 deletions(-)
+ create mode 100644 .github/workflows/commit-lint.yml
  create mode 100644 android_api/digitalis_extra_proxy/Android.bp
  create mode 100644 android_api/digitalis_extra_proxy/camera2ndk_shared_capture_callbacks.h
  create mode 100644 android_api/digitalis_extra_proxy/camera2ndk_shared_capture_callbacks_test.cc
@@ -409,6 +412,103 @@ Integrates SGNight/digitalis android17 (475dbdf1) onto AOSP 17.0.0_r2, resolving
  create mode 100644 runtime_primitives/virtual_guest_call_frame_arm64.cc
  create mode 100644 test_utils/code_window_tests_main.cc
 
+diff --git a/.github/workflows/commit-lint.yml b/.github/workflows/commit-lint.yml
+new file mode 100644
+index 00000000..b687b82a
+--- /dev/null
++++ b/.github/workflows/commit-lint.yml
+@@ -0,0 +1,91 @@
++name: Commit Lint
++
++on:
++  pull_request:
++  push:
++    branches: [android16, android17, android-latest-release]
++
++permissions:
++  contents: read
++
++jobs:
++  commit-message-length:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v7
++        with:
++          fetch-depth: 0
++          filter: blob:none
++
++      - name: Verify commit message max line length (110 chars)
++        env:
++          EVENT_NAME: ${{ github.event_name }}
++          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
++          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
++          PUSH_BEFORE_SHA: ${{ github.event.before }}
++          PUSH_AFTER_SHA: ${{ github.sha }}
++          MAX_LINE_LENGTH: "110"
++        run: |
++          set -euo pipefail
++          ZERO_SHA="0000000000000000000000000000000000000000"
++
++          if [ "$EVENT_NAME" = "pull_request" ]; then
++            if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null || \
++               ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
++              git fetch --no-tags --filter=blob:none origin "$PR_BASE_SHA" "$PR_HEAD_SHA"
++            fi
++            COMMITS="$(git rev-list --no-merges "${PR_BASE_SHA}..${PR_HEAD_SHA}")"
++          else
++            if [ -z "$PUSH_BEFORE_SHA" ] || [ "$PUSH_BEFORE_SHA" = "$ZERO_SHA" ]; then
++              COMMITS="$(git rev-list --no-merges -n 1 "$PUSH_AFTER_SHA")"
++            else
++              if ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
++                git fetch --no-tags --filter=blob:none origin "$PUSH_BEFORE_SHA" 2>/dev/null || true
++              fi
++              if git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
++                COMMITS="$(git rev-list --no-merges "${PUSH_BEFORE_SHA}..${PUSH_AFTER_SHA}")"
++              else
++                COMMITS="$(git rev-list --no-merges -n 1 "$PUSH_AFTER_SHA")"
++              fi
++            fi
++          fi
++
++          export COMMITS
++          python3 - <<'PY'
++          import os
++          import subprocess
++          import sys
++
++          max_len = int(os.environ["MAX_LINE_LENGTH"])
++          commits = [c for c in os.environ.get("COMMITS", "").splitlines() if c.strip()]
++          if not commits:
++              print("No non-merge commits to check.")
++              sys.exit(0)
++
++          failed = False
++          for sha in commits:
++              msg = subprocess.check_output(
++                  ["git", "log", "-1", "--format=%B", sha],
++                  text=True,
++                  encoding="utf-8",
++              )
++              short = sha[:12]
++              lines = msg.splitlines()
++              offending = []
++              for lineno, raw_line in enumerate(lines, start=1):
++                  line = raw_line.rstrip("\r")
++                  if len(line) > max_len:
++                      offending.append((lineno, len(line), line))
++              if offending:
++                  failed = True
++                  print(f"FAIL {short}: commit message exceeds {max_len} chars:")
++                  for lineno, length, line in offending:
++                      print(f"  line {lineno} ({length} > {max_len}): {line}")
++              else:
++                  subject = lines[0] if lines else ""
++                  print(f"PASS {short}: {subject}")
++
++          if failed:
++              sys.exit(1)
++          print(f"All {len(commits)} commit(s) comply with the {max_len}-character limit.")
++          PY
 diff --git a/Android.bp b/Android.bp
 index 71520e6d..e5d4c1ee 100644
 --- a/Android.bp
@@ -219208,6 +219308,68 @@ index b8fb9bd0..628a04fa 100644
    return true;
  }
  
+diff --git a/runtime/run_main.cc b/runtime/run_main.cc
+index f158c49a..069658f7 100644
+--- a/runtime/run_main.cc
++++ b/runtime/run_main.cc
+@@ -23,6 +23,9 @@
+ #include <functional>  // std::ref
+ #include <random>
+ 
++// region digitalis
++#include "berberis/base/bit_util.h"  // AlignDown
++// endregion
+ #include "berberis/guest_os_primitives/guest_thread.h"
+ #include "berberis/guest_os_primitives/guest_thread_manager.h"  // GetCurrentGuestThread
+ #include "berberis/guest_os_primitives/scoped_pending_signals.h"
+@@ -63,8 +66,11 @@ void RunMain(GuestAddr entry_point,
+              GuestAddr phdr_table,
+              size_t phdr_count,
+              GuestAddr vdso_base_addr) {
+-  uint8_t random_bytes[16];
+-  FillRandomBuf(random_bytes, sizeof(random_bytes));
++  // region digitalis - moved to guest main thread stack below so AT_RANDOM
++  // outlives the detached host startup thread's pthread_exit().
++  // uint8_t random_bytes[16];
++  // FillRandomBuf(random_bytes, sizeof(random_bytes));
++  // endregion
+ 
+   GuestThread* main_thread = GetCurrentGuestThread();
+   ThreadState* state = main_thread->state();
+@@ -74,7 +80,20 @@ void RunMain(GuestAddr entry_point,
+   CPUState& cpu = state->cpu;
+   ScopedVirtualGuestCallFrame virtual_guest_call_frame(&cpu, entry_point);
+ 
+-  GuestAddr updated_stack = InitKernelArgs(GetStackRegister(cpu),
++  // region digitalis
++  // Place AT_RANDOM bytes on the guest main thread stack rather than on the
++  // host thread stack: for Android apps, GuestLoader::StartGuestMainThread()
++  // runs RunMain() on a detached host thread that exits via pthread_exit() in
++  // AppProcess::PostInit(). DisallowStackUnmap() retains the guest stack for
++  // the process lifetime, whereas Bionic recycles/zeroes the detached host
++  // stack, leaving AT_RANDOM dangling or all-zero.
++  GuestAddr guest_sp = AlignDown(GetStackRegister(cpu) - sizeof(uint8_t[16]), 16);
++  auto* random_bytes = ToHostAddr<uint8_t[16]>(guest_sp);
++  FillRandomBuf(*random_bytes, sizeof(*random_bytes));
++
++  // GuestAddr updated_stack = InitKernelArgs(GetStackRegister(cpu),
++  GuestAddr updated_stack = InitKernelArgs(guest_sp,
++  // endregion
+                                            argc,
+                                            argv,
+                                            envp,
+@@ -83,7 +102,10 @@ void RunMain(GuestAddr entry_point,
+                                            phdr_table,
+                                            phdr_count,
+                                            vdso_base_addr,
+-                                           &random_bytes);
++  // region digitalis
++  //                                          &random_bytes);
++                                           random_bytes);
++  // endregion
+   SetStackRegister(cpu, updated_stack);
+ 
+   // Main thread's stack contains envp and aux that may be used by other threads.
 diff --git a/runtime/runtime_library/Android.bp b/runtime/runtime_library/Android.bp
 index 6461b26e..83285ada 100644
 --- a/runtime/runtime_library/Android.bp
@@ -221120,6 +221282,3 @@ index 13540790..cfacc984 100644
  // Must be valid instruction address. 0 is invalid as the compiler optimizes call(0) to UD.
  constexpr uintptr_t kNoExecAddr = 4096;
  
--- 
-2.98.0
-
