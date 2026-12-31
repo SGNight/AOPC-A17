@@ -338,4 +338,5 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Folder-layout QEMU boot verified with the production init and `fs_mgr`: `system.img`/`vendor.img` loop-mounted from `/AOPC`, `/metadata` and `/data` bind-mounted from `/AOPC`, and `late-fs` finished in under a second with no 20s `/data` wait.
 - Replaced `Camoufox <camoufox@local>` patch authors with `SGNight <sgnight@users.noreply.github.com>` and removed the leftover Claude trailer from the `firmware_loader` patch.
 - Reset `frameworks/libs/binary_translation` from the Digitalis branch to its pinned AOSP revision so the main tree no longer carries Digitalis native-bridge code.
+- Rebuilt `aopc-trunk_staging-userdebug` and the release image `AOPC-x86_64_30-12-2026.img` after the reset; compressed image checksum verified.
 - 83LC hardware sensor verification still pending.

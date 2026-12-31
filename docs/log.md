@@ -11010,3 +11010,8 @@ at **L3**.
 - **Changes.** Reset `android_17/frameworks/libs/binary_translation` to pinned revision `863b583dc91e18497448d6f33dd949488b484dd7`. Re-checked `libnb` patch sites and the Houdini donor blob; started a fresh `./build.sh android` after the reset.
 - **Checked.** `./tools/check-houdini-blob.sh` -> ok; `libnb/tools/check-patches.py` -> all 9 sites match; `./tools/check-patch-series.sh` -> all series OK; `./tools/precheck.sh` -> clean (13 warn); the built `out/disk/system.raw` has `libnb.so`, `libhoudini.so` and `init.houdini.rc` and no Berberis files. `git -C android_17/frameworks/libs/binary_translation log -1` -> `863b583d`.
 - **Not claimed.** The new Android build was still running when this entry was written; no hardware boot was run.
+
+## [2026-12-31] native bridge - rebuild and release image after Digitalis reset
+- **Changes.** None; completed the `./build.sh android` run started after the reset, then ran `./build.sh image`. Logs: `/tmp/build-android.log`, `/tmp/build-image.log`.
+- **Checked.** Android build succeeded in 11:58 (`ninja: ... Build Succeeded: 302 steps`; `android build complete`); image build wrote `release/AOPC-x86_64_30-12-2026.img` and `.zst`; `sha256sum -c AOPC-x86_64_30-12-2026.img.zst.sha256` -> `OK`. Product checks confirmed `AopcBuildTester`, `AOPCUIShared`, `GamesManager`, widgets, wallpapers, setup wizard, help and Mesa in the image.
+- **Not claimed.** No QEMU boot or hardware boot was run on this new image.
