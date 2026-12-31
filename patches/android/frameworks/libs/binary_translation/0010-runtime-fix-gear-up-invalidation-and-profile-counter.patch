@@ -1,0 +1,195 @@
+From fca7366a1ef94478d690c0a674bdb3ac80dc2ab1 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Thu, 31 Dec 2026 15:22:10 -0300
+Subject: [PATCH 10/10] runtime: fix gear-up invalidation and profile counter
+ race
+
+Mark entries locked for gear-up from executable lite code so InvalidateGuestRange reports them and callers flush the guest code cache. Use LOCK XADD for the lite profile counter since TriggerGearShift updates the same field from another thread, and add regression tests.
+
+Change-Id: I780f24cb12a2f261a40b65a3f7de41ade8c02f54
+---
+ .../arm64_to_x86_64/lite_translate_region.cc  |  4 +-
+ .../runtime_primitives/translation_cache.h    |  7 +++-
+ runtime_primitives/translation_cache.cc       | 29 +++++++++------
+ runtime_primitives/translation_cache_test.cc  | 37 +++++++++++++++++++
+ 4 files changed, 64 insertions(+), 13 deletions(-)
+
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translate_region.cc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translate_region.cc
+index 2d7f1fb8..0b859608 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translate_region.cc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translate_region.cc
+@@ -48,7 +48,9 @@ void GenIncrementProfileCounter(x86_64::Assembler* as, const LiteTranslateParams
+ 
+   as->Movq(as->rcx, std::bit_cast<int64_t>(params.counter_location));
+   static_assert(sizeof(*params.counter_location) == 4);
+-  as->Addl({.base = as->rcx}, 1);
++  // TriggerGearShift updates the same counter from another thread.
++  as->Movl(as->rdx, int32_t{1});
++  as->LockXaddl({.base = as->rcx}, as->rdx);
+   as->Cmpl({.base = as->rcx}, params.counter_threshold);
+   as->Jcc(x86_64::Assembler::Condition::kGreater, params.counter_threshold_callback);
+ }
+diff --git a/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h b/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
+index 698a0681..d6c8acfb 100644
+--- a/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
++++ b/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
+@@ -71,6 +71,11 @@ struct GuestCodeEntry {
+ 
+   // The number of times this entry has been invoked.
+   uint32_t invocation_counter;
++
++  // True when this entry was locked for gear-up translation from executable
++  // (lite-translated) code. Invalidating such a translation must report that
++  // code may still be running, so callers flush the guest code cache.
++  bool locked_from_executable;
+ };
+ 
+ // Cache of translated code regions:
+@@ -235,7 +240,7 @@ class TranslationCache {
+ 
+   void LockForTranslationUnsafe(GuestCodeEntry* entry);
+ 
+-  void InvalidateEntriesBeingTranslatedUnsafe();
++  bool InvalidateEntriesBeingTranslatedUnsafe();
+ 
+   // ATTENTION: all GuestCodeEntry state transitions must be protected by mutex!
+   mutable std::mutex mutex_;
+diff --git a/runtime_primitives/translation_cache.cc b/runtime_primitives/translation_cache.cc
+index fb3c6be6..ae22c9bb 100644
+--- a/runtime_primitives/translation_cache.cc
++++ b/runtime_primitives/translation_cache.cc
+@@ -93,6 +93,7 @@ GuestCodeEntry* TranslationCache::LockForGearUpTranslation(GuestAddr pc) {
+     return nullptr;
+   }
+ 
++  entry->locked_from_executable = true;
+   LockForTranslationUnsafe(entry);
+   return entry;
+ }
+@@ -138,6 +139,7 @@ void TranslationCache::SetTranslatedAndUnlock(GuestAddr pc,
+   entry->host_size = code.size;
+   entry->guest_size = guest_size;
+   entry->kind = kind;
++  entry->locked_from_executable = false;
+ 
+   size_t num_erased = translating_.erase(entry);
+   CHECK_EQ(num_erased, 1);
+@@ -207,7 +209,7 @@ GuestCodeEntry* TranslationCache::AddUnsafe(GuestAddr pc,
+                                             GuestCodeEntry::Kind kind,
+                                             bool* added) {
+   auto [it, inserted] = guest_entries_.emplace(
+-      std::pair{pc, GuestCodeEntry{host_code_ptr, host_code_piece.size, guest_size, kind, 0}});
++      std::pair{pc, GuestCodeEntry{host_code_ptr, host_code_piece.size, guest_size, kind, 0, false}});
+ 
+   if (inserted) {
+     host_code_ptr->store(host_code_piece.code);
+@@ -262,16 +264,21 @@ GuestAddr TranslationCache::SlowLookupGuestCodeEntryPCByHostPC(HostCode pc) {
+   return 0;
+ }
+ 
+-void TranslationCache::InvalidateEntriesBeingTranslatedUnsafe() {
++bool TranslationCache::InvalidateEntriesBeingTranslatedUnsafe() {
++  bool invalidated_executable = false;
+   for (GuestCodeEntry* entry : translating_) {
+     CHECK(entry->kind == GuestCodeEntry::Kind::kUnderProcessing);
+     CHECK_EQ(entry->host_code->load(), kEntryTranslating);
++    if (entry->locked_from_executable) {
++      invalidated_executable = true;
++    }
+     entry->host_code->store(kEntryInvalidating);
+     entry->host_size = 0;  // TODO(b/232598137): set true host_size?
+     // entry->guest_size and entry->kind remain from 'translating'.
+     // The entry will be erased on SetTranslatedAndUnlock.
+   }
+   translating_.clear();
++  return invalidated_executable;
+ }
+ 
+ bool TranslationCache::InvalidateGuestRange(GuestAddr start, GuestAddr end) {
+@@ -289,7 +296,13 @@ bool TranslationCache::InvalidateGuestRange(GuestAddr start, GuestAddr end) {
+   // Translating entries that come after the end of the region being invalidated. But whether this
+   // would be beneficial is unclear and unlikely, and furthermore we may change the "linear" aspect
+   // later e.g. to follow static jumps.
+-  InvalidateEntriesBeingTranslatedUnsafe();
++  //
++  // Tracks whether we invalidated any entry that a running thread might still be
++  // executing (already-translated, being-wrapped, or an executable lite region
++  // currently being re-translated for gear-up). Only then must the caller flush
++  // the guest code cache; a range with no such entry (e.g. freshly-written code
++  // not yet translated) lets the caller skip that very expensive step.
++  bool invalidated_executable = InvalidateEntriesBeingTranslatedUnsafe();
+ 
+   std::map<GuestAddr, GuestCodeEntry>::iterator first;
+   if (start <= max_guest_size_) {
+@@ -298,12 +311,6 @@ bool TranslationCache::InvalidateGuestRange(GuestAddr start, GuestAddr end) {
+     first = guest_entries_.upper_bound(start - max_guest_size_);
+   }
+ 
+-  // Tracks whether we invalidated any entry that a running thread might still be
+-  // executing (already-translated or being-wrapped). Only then must the caller
+-  // flush the guest code cache; a range with no such entry (e.g. freshly-written
+-  // code not yet translated) lets the caller skip that very expensive step.
+-  bool invalidated_executable = false;
+-
+   while (first != guest_entries_.end()) {
+     auto curr = first++;
+     auto guest_pc = curr->first;
+@@ -364,8 +371,8 @@ void TranslationCache::TriggerGearShift(GuestAddr target, size_t range) {
+       break;
+     }
+     if (entry.kind == GuestCodeEntry::Kind::kLiteTranslated) {
+-      // Lite translator may update the counter non-atomically for efficiency, but here
+-      // we can be more strict.
++      // Lite translator increments the counter with LOCK XADD; keep this store
++      // atomic as well so readers see a whole value.
+       auto* counter = std::bit_cast<std::atomic<uint32_t>*>(&entry.invocation_counter);
+       *counter = config::kGearSwitchThreshold;
+     }
+diff --git a/runtime_primitives/translation_cache_test.cc b/runtime_primitives/translation_cache_test.cc
+index 63a19db7..6ecef684 100644
+--- a/runtime_primitives/translation_cache_test.cc
++++ b/runtime_primitives/translation_cache_test.cc
+@@ -292,6 +292,43 @@ bool Translate(TranslationCache* tc, GuestAddr pc, uint32_t size, HostCodeAddr h
+   return true;
+ }
+ 
++TEST(TranslationCacheTest, InvalidateGearUpTranslatingFromExecutable) {
++  TranslationCache tc;
++
++  ASSERT_TRUE(Translate(&tc, kGuestPC, 1, kHostCodeStub));
++  GuestCodeEntry* entry = tc.LookupGuestCodeEntryUnsafeForTesting(kGuestPC);
++  ASSERT_TRUE(entry);
++  entry->kind = GuestCodeEntry::Kind::kLiteTranslated;
++
++  entry = tc.LockForGearUpTranslation(kGuestPC);
++  ASSERT_TRUE(entry);
++  ASSERT_EQ(kEntryTranslating, tc.GetHostCodePtr(kGuestPC)->load());
++
++  // Lite code may still be running, so callers must flush the code cache.
++  ASSERT_TRUE(tc.InvalidateGuestRange(kGuestPC, kGuestPC + 1));
++  ASSERT_EQ(kEntryInvalidating, tc.GetHostCodePtr(kGuestPC)->load());
++
++  tc.SetTranslatedAndUnlock(
++      kGuestPC, entry, 1, GuestCodeEntry::Kind::kHeavyOptimized, {kHostCodeStub, 4});
++  ASSERT_EQ(kEntryNotTranslated, tc.GetHostCodePtr(kGuestPC)->load());
++  ASSERT_FALSE(tc.LookupGuestCodeEntryUnsafeForTesting(kGuestPC));
++}
++
++TEST(TranslationCacheTest, InvalidateFreshTranslatingDoesNotInvalidateExecutable) {
++  TranslationCache tc;
++
++  GuestCodeEntry* entry = tc.AddAndLockForTranslation(kGuestPC, 0);
++  ASSERT_TRUE(entry);
++  ASSERT_EQ(kEntryTranslating, tc.GetHostCodePtr(kGuestPC)->load());
++
++  ASSERT_FALSE(tc.InvalidateGuestRange(kGuestPC, kGuestPC + 1));
++  ASSERT_EQ(kEntryInvalidating, tc.GetHostCodePtr(kGuestPC)->load());
++
++  tc.SetTranslatedAndUnlock(
++      kGuestPC, entry, 1, GuestCodeEntry::Kind::kSpecialHandler, {kHostCodeStub, 4});
++  ASSERT_EQ(kEntryNotTranslated, tc.GetHostCodePtr(kGuestPC)->load());
++}
++
+ TEST(TranslationCacheTest, LockForGearUpTranslation) {
+   TranslationCache tc;
+ 

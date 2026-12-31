@@ -1,0 +1,113 @@
+From c3988f1a5654d147041b76f88643bf56989641f6 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Thu, 31 Dec 2026 15:22:10 -0300
+Subject: [PATCH 08/10] runtime: gate CPUID features on leaf presence and OS
+ AVX state
+
+Missing CPUID leaves previously read stale values; AVX, F16C, FMA and AVX2 also require OSXSAVE plus XCR0 XMM/YMM state or VEX-encoded instructions fault at runtime.
+
+Change-Id: I1b851276f4fb4923da63b3523cbf8914f2b7c15c
+---
+ runtime_primitives/platform.cc | 75 +++++++++++++++++++++-------------
+ 1 file changed, 47 insertions(+), 28 deletions(-)
+
+diff --git a/runtime_primitives/platform.cc b/runtime_primitives/platform.cc
+index 5cf55e8e..f0b2a93e 100644
+--- a/runtime_primitives/platform.cc
++++ b/runtime_primitives/platform.cc
+@@ -28,6 +28,13 @@ namespace berberis::host_platform {
+ namespace {
+ 
+ #if defined(__i386__) || defined(__x86_64__)
++bool IsAvxStateEnabledByOs() {
++  unsigned int xcr0_lo, xcr0_hi;
++  __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
++  // XMM and YMM state must both be saved by the OS context switcher.
++  return (xcr0_lo & 0b110) == 0b110;
++}
++
+ auto Init() {
+   PlatformCapabilities platform_capabilities = {};
+   unsigned int eax, ebx, ecx, edx;
+@@ -35,41 +42,53 @@ auto Init() {
+   // not usable there: https://twitter.com/instlatx64/status/1322503571288559617
+   // That's why we need special emulated CPUID flag for these instructions.
+   bool use_pdep_if_present = true;
++  bool has_avx_state = false;
++  const unsigned int max_basic_leaf = __get_cpuid_max(0, nullptr);
++  const unsigned int max_extended_leaf = __get_cpuid_max(0x8000'0000, nullptr);
+   __cpuid(0, eax, ebx, ecx, edx);
+-  if (((ebx == signature_AMD_ebx && ecx == signature_AMD_ecx && edx == signature_AMD_edx) ||
+-       (ebx == signature_HYGON_ebx && ecx == signature_HYGON_ecx && edx == signature_HYGON_edx))) {
+-    platform_capabilities.kIsAuthenticAMD = true;
++  const bool is_authentic_amd =
++      (ebx == signature_AMD_ebx && ecx == signature_AMD_ecx && edx == signature_AMD_edx) ||
++      (ebx == signature_HYGON_ebx && ecx == signature_HYGON_ecx && edx == signature_HYGON_edx);
++  platform_capabilities.kIsAuthenticAMD = is_authentic_amd;
++  if (max_basic_leaf >= 1) {
+     __cpuid(1, eax, ebx, ecx, edx);
+-    uint8_t family = (eax >> 8) & 0b1111;
+-    if (family == 0b1111) {
+-      family += (eax >> 20) & 0b11111111;
++    if (is_authentic_amd) {
++      uint8_t family = (eax >> 8) & 0b1111;
++      if (family == 0b1111) {
++        family += (eax >> 20) & 0b11111111;
++      }
+       if (family < 0x19) {
+         use_pdep_if_present = false;
+       }
+     }
+-  } else {
+-    __cpuid(1, eax, ebx, ecx, edx);
++    // VEX-encoded instructions #UD unless the OS enabled XSAVE and XMM/YMM
++    // state; CPUID feature bits alone are not enough.
++    has_avx_state = (ecx & bit_OSXSAVE) && (ecx & bit_AVX) && IsAvxStateEnabledByOs();
++    platform_capabilities.kHasAES = ecx & bit_AES;
++    platform_capabilities.kHasAVX = has_avx_state;
++    platform_capabilities.kHasCLMUL = ecx & bit_PCLMUL;
++    platform_capabilities.kHasF16C = (ecx & bit_F16C) && has_avx_state;
++    platform_capabilities.kHasFMA = (ecx & bit_FMA) && has_avx_state;
++    platform_capabilities.kHasPOPCNT = ecx & bit_POPCNT;
++    platform_capabilities.kHasSSE3 = ecx & bit_SSE3;
++    platform_capabilities.kHasSSSE3 = ecx & bit_SSSE3;
++    platform_capabilities.kHasSSE4_1 = ecx & bit_SSE4_1;
++    platform_capabilities.kHasSSE4_2 = ecx & bit_SSE4_2;
++  }
++  if (max_extended_leaf >= 0x8000'0001) {
++    __cpuid(0x8000'0001, eax, ebx, ecx, edx);
++    platform_capabilities.kHasFMA4 = (ecx & bit_FMA4) && has_avx_state;
++    platform_capabilities.kHasLZCNT = ecx & bit_LZCNT;
++    platform_capabilities.kHasSSE4a = ecx & bit_SSE4a;
++  }
++  if (max_basic_leaf >= 7) {
++    __cpuid_count(7, 0, eax, ebx, ecx, edx);
++    platform_capabilities.kHasAVX2 = (ebx & bit_AVX2) && has_avx_state;
++    platform_capabilities.kHasBMI = ebx & bit_BMI;
++    platform_capabilities.kHasBMI2 = ebx & bit_BMI2;
++    platform_capabilities.kHasPDEP = (ebx & bit_BMI2) && use_pdep_if_present;
++    platform_capabilities.kHasSHA = ebx & bit_SHA;
+   }
+-  platform_capabilities.kHasAES = ecx & bit_AES;
+-  platform_capabilities.kHasAVX = ecx & bit_AVX;
+-  platform_capabilities.kHasCLMUL = ecx & bit_PCLMUL;
+-  platform_capabilities.kHasF16C = ecx & bit_F16C;
+-  platform_capabilities.kHasFMA = ecx & bit_FMA;
+-  platform_capabilities.kHasPOPCNT = ecx & bit_POPCNT;
+-  platform_capabilities.kHasSSE3 = ecx & bit_SSE3;
+-  platform_capabilities.kHasSSSE3 = ecx & bit_SSSE3;
+-  platform_capabilities.kHasSSE4_1 = ecx & bit_SSE4_1;
+-  platform_capabilities.kHasSSE4_2 = ecx & bit_SSE4_2;
+-  __cpuid(0x8000'0001, eax, ebx, ecx, edx);
+-  platform_capabilities.kHasFMA4 = ecx & bit_FMA4;
+-  platform_capabilities.kHasLZCNT = ecx & bit_LZCNT;
+-  platform_capabilities.kHasSSE4a = ecx & bit_SSE4a;
+-  __cpuid_count(7, 0, eax, ebx, ecx, edx);
+-  platform_capabilities.kHasAVX2 = ebx & bit_AVX2;
+-  platform_capabilities.kHasBMI = ebx & bit_BMI;
+-  platform_capabilities.kHasBMI2 = ebx & bit_BMI2;
+-  platform_capabilities.kHasPDEP = ebx & bit_BMI2 && use_pdep_if_present;
+-  platform_capabilities.kHasSHA = ebx & bit_SHA;
+   platform_capabilities.kHasCustomCapability = IsConfigFlagSet(kPlatformCustomCPUCapability);
+   return platform_capabilities;
+ }

@@ -353,3 +353,6 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Enabled auto-rotation in the SettingsProvider overlay with a one-time seed migration, and made the Action Center rotation tile cycle `USER_ROTATION` through 0→1→2→3→0 instead of only toggling rotation lock (framework patch `0036`).
 - Completed the full kernel (#146), Android and image build with the ISH registration fix, auto-rotation defaults and four-way rotation tile; release `AOPC-x86_64_31-12-2026.img.zst` is 2,089,628,850 bytes with sha256 `819624bef137fa29616037db6c28020122ca7d788cc9dcf4f2b50ba56e9cab2a`.
 - Merged `main` into `test/digitalis-a17-r2` and refreshed the Digitalis backend to `84f377ae` (AT_RANDOM placement on the guest main stack and CI commit-length lint).
+
+## 2027-01-01
+- Audited the Digitalis ARM64-to-x86_64 bridge, added host CPU feature guards and translation-cache/profile-counter fixes (patches 0008-0010), and documented the bridge in its README (patch 0011).

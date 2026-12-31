@@ -1,0 +1,1556 @@
+From ce423c24ad41aa3b8e1d7a19099266b3d9df34b1 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Thu, 31 Dec 2026 15:22:10 -0300
+Subject: [PATCH 09/10] translator: guard non-baseline x86 instructions on host
+ features
+
+The AOSP x86_64 build targets SSE3 baseline; SSSE3, SSE4.1, SSE4.2, CLMUL, BMI and AVX are optional. Guard lite and heavy lowering paths that emit those instructions and fold TZCNT only when BMI1 is present.
+
+Change-Id: Ib652945bd5ac2420cf9e214e803dc675b34e16bb
+---
+ cpu_emulation/backend/x86_64/insn_folding.cc  |   5 +-
+ .../heavy_optimizer/arm64/frontend.cc         | 286 +++++++++++++++++-
+ .../arm64_to_x86_64/lite_translator.h         |   4 +
+ .../lite_translator_fp_dataproc.inc           |   4 +
+ .../lite_translator_fp_scalar.inc             |   3 +
+ .../lite_translator_simd_copy.inc             |   7 +
+ .../lite_translator_simd_fp_misc.inc          |   9 +
+ .../lite_translator_simd_indexed.inc          |   3 +
+ ..._translator_simd_scalar_pairwise_shift.inc |  24 +-
+ ...te_translator_simd_scalar_two_reg_misc.inc |   4 +-
+ .../lite_translator_simd_struct_ldst.inc      |   2 +
+ .../lite_translator_simd_three_diff_perm.inc  |  22 ++
+ .../lite_translator_simd_three_same.inc       |  30 ++
+ .../lite_translator_simd_two_reg_misc.inc     |  63 +++-
+ 14 files changed, 450 insertions(+), 16 deletions(-)
+
+diff --git a/cpu_emulation/backend/x86_64/insn_folding.cc b/cpu_emulation/backend/x86_64/insn_folding.cc
+index a8ee3ba3..4406514b 100644
+--- a/cpu_emulation/backend/x86_64/insn_folding.cc
++++ b/cpu_emulation/backend/x86_64/insn_folding.cc
+@@ -26,6 +26,7 @@
+ #include "berberis/backend/code_emitter.h"  // for CodeEmitter::Condition
+ #include "berberis/base/algorithm.h"
+ #include "berberis/base/logging.h"
++#include "berberis/runtime_primitives/platform.h"
+ 
+ namespace berberis::x86_64 {
+ 
+@@ -462,7 +463,9 @@ std::tuple<FoldingType, berberis::MachineInsn*> InsnFolding::TryFoldCountLeading
+     return {FoldingType::kImpossible, nullptr};
+   }
+   berberis::MachineInsn* new_insn;
+-  if (kBMI) {
++  // The LZCNT input form (kBMI) says nothing about the host supporting BMI1;
++  // TZCNT without BMI1 decodes as BSF, which is wrong for zero input.
++  if (host_platform::kHasBMI) {
+     if (kIsInput64Bit) {
+       new_insn = machine_ir_->NewInsn<TzcntqRegReg>(insn->RegAt(0), copy->RegAt(1), insn->RegAt(2));
+     } else {
+diff --git a/cpu_emulation/heavy_optimizer/arm64/frontend.cc b/cpu_emulation/heavy_optimizer/arm64/frontend.cc
+index e9363321..22e4f902 100644
+--- a/cpu_emulation/heavy_optimizer/arm64/frontend.cc
++++ b/cpu_emulation/heavy_optimizer/arm64/frontend.cc
+@@ -1508,6 +1508,14 @@ void HeavyOptimizerFrontend::EmitFcvtz(const Decoder::FpIntConvArgs& args,
+   if (!success()) {
+     return;
+   }
++  if (ties_away && is_double && !host_platform::kHasSSE4_2) {
++    UndefinedReturningVoid();
++    return;
++  }
++  if (round_imm >= 0 && !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+   // Commit the integer result: X[rd] (GP form, rd==31 discards) or the low
+   // 64-bit lane of V[rd] with Vd[127:64] zeroed (scalar-SIMD `.d` form).
+   auto commit = [&](Register result) {
+@@ -4953,6 +4961,10 @@ void HeavyOptimizerFrontend::FpIntConversion(const Decoder::FpIntConvArgs& args)
+   // (GenGetSimd<16> full load, PEXTRQ/PINSRQ lane 1, GenSetSimd<16> full store),
+   // matching the INS-general / UMOV.D handlers and lite_translator_fp_scalar.inc.
+   if (args.rmode == 0b01 && (args.op == 0b110 || args.op == 0b111)) {
++    if (!host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     if (args.op == 0b111) {
+       // FMOV Vd.D[1], Xn: write V[rd].D[1] = Xn, leaving V[rd].D[0] intact.
+       const int32_t vd_off = GetVRegOffset(args.rd);
+@@ -5106,6 +5118,15 @@ void HeavyOptimizerFrontend::FpDataProc1Lowering(const Decoder::FpDataProc1Args&
+     UndefinedReturningVoid(BailReason::kUnsupportedFpType);
+     return;
+   }
++  if (args.opcode == 0b001000 || args.opcode == 0b001001 ||
++      args.opcode == 0b001010 || args.opcode == 0b001011 ||
++      args.opcode == 0b001100 || args.opcode == 0b001110 ||
++      args.opcode == 0b001111) {
++    if (!host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
++  }
+   if (args.ftype == 0b11) {
+     // FP16 one-source ops. FMOV/FABS/FNEG are pure 16-bit bit ops (no F16C);
+     // FCVT-from-half, FSQRT, FRINT*, FRINTA use the F16C round-trip. Bit-exact
+@@ -5784,6 +5805,10 @@ void HeavyOptimizerFrontend::AdvSimdBf16ThreeSame(const Decoder::Bf16ThreeSameAr
+     UndefinedReturningVoid();
+     return;
+   }
++  if (!is_bfmlal && !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+ 
+   const int32_t vn_off = GetVRegOffset(args.rn);
+   const int32_t vm_off = GetVRegOffset(args.rm);
+@@ -5940,6 +5965,10 @@ void HeavyOptimizerFrontend::AdvSimdMatMul(const Decoder::MatMulArgs& args) {
+   if (!success()) {
+     return;
+   }
++  if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++    UndefinedReturningVoid();
++    return;
++  }
+   using Op = Decoder::MatMulOpcode;
+   const bool n_signed = (args.opcode == Op::kSmmla);
+   const bool m_signed = (args.opcode == Op::kSmmla || args.opcode == Op::kUsmmla);
+@@ -5998,6 +6027,10 @@ void HeavyOptimizerFrontend::AdvSimdDotProduct(const Decoder::DotProductArgs& ar
+   if (!success()) {
+     return;
+   }
++  if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++    UndefinedReturningVoid();
++    return;
++  }
+   using Op = Decoder::DotProductOpcode;
+   const bool n_signed = (args.opcode == Op::kSdot || args.opcode == Op::kSdotIdx ||
+                          args.opcode == Op::kSudotIdx);
+@@ -6095,6 +6128,10 @@ void HeavyOptimizerFrontend::SimdModifiedImm(const Decoder::SimdModifiedImmArgs&
+   const uint64_t lo = static_cast<uint64_t>(value);
+   // Q==0 operates on the low 64 bits and zeroes the upper 64 of V[rd].
+   const uint64_t hi = args.q ? static_cast<uint64_t>(value >> 64) : 0;
++  if (hi != 0 && !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+   const int32_t off = GetVRegOffset(args.rd);
+ 
+   // Build the 128-bit immediate constant into a PXOR-zeroed XMM. For Q==0 the
+@@ -6399,6 +6436,10 @@ void HeavyOptimizerFrontend::AdvSimdCopy(const Decoder::AdvSimdCopyArgs& args) {
+       UndefinedReturningVoid();  // reserved imm5
+       return;
+     }
++    if (esize != 2 && !host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t off = GetVRegOffset(args.rd);
+     FpRegister xmm = AllocTempSimdReg();
+     builder_.GenGetSimd<16>(xmm.machine_reg(), off);
+@@ -6453,6 +6494,10 @@ void HeavyOptimizerFrontend::AdvSimdCopy(const Decoder::AdvSimdCopyArgs& args) {
+       UndefinedReturningVoid();  // reserved imm5
+       return;
+     }
++    if (esize != 2 && !host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t vn_off =
+         GetVRegOffset(args.rn);
+ 
+@@ -6633,6 +6678,10 @@ void HeavyOptimizerFrontend::AdvSimdCopy(const Decoder::AdvSimdCopyArgs& args) {
+       UndefinedReturningVoid();
+       return;
+     }
++    if ((esize == 1 || esize == 2) && !host_platform::kHasSSSE3) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t vn_off =
+         GetVRegOffset(args.rn);
+     FpRegister xmm = AllocTempSimdReg();
+@@ -6715,6 +6764,11 @@ void HeavyOptimizerFrontend::AdvSimdCopy(const Decoder::AdvSimdCopyArgs& args) {
+     UndefinedReturningVoid();
+     return;
+   }
++  if ((esize_bits == 0x01 && !host_platform::kHasSSSE3) ||
++      (esize_bits == 0x04 && !host_platform::kHasSSE4_1)) {
++    UndefinedReturningVoid();
++    return;
++  }
+ 
+   // Source GP value (XZR/WZR -> 0: a common compiler idiom to zero a vector).
+   Register src;
+@@ -7717,6 +7771,11 @@ void HeavyOptimizerFrontend::AdvSimdThreeSameLowering(const Decoder::AdvSimdThre
+       return;
+     }
+     const bool is_signed = (args.opcode == Decoder::AdvSimdThreeSameOpcode::kSshl);
++    if (is_64bit && (!host_platform::kHasSSE4_1 ||
++                     (is_signed && !host_platform::kHasSSE4_2))) {
++      UndefinedReturningVoid();
++      return;
++    }
+ 
+     FpRegister xa = AllocTempSimdReg();
+     FpRegister xsh = AllocTempSimdReg();
+@@ -8115,11 +8174,16 @@ void HeavyOptimizerFrontend::AdvSimdThreeSameLowering(const Decoder::AdvSimdThre
+   // byte width (native mod-256 wrap). The 16/32-bit forms fall through to the
+   // MLA/MLS block and the shared PMULLW/PMULLD switch below; the reserved .2D
+   // (size=11) form has no packed multiply and bails there. Byte SSHR/USHR
+-  // heavy above widens the same way with no SSE4.1 gate, so match that.
++  // heavy above widens the same way; PMOVZXBW requires SSE4.1, so bail to lite
++  // when the host lacks it.
+   if ((args.opcode == Decoder::AdvSimdThreeSameOpcode::kMul ||
+        args.opcode == Decoder::AdvSimdThreeSameOpcode::kMla ||
+        args.opcode == Decoder::AdvSimdThreeSameOpcode::kMls) &&
+       args.size == 0b00) {
++    if (!host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     FpRegister xn = AllocTempSimdReg();
+     FpRegister xm = AllocTempSimdReg();
+     builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
+@@ -8177,6 +8241,10 @@ void HeavyOptimizerFrontend::AdvSimdThreeSameLowering(const Decoder::AdvSimdThre
+       UndefinedReturningVoid();
+       return;
+     }
++    if (args.size == 0b10 && !host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const bool is_mls = (args.opcode == Decoder::AdvSimdThreeSameOpcode::kMls);
+     const int32_t vd_off =
+         GetVRegOffset(args.rd);
+@@ -8269,6 +8337,12 @@ void HeavyOptimizerFrontend::AdvSimdThreeSameLowering(const Decoder::AdvSimdThre
+       UndefinedReturningVoid();
+       return;
+     }
++    if ((args.opcode == Decoder::AdvSimdThreeSameOpcode::kUqadd ||
++         args.opcode == Decoder::AdvSimdThreeSameOpcode::kUqsub) &&
++        args.size == 0b10 && !host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     FpRegister xn = AllocTempSimdReg();
+     FpRegister xm = AllocTempSimdReg();
+     builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
+@@ -9140,6 +9214,10 @@ void HeavyOptimizerFrontend::AdvSimdThreeSameLowering(const Decoder::AdvSimdThre
+         UndefinedReturningVoid();
+         return;
+       }
++      if (args.size == 0b10 && !host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       break;
+     case Decoder::AdvSimdThreeSameOpcode::kAnd:
+     case Decoder::AdvSimdThreeSameOpcode::kOrr:
+@@ -9292,6 +9370,11 @@ void HeavyOptimizerFrontend::AdvSimdThreeDiff(const Decoder::AdvSimdThreeDiffArg
+   // The "long" result always fills 128 bits, so SetVRegFull q=true regardless
+   // of the Q ("2") variant.
+   if (args.opcode == Op::kPmull) {
++    if ((args.size == 0b11 && !host_platform::kHasCLMUL) ||
++        (args.size == 0b00 && !host_platform::kHasSSE4_1)) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t vn_o =
+         GetVRegOffset(args.rn);
+     const int32_t vm_o =
+@@ -9352,6 +9435,10 @@ void HeavyOptimizerFrontend::AdvSimdThreeDiff(const Decoder::AdvSimdThreeDiffArg
+       UndefinedReturningVoid();
+       return;
+     }
++    if (!host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const bool addsub_signed = (args.opcode == Op::kSaddl ||
+                                 args.opcode == Op::kSsubl ||
+                                 args.opcode == Op::kSaddw ||
+@@ -9461,6 +9548,11 @@ void HeavyOptimizerFrontend::AdvSimdThreeDiff(const Decoder::AdvSimdThreeDiffArg
+       UndefinedReturningVoid();
+       return;
+     }
++    if (!host_platform::kHasSSE4_1 ||
++        (args.size == 0b10 && !host_platform::kHasSSE4_2)) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const bool is_signed =
+         (args.opcode == Op::kSabdl || args.opcode == Op::kSabal);
+     const bool is_abal =
+@@ -9588,6 +9680,10 @@ void HeavyOptimizerFrontend::AdvSimdThreeDiff(const Decoder::AdvSimdThreeDiffArg
+     }
+     const bool is_sub = (args.opcode == Op::kSubhn || args.opcode == Op::kRsubhn);
+     const bool is_round = (args.opcode == Op::kRaddhn || args.opcode == Op::kRsubhn);
++    if ((is_round || args.size == 0b01) && !host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t vn_o =
+         GetVRegOffset(args.rn);
+     const int32_t vm_o =
+@@ -9672,6 +9768,11 @@ void HeavyOptimizerFrontend::AdvSimdThreeDiff(const Decoder::AdvSimdThreeDiffArg
+     }
+     const bool is_acc = (args.opcode != Op::kSqdmull);
+     const bool is_sub = (args.opcode == Op::kSqdmlsl);
++    if (!host_platform::kHasSSE4_1 ||
++        (is_acc && args.size == 0b10 && !host_platform::kHasSSE4_2)) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t vn_o =
+         GetVRegOffset(args.rn);
+     const int32_t vm_o =
+@@ -9808,6 +9909,10 @@ void HeavyOptimizerFrontend::AdvSimdThreeDiff(const Decoder::AdvSimdThreeDiffArg
+     UndefinedReturningVoid();
+     return;
+   }
++  if (!host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+   const bool is_signed = (args.opcode == Op::kSmull ||
+                           args.opcode == Op::kSmlal ||
+                           args.opcode == Op::kSmlsl);
+@@ -9920,6 +10025,10 @@ void HeavyOptimizerFrontend::AdvSimdSingleStruct(const Decoder::AdvSimdSingleStr
+   }
+   const int esize = 1 << args.size;  // 1/2/4/8 bytes (B/H/S/D).
+   const int32_t vec_bytes = args.q ? 16 : 8;
++  if (esize != 2 && !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+ 
+   Register base_orig = (args.rn == 31) ? GetSp() : GetReg(args.rn);
+   Register base = ApplyTbi(base_orig);
+@@ -10096,6 +10205,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+         UndefinedReturningVoid();
+         return;
+       }
++      if (!host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       // Constants are materialized with AllocOnesSimdReg/AllocZeroedSimdReg
+       // rather than the assembler idiom of self-PCMPEQD/self-PXOR on a fresh
+       // temp: in MachineIR that reads the register before anything defines it
+@@ -10208,6 +10321,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+       builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
+       switch (args.size) {
+         case 0b00: {
++          if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++            UndefinedReturningVoid();
++            return;
++          }
+           FpRegister xmask = AllocTempSimdReg();
+           Register mlo = std::get<0>(Gen<x86_64::MovqRegImm>(int64_t{0x0001020304050607LL}));
+           GenRaw<x86_64::MovqXRegReg>(xmask.machine_reg(), mlo);
+@@ -10241,6 +10358,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+       builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
+       switch (args.size) {
+         case 0b00: {
++          if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++            UndefinedReturningVoid();
++            return;
++          }
+           FpRegister xmask = AllocTempSimdReg();
+           Register mlo = std::get<0>(Gen<x86_64::MovqRegImm>(int64_t{0x0405060700010203LL}));
+           GenRaw<x86_64::MovqXRegReg>(xmask.machine_reg(), mlo);
+@@ -10271,6 +10392,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+         UndefinedReturningVoid();
+         return;
+       }
++      if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++        UndefinedReturningVoid();
++        return;
++      }
+       FpRegister xtable_lo = AllocTempSimdReg();
+       FpRegister xtable_hi = AllocTempSimdReg();
+       FpRegister xmask = AllocTempSimdReg();
+@@ -10316,6 +10441,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+         return;
+       }
+       if (args.size == 0b01) {
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++          UndefinedReturningVoid();
++          return;
++        }
+         FpRegister xlow_table = AllocTempSimdReg();
+         FpRegister xhigh_table = AllocTempSimdReg();
+         FpRegister xmask = AllocTempSimdReg();
+@@ -10449,6 +10578,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+         }
+         return;
+       }
++      if (args.size == 0b11 && !host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       FpRegister xn = AllocTempSimdReg();
+       FpRegister xz = AllocZeroedSimdReg();
+       builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
+@@ -10681,6 +10814,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+         UndefinedReturningVoid();
+         return;
+       }
++      if (!host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       FpRegister xn = AllocTempSimdReg();
+       builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
+       if (args.q) {
+@@ -10722,6 +10859,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     case Decoder::AdvSimdTwoRegMiscOpcode::kSqxtun: {
+       const auto opc = args.opcode;
+       if (args.size == 0b10) {
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSE4_2) {
++          UndefinedReturningVoid();
++          return;
++        }
+         FpRegister x = AllocTempSimdReg();
+         builder_.GenGetSimd<16>(x.machine_reg(), vn_off);
+         // Broadcast a 64-bit constant into both lanes.
+@@ -10783,6 +10924,14 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+         UndefinedReturningVoid();
+         return;
+       }
++      if (((args.size == 0b01 &&
++            opc != Decoder::AdvSimdTwoRegMiscOpcode::kSqxtn) ||
++           (args.size == 0b00 &&
++            opc == Decoder::AdvSimdTwoRegMiscOpcode::kUqxtn)) &&
++          !host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       FpRegister xn = AllocTempSimdReg();
+       FpRegister xz = AllocZeroedSimdReg();
+       builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
+@@ -10834,6 +10983,11 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     // 65-bit saturation and bails to lite.
+     case Decoder::AdvSimdTwoRegMiscOpcode::kSuqadd:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kUsqadd: {
++      if (!host_platform::kHasSSE4_1 ||
++          (args.size == 0b10 && !host_platform::kHasSSE4_2)) {
++        UndefinedReturningVoid();
++        return;
++      }
+       const bool usqadd = (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kUsqadd);
+       const int32_t vd_off =
+           GetVRegOffset(args.rd);
+@@ -10986,7 +11140,9 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     // the host lacks LZCNT.
+     case Decoder::AdvSimdTwoRegMiscOpcode::kClz:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kCls: {
+-      if (args.size == 0b11 || !host_platform::kHasLZCNT) {
++      if (args.size == 0b11 || !host_platform::kHasLZCNT ||
++          ((args.size == 0b00 || args.size == 0b10) &&
++           !host_platform::kHasSSE4_1)) {
+         UndefinedReturningVoid();
+         return;
+       }
+@@ -11059,6 +11215,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     // and PHADDD (word) reductions, then a PSLLDQ/PSRLDQ shuttle keeps only
+     // the low result lane. size=10 Q=0 (.2S) is reserved; size=11 bails.
+     case Decoder::AdvSimdTwoRegMiscOpcode::kAddv: {
++      if ((args.size == 0b01 || args.size == 0b10) && !host_platform::kHasSSSE3) {
++        UndefinedReturningVoid();
++        return;
++      }
+       const int32_t vd_off =
+           GetVRegOffset(args.rd);
+       FpRegister xn = AllocTempSimdReg();
+@@ -11121,6 +11281,16 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     case Decoder::AdvSimdTwoRegMiscOpcode::kUaddlv: {
+       const bool is_signed =
+           (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSaddlv);
++      const bool needs_fast =
++          (args.size == 0b01) ||
++          (args.size == 0b10) ||
++          (args.size == 0b00 && is_signed);
++      if (needs_fast &&
++          (!host_platform::kHasSSE4_1 ||
++           ((args.size == 0b00 || args.size == 0b01) && !host_platform::kHasSSSE3))) {
++        UndefinedReturningVoid();
++        return;
++      }
+       const int32_t vd_off =
+           GetVRegOffset(args.rd);
+       FpRegister xn = AllocTempSimdReg();
+@@ -11240,6 +11410,12 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+       const bool is_signed =
+           (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSmaxv) ||
+           (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSminv);
++      if ((args.size == 0b10 || (args.size == 0b00 && is_signed) ||
++           (args.size == 0b01 && !is_signed)) &&
++          !host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       const int32_t vd_off =
+           GetVRegOffset(args.rd);
+       FpRegister xn = AllocTempSimdReg();
+@@ -11543,7 +11719,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtnsV:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtpsV:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtmsV: {
+-      if (args.is_fp16 || (args.size & 1) == 1) {
++      if (args.is_fp16 || (args.size & 1) == 1 || !host_platform::kHasSSE4_1) {
+         UndefinedReturningVoid();
+         return;
+       }
+@@ -11591,7 +11767,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtnuV:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtpuV:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtmuV: {
+-      if (args.is_fp16 || (args.size & 1) == 1) {
++      if (args.is_fp16 || (args.size & 1) == 1 || !host_platform::kHasSSE4_1) {
+         UndefinedReturningVoid();
+         return;
+       }
+@@ -11648,7 +11824,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     // fix-up. FP64 .2D / FP16 bail to lite.
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtasV:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtauV: {
+-      if (args.is_fp16 || (args.size & 1) == 1) {
++      if (args.is_fp16 || (args.size & 1) == 1 || !host_platform::kHasSSE4_1) {
+         UndefinedReturningVoid();
+         return;
+       }
+@@ -11782,6 +11958,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFrintzV:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFrintxV:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kFrintiV: {
++      if (!host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       using Op = Decoder::AdvSimdTwoRegMiscOpcode;
+       auto round = [&](FpRegister value, bool is_double) {
+         int8_t imm;
+@@ -11855,6 +12035,10 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+       const bool is_accum =
+           (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSadalp) ||
+           (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kUadalp);
++      if (args.size == 0b10 && is_signed && !host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       const int32_t vd_off =
+           GetVRegOffset(args.rd);
+       FpRegister xn = AllocTempSimdReg();
+@@ -12275,7 +12459,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+     // Mirrors lite_translator_simd_two_reg_misc.inc's kUrecpe/kUrsqrte.
+     case Decoder::AdvSimdTwoRegMiscOpcode::kUrecpe:
+     case Decoder::AdvSimdTwoRegMiscOpcode::kUrsqrte: {
+-      if (args.size != 0b10) {  // 32-bit lanes only
++      if (args.size != 0b10 || !host_platform::kHasSSE4_1) {  // 32-bit lanes only
+         UndefinedReturningVoid();
+         return;
+       }
+@@ -12340,6 +12524,17 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
+       args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kUqxtn ||
+       args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kSqxtun) {
+     const auto opc = args.opcode;
++    if ((args.size == 0b10 &&
++         (!host_platform::kHasSSE4_1 || !host_platform::kHasSSE4_2)) ||
++        (args.size == 0b01 &&
++         opc != Decoder::AdvSimdScalarTwoRegMiscOpcode::kSqxtn &&
++         !host_platform::kHasSSE4_1) ||
++        (args.size == 0b00 &&
++         opc == Decoder::AdvSimdScalarTwoRegMiscOpcode::kUqxtn &&
++         !host_platform::kHasSSE4_1)) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t vn_off_narrow =
+         GetVRegOffset(args.rn);
+     FpRegister x = AllocTempSimdReg();
+@@ -12553,7 +12748,7 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
+   // scalar Vd[127:32]=0 result is preserved by SetVRegFull q=false.
+   if (args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtas ||
+       args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtau) {
+-    if ((args.size & 1) != 0) {
++    if ((args.size & 1) != 0 || !host_platform::kHasSSE4_1) {
+       UndefinedReturningVoid();
+       return;
+     }
+@@ -13892,6 +14087,10 @@ void HeavyOptimizerFrontend::AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArg
+         UndefinedReturningVoid();
+         return;
+       }
++      if (!host_platform::kHasSSE4_1) {
++        UndefinedReturningVoid();
++        return;
++      }
+       const bool is_signed =
+           (args.opcode == Decoder::AdvSimdShiftImmOpcode::kSshll);
+       FpRegister xn = AllocTempSimdReg();
+@@ -13979,6 +14178,10 @@ void HeavyOptimizerFrontend::AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArg
+           UndefinedReturningVoid();
+           return;
+         }
++        if (!host_platform::kHasSSE4_1) {
++          UndefinedReturningVoid();
++          return;
++        }
+         const bool is_signed_byte =
+             (args.opcode == Decoder::AdvSimdShiftImmOpcode::kSshr);
+         const int8_t byte_cnt = static_cast<int8_t>(16 - immh_immb);
+@@ -14096,6 +14299,10 @@ void HeavyOptimizerFrontend::AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArg
+           UndefinedReturningVoid();
+           return;
+         }
++        if (!host_platform::kHasSSE4_1) {
++          UndefinedReturningVoid();
++          return;
++        }
+         const bool is_arith_byte =
+             (args.opcode == Decoder::AdvSimdShiftImmOpcode::kSsra);
+         const int8_t byte_cnt = static_cast<int8_t>(16 - immh_immb);  // [1, 8]
+@@ -14207,6 +14414,10 @@ void HeavyOptimizerFrontend::AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArg
+           UndefinedReturningVoid();
+           return;
+         }
++        if (!host_platform::kHasSSE4_1) {
++          UndefinedReturningVoid();
++          return;
++        }
+         const bool is_signed_byte =
+             (args.opcode == Decoder::AdvSimdShiftImmOpcode::kSrshr ||
+              args.opcode == Decoder::AdvSimdShiftImmOpcode::kSrsra);
+@@ -14511,6 +14722,12 @@ void HeavyOptimizerFrontend::AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArg
+         UndefinedReturningVoid();
+         return;
+       }
++      if (esize_bits == 64 &&
++          (!host_platform::kHasSSE4_1 ||
++           (is_sqshlu && !host_platform::kHasSSE4_2))) {
++        UndefinedReturningVoid();
++        return;
++      }
+       // SQSHL/UQSHL/SQSHLU count = immh:immb - esize, range [0, esize-1].
+       const uint8_t shift_count =
+           static_cast<uint8_t>(immh_immb - esize_bits);
+@@ -14623,6 +14840,10 @@ void HeavyOptimizerFrontend::AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArg
+         UndefinedReturningVoid();
+         return;
+       }
++      if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++        UndefinedReturningVoid();
++        return;
++      }
+       uint8_t src_bits;
+       if (immh & 0b0100) {
+         src_bits = 64;
+@@ -14759,6 +14980,10 @@ void HeavyOptimizerFrontend::AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArg
+         UndefinedReturningVoid();
+         return;
+       }
++      if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++        UndefinedReturningVoid();
++        return;
++      }
+       const bool is_rounding =
+           (args.opcode == Decoder::AdvSimdShiftImmOpcode::kSqrshrn) ||
+           (args.opcode == Decoder::AdvSimdShiftImmOpcode::kUqrshrn) ||
+@@ -15039,6 +15264,11 @@ void HeavyOptimizerFrontend::AdvSimdVecXIndexedElement(const Decoder::AdvSimdVec
+     }
+     const bool is_acc = (args.opcode != Op::kSqdmullIdx);
+     const bool is_sub = (args.opcode == Op::kSqdmlslIdx);
++    if (!host_platform::kHasSSE4_1 ||
++        (is_acc && args.size == 0b10 && !host_platform::kHasSSE4_2)) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t vn_o =
+         GetVRegOffset(args.rn);
+     const int32_t vm_o =
+@@ -15210,6 +15440,10 @@ void HeavyOptimizerFrontend::AdvSimdVecXIndexedElement(const Decoder::AdvSimdVec
+       UndefinedReturningVoid();
+       return;
+     }
++    if (!host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const bool w_signed = (args.opcode == Op::kSmullIdx ||
+                            args.opcode == Op::kSmlalIdx ||
+                            args.opcode == Op::kSmlslIdx);
+@@ -15334,6 +15568,10 @@ void HeavyOptimizerFrontend::AdvSimdVecXIndexedElement(const Decoder::AdvSimdVec
+       UndefinedReturningVoid();
+       return;
+     }
++    if (args.opcode == Op::kFmulx && !host_platform::kHasSSE4_1) {
++      UndefinedReturningVoid();
++      return;
++    }
+     const int32_t fp_vn_off =
+         GetVRegOffset(args.rn);
+     const int32_t fp_vm_off =
+@@ -15482,6 +15720,10 @@ void HeavyOptimizerFrontend::AdvSimdVecXIndexedElement(const Decoder::AdvSimdVec
+     UndefinedReturningVoid();
+     return;
+   }
++  if (args.size == 0b10 && !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+   const bool is_halfword = (args.size == 0b01);
+ 
+   const int32_t vn_off = GetVRegOffset(args.rn);
+@@ -15556,6 +15798,10 @@ void HeavyOptimizerFrontend::AdvSimdScalarXIndexedElement(const Decoder::AdvSimd
+     UndefinedReturningVoid();
+     return;
+   }
++  if (args.opcode == Op::kFmulx && !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+   FpRegister xn = AllocTempSimdReg();
+   FpRegister xm = AllocTempSimdReg();
+   builder_.GenGetSimd<16>(xn.machine_reg(), GetVRegOffset(args.rn));
+@@ -15709,9 +15955,8 @@ void HeavyOptimizerFrontend::AdvSimdExtract(uint8_t rd, uint8_t rn, uint8_t rm,
+ // 101=UZP2 110=TRN2 111=ZIP2 (same encoding the lite tier consumes).
+ // SetVRegFull(q=false) zeroes Vd[127:64], so no manual upper-zero tail is
+ // needed (unlike the lite path). Q=0 .2D is reserved and bails; unknown
+-// opcodes bail. The emulator host always has SSE4.1 (matching the sibling
+-// USHLL/widening handlers, which use PACKUSDW/PMOVZX unguarded), so the
+-// UZP .8H PACKUSDW form is not host-gated here.
++// opcodes bail. The UZP .8H PACKUSDW and TRN PSHUFB/PINSRQ forms require
++// SSE4.1/SSSE3 and bail when the host lacks them.
+ void HeavyOptimizerFrontend::AdvSimdPermute(uint8_t rd, uint8_t rn, uint8_t rm, uint8_t size, uint8_t opcode, bool q) {
+   if (!success()) {
+     return;
+@@ -15732,6 +15977,14 @@ void HeavyOptimizerFrontend::AdvSimdPermute(uint8_t rd, uint8_t rn, uint8_t rm,
+     UndefinedReturningVoid();
+     return;
+   }
++  const bool needs_sse4_1 =
++      (is_uzp && size == 0b01) || (is_trn && (size == 0b00 || size == 0b01));
++  const bool needs_ssse3 = is_trn && (size == 0b00 || size == 0b01);
++  if ((needs_sse4_1 && !host_platform::kHasSSE4_1) ||
++      (needs_ssse3 && !host_platform::kHasSSSE3)) {
++    UndefinedReturningVoid();
++    return;
++  }
+   const int32_t vn_off = GetVRegOffset(rn);
+   const int32_t vm_off = GetVRegOffset(rm);
+   FpRegister xn = AllocTempSimdReg();
+@@ -15937,6 +16190,10 @@ void HeavyOptimizerFrontend::AdvSimdTableLookup(uint8_t rd, uint8_t rn, uint8_t
+   if (!success()) {
+     return;
+   }
++  if (!host_platform::kHasSSSE3) {
++    UndefinedReturningVoid();
++    return;
++  }
+   // TBL/TBX: per-byte gather across 1..4 consecutive table registers, mirroring
+   // the lite lowering (register-domain-pure, no BB-splits). For each table reg r,
+   // shift the index vector down by r*16 (bytewise) so PSHUFB picks lane (idx-r*16)
+@@ -16413,6 +16670,11 @@ void HeavyOptimizerFrontend::CryptoSha3Reg(uint8_t rd, uint8_t rn, uint8_t rm, u
+     UndefinedReturningVoid();
+     return;
+   }
++  if ((opcode <= 0b010 || opcode == 0b100 || opcode == 0b101) &&
++      !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+   Sha256Ops op{this};
+   FpRegister qd = AllocTempSimdReg();
+   FpRegister vn = AllocTempSimdReg();
+@@ -16502,6 +16764,10 @@ void HeavyOptimizerFrontend::CryptoSha2Reg(uint8_t rd, uint8_t rn, uint8_t opcod
+     UndefinedReturningVoid();
+     return;
+   }
++  if (opcode == 0b00 && !host_platform::kHasSSE4_1) {
++    UndefinedReturningVoid();
++    return;
++  }
+   Sha256Ops op{this};
+   FpRegister qd = AllocTempSimdReg();
+   FpRegister vn = AllocTempSimdReg();
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.h b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.h
+index 65c179ca..a979ff1c 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.h
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.h
+@@ -635,6 +635,10 @@ class LiteTranslator {
+   // success_ already cleared) if the temp pool is exhausted; the caller must
+   // Undefined()/return without emitting more.
+   [[nodiscard]] bool EmitByteMulWiden(SimdRegister xn, SimdRegister xm) {
++    if (!host_platform::kHasSSE4_1) {
++      success_ = false;
++      return false;
++    }
+     SimdRegister xn_hi = AllocTempSimdReg();
+     SimdRegister xm_hi = AllocTempSimdReg();
+     if (!success()) {
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc
+index f8daf434..96eb3e48 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc
+@@ -28,6 +28,7 @@
+   // (including infinities) to avoid inf - inf. An integer cannot equal 0.5.
+   // Add a signed zero on other lanes so a rounded -0 stays negative.
+   void EmitFrinta(SimdRegister x, bool is_double, SimdRegister hi = no_simd_register) {
++    if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+     SimdRegister rounded = AllocTempSimdReg();
+     SimdRegister sign = AllocTempSimdReg();
+     SimdRegister tmp = AllocTempSimdReg();
+@@ -169,6 +170,7 @@
+         return;
+       }
+ 
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       int8_t round_imm = 0;
+       bool is_sqrt = false;
+       switch (args.opcode) {
+@@ -303,6 +305,7 @@
+     }
+ 
+     if (args.opcode == 0b001100) {  // FRINTA
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       SimdRegister x = AllocTempSimdReg();
+       if (!success()) return;
+       if (is_double) {
+@@ -381,6 +384,7 @@
+     }
+ 
+     // FSQRT and FRINT*: SIMD lowering via SQRTSS/SQRTSD / ROUNDSS/ROUNDSD.
++    if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+     int8_t round_imm = 0;
+     bool is_sqrt = false;
+     switch (args.opcode) {
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_scalar.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_scalar.inc
+index 04fe9a5b..edd28f13 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_scalar.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_scalar.inc
+@@ -1042,6 +1042,7 @@
+     if ((rmode == 0b00 || rmode == 0b01 || rmode == 0b10) &&
+         (opcode == 0b000 || opcode == 0b001) &&
+         (args.ftype == 0b00 || args.ftype == 0b01)) {
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       // round_imm: imm[1:0] = rounding mode, imm[3] = suppress inexact (we
+       // don't model FPSR).
+       int8_t round_imm;
+@@ -1205,6 +1206,7 @@
+     // UINT*_MAX accordingly.
+     if (rmode == 0b00 && (opcode == 0b100 || opcode == 0b101) &&
+         (args.ftype == 0b00 || args.ftype == 0b01)) {
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       const bool is_unsigned = (opcode == 0b101);
+ 
+       SimdRegister xmm = AllocTempSimdReg();
+@@ -1428,6 +1430,7 @@
+     //   for in-range integers, back == d.  For out-of-range or non-integer
+     //   inputs, back != d.
+     if (rmode == 0b11 && opcode == 0b110 && args.ftype == 0b01 && !args.sf) {
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       SimdRegister xmm = AllocTempSimdReg();
+       if (!success()) { return; }
+       SimdRegister q_xmm = AllocTempSimdReg();
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_copy.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_copy.inc
+index 29341392..93908d52 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_copy.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_copy.inc
+@@ -236,6 +236,9 @@
+       as_.Movdqu(xmm, {.base = Assembler::rbp, .disp = off_vn});
+ 
+       if (esize == 1) {
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++          success_ = false; return;
++        }
+         // mask = 0x{idx}{idx}{idx}{idx}{idx}{idx}{idx}{idx} (each byte = idx).
+         SimdRegister mask = AllocTempSimdReg();
+         if (!success()) { return; }
+@@ -248,6 +251,9 @@
+         as_.Pinsrq(mask, r1, int8_t{1});
+         as_.Pshufb(xmm, mask);
+       } else if (esize == 2) {
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++          success_ = false; return;
++        }
+         // mask qword = {b0,b1,b0,b1,b0,b1,b0,b1} where b0=idx*2, b1=idx*2+1.
+         SimdRegister mask = AllocTempSimdReg();
+         if (!success()) { return; }
+@@ -323,6 +329,7 @@
+         as_.Movd(xmm, src);
+       }
+       if (esize_bits == 0x01) {
++        if (!host_platform::kHasSSSE3) { success_ = false; return; }
+         // Byte broadcast: PSHUFB with zero mask → each byte picks byte 0
+         SimdRegister zero_mask = AllocTempSimdReg();
+         if (!success()) { return; }
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_fp_misc.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_fp_misc.inc
+index a27392a9..181e3460 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_fp_misc.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_fp_misc.inc
+@@ -709,6 +709,7 @@
+     const int32_t vd_off = VRegOffset(args.rd);
+ 
+     if (is_bfmmla) {
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       // BFMMLA: 2x2 FP32 output matrix from 2x4 BF16 row inputs.
+       // Per ARM ARM C7.2.55 (and interpreter.h:1501):
+       //   for i, j in [0..2):
+@@ -852,6 +853,7 @@
+     }
+ 
+     const bool is_indexed = (args.opcode == Decoder::Bf16ThreeSameOpcode::kBfdotIdx);
++    if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+ 
+     SimdRegister xmm_n_lo = AllocTempSimdReg();
+     if (!success()) { return; }
+@@ -978,6 +980,9 @@
+     // as in USDOT), PMADDWD each (row,col) pairing, then three PHADDDs fold the
+     // four partial vectors into [d00, d01, d10, d11].
+     using Op = Decoder::MatMulOpcode;
++    if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++      success_ = false; return;
++    }
+     const bool n_signed = (args.opcode == Op::kSmmla);
+     const bool m_signed = (args.opcode == Op::kSmmla || args.opcode == Op::kUsmmla);
+     const int32_t vn_off = VRegOffset(args.rn);
+@@ -1019,6 +1024,9 @@
+     // unsigned). An unsigned byte zero-extended to 16 bits stays < 32768, so
+     // PMADDWD's signed 16x16 multiply yields the correct mixed-sign products.
+     using Op = Decoder::DotProductOpcode;
++    if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++      success_ = false; return;
++    }
+     const bool n_signed = (args.opcode == Op::kSdot || args.opcode == Op::kSdotIdx ||
+                            args.opcode == Op::kSudotIdx);
+     const bool m_signed = (args.opcode == Op::kSdot || args.opcode == Op::kSdotIdx ||
+@@ -1208,6 +1216,7 @@
+     uint64_t lo = static_cast<uint64_t>(value);
+     // Q==0 operates on the low 64 bits and zeroes the upper 64 of Vd.
+     uint64_t hi = args.q ? static_cast<uint64_t>(value >> 64) : 0;
++    if (hi != 0 && !host_platform::kHasSSE4_1) { success_ = false; return; }
+     int32_t off = VRegOffset(args.rd);
+     SimdRegister xd = AllocTempSimdReg();
+     if (!success()) { return; }
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_indexed.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_indexed.inc
+index 4de8038e..4033c049 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_indexed.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_indexed.inc
+@@ -81,6 +81,7 @@
+         args.opcode == Op::kMls) {
+       if (args.size != 0b01 && args.size != 0b10) { success_ = false; return; }
+       const bool is_halfword = (args.size == 0b01);
++      if (!is_halfword && !host_platform::kHasSSE4_1) { success_ = false; return; }
+ 
+       int32_t vn_off = VRegOffset(args.rn);
+       int32_t vm_off = VRegOffset(args.rm);
+@@ -514,6 +515,7 @@
+          args.opcode == Op::kSmlalIdx || args.opcode == Op::kUmlalIdx ||
+          args.opcode == Op::kSmlslIdx || args.opcode == Op::kUmlslIdx) &&
+         args.size == 0b01) {
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       const bool is_signed = (args.opcode == Op::kSmullIdx ||
+                               args.opcode == Op::kSmlalIdx ||
+                               args.opcode == Op::kSmlslIdx);
+@@ -609,6 +611,7 @@
+          args.opcode == Op::kSmlalIdx || args.opcode == Op::kUmlalIdx ||
+          args.opcode == Op::kSmlslIdx || args.opcode == Op::kUmlslIdx) &&
+         args.size == 0b10) {
++      if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+       const bool is_signed = (args.opcode == Op::kSmullIdx ||
+                               args.opcode == Op::kSmlalIdx ||
+                               args.opcode == Op::kSmlslIdx);
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_pairwise_shift.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_pairwise_shift.inc
+index 6489c02b..792e113a 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_pairwise_shift.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_pairwise_shift.inc
+@@ -378,6 +378,7 @@
+         // PSLLW/PSLLD/PSLLQ is shared.
+         uint8_t immh = args.immh;
+         if (immh == 0) { Undefined(); return; }
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         SimdRegister xn = AllocTempSimdReg();
+         if (!success()) { return; }
+         const bool is_signed =
+@@ -484,6 +485,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kSshr) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -543,6 +545,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kUshr) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -588,6 +591,7 @@
+         // co-occur; bail defensively.
+         if (is_byte && args.opcode == Decoder::AdvSimdShiftImmOpcode::kShl) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t n = args.immb;  // 0..7
+           SimdRegister xn = AllocTempSimdReg();
+           if (!success()) { return; }
+@@ -787,6 +791,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kSsra) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -868,6 +873,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kUsra) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -923,6 +929,7 @@
+         // Scalar B SLI is not ARM-encoded (scalar SLI is D-form only); bail.
+         if (is_byte && args.opcode == Decoder::AdvSimdShiftImmOpcode::kSli) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t n = args.immb;  // 0..7
+           SimdRegister xn = AllocTempSimdReg();
+           if (!success()) { return; }
+@@ -968,6 +975,7 @@
+         // Scalar B SRI is not ARM-encoded (scalar SRI is D-form only); bail.
+         if (is_byte && args.opcode == Decoder::AdvSimdShiftImmOpcode::kSri) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t cnt_v = static_cast<uint8_t>(8 - args.immb);  // 1..8
+           SimdRegister xn = AllocTempSimdReg();
+           if (!success()) { return; }
+@@ -1261,6 +1269,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kUrshr) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -1341,6 +1350,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kSrshr) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -1389,6 +1399,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kSrsra) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -1443,6 +1454,7 @@
+         if (is_byte &&
+             args.opcode == Decoder::AdvSimdShiftImmOpcode::kUrsra) {
+           if (args.scalar) { success_ = false; return; }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t byte_shift_count =
+               static_cast<uint8_t>(8 - args.immb);
+           SimdRegister xn_lo = AllocTempSimdReg();
+@@ -1884,6 +1896,7 @@
+           if (!args.scalar) {
+             success_ = false; return;
+           }
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+           const uint8_t shift_count_b = static_cast<uint8_t>(
+               ((static_cast<uint16_t>(immh) << 3) | args.immb) - 8);
+           const int8_t cnt_b = static_cast<int8_t>(shift_count_b);
+@@ -2106,6 +2119,9 @@
+             (args.opcode == Decoder::AdvSimdShiftImmOpcode::kSqshl);
+         const bool is_sqshlu =
+             (args.opcode == Decoder::AdvSimdShiftImmOpcode::kSqshlu);
++        if (esize_bits == 64) {
++          if (!host_platform::kHasSSE4_1) { success_ = false; return; }
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xs = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+@@ -2120,7 +2136,10 @@
+           switch (esize_bits) {
+             case 16: as_.Pcmpgtw(xt, xn); break;
+             case 32: as_.Pcmpgtd(xt, xn); break;
+-            case 64: as_.Pcmpgtq(xt, xn); break;  // SSE4.2
++            case 64:
++              if (!host_platform::kHasSSE4_2) { success_ = false; return; }
++              as_.Pcmpgtq(xt, xn);
++              break;
+           }
+           // xt = neg_mask (0xFFFF / 0xFFFFFFFF / 0xFFFFFFFFFFFFFFFF
+           // where xn < 0).
+@@ -2463,6 +2482,9 @@
+           // Baseline SSE has no PSRAQ; fall back to the interpreter.
+           success_ = false; return;
+         }
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++          success_ = false; return;
++        }
+         const uint16_t immh_immb = static_cast<uint16_t>((immh << 3) | args.immb);
+         const uint8_t narrow_rshift = static_cast<uint8_t>(src_bits - immh_immb);
+         SimdRegister xn = AllocTempSimdReg();
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_two_reg_misc.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_two_reg_misc.inc
+index 010f21d1..90bd0850 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_two_reg_misc.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_two_reg_misc.inc
+@@ -305,7 +305,9 @@
+         //
+         // SSE4.2 required for the ROUNDSS/ROUNDSD with imm=3 (truncate +
+         // suppress-inexact) used after the addend.
+-        if (!host_platform::kHasSSE4_2) { success_ = false; return; }
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSE4_2) {
++          success_ = false; return;
++        }
+         const bool is_unsigned = (args.opcode == Opcode::kFcvtau);
+         const bool is_double = ((args.size & 1) != 0);
+ 
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_struct_ldst.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_struct_ldst.inc
+index 0db7c36b..48d6022b 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_struct_ldst.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_struct_ldst.inc
+@@ -53,6 +53,7 @@
+     if (is_interleaved) {
+       if (num_regs < 2 || num_regs > 4) { Undefined(); return; }
+       if (size > 3) { Undefined(); return; }
++      if (size != 1 && !host_platform::kHasSSE4_1) { success_ = false; return; }
+       const int esize = 1 << size;
+       const int num_lanes = vec_bytes / esize;
+ 
+@@ -260,6 +261,7 @@
+         // Broadcast `tmp` across XMM lanes.
+         switch (esize) {
+           case 1:
++            if (!host_platform::kHasSSSE3) { success_ = false; return; }
+             as_.Movd(xmm, tmp);
+             as_.Pxor(zero_mask, zero_mask);
+             as_.Pshufb(xmm, zero_mask);  // broadcast byte 0 to all 16 bytes
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_diff_perm.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_diff_perm.inc
+index 2439226c..e8feb978 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_diff_perm.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_diff_perm.inc
+@@ -59,6 +59,7 @@
+       const int32_t vm_off_pmull = VRegOffset(args.rm);
+       const int32_t vd_off_pmull = VRegOffset(args.rd);
+       if (args.size == 0b11) {
++        if (!host_platform::kHasCLMUL) { success_ = false; return; }
+         SimdRegister xn_p = AllocTempSimdReg();
+         SimdRegister xm_p = AllocTempSimdReg();
+         if (!success()) { return; }
+@@ -73,6 +74,7 @@
+         return;
+       }
+       if (args.size == 0b00) {  // PMULL/PMULL2 .8H (poly8 widening)
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         const int32_t extra = args.q ? 8 : 0;
+         SimdRegister za = AllocTempSimdReg();
+         SimdRegister zb = AllocTempSimdReg();
+@@ -112,6 +114,9 @@
+     if (args.opcode == Op::kAddhn || args.opcode == Op::kSubhn ||
+         args.opcode == Op::kRaddhn || args.opcode == Op::kRsubhn) {
+       if (args.size > 0b10) { success_ = false; return; }
++      if (args.size == 0b01 && !host_platform::kHasSSE4_1) {
++        success_ = false; return;
++      }
+       const bool is_sub = (args.opcode == Op::kSubhn || args.opcode == Op::kRsubhn);
+       const bool is_round = (args.opcode == Op::kRaddhn || args.opcode == Op::kRsubhn);
+       const int32_t vn_o = VRegOffset(args.rn);
+@@ -219,6 +224,11 @@
+ 
+       if (is_addl || is_subl || is_addw || is_subw || is_abdl || is_abal) {
+         if (args.size > 0b10) { Undefined(); return; }
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
++        if ((is_abdl || is_abal) && args.size == 0b10 &&
++            !host_platform::kHasSSE4_2) {
++          success_ = false; return;
++        }
+         const bool addsub_signed = (args.opcode == Op::kSaddl ||
+                                     args.opcode == Op::kSsubl ||
+                                     args.opcode == Op::kSaddw ||
+@@ -366,6 +376,7 @@
+       const int32_t vd_o = VRegOffset(args.rd);
+       const int32_t extra = args.q ? 8 : 0;
+       if (args.size == 0b01) {  // .4S form (manual 32-bit saturation)
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xmask = AllocTempSimdReg();
+@@ -430,6 +441,9 @@
+         return;
+       }
+       if (args.size == 0b10) {  // .2D form (.2S->.2D, manual 64-bit saturation)
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSE4_2) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xmask = AllocTempSimdReg();
+@@ -514,6 +528,7 @@
+                             args.opcode == Op::kSmlal ||
+                             args.opcode == Op::kSmlsl);
+     if (args.size > 0b10) { Undefined(); return; }
++    if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+ 
+     const int32_t vn_off = VRegOffset(args.rn);
+     const int32_t vm_off = VRegOffset(args.rm);
+@@ -738,6 +753,12 @@
+       success_ = false;
+       return;
+     }
++    // TRN .16B/.8B/.8H uses PINSRQ (SSE4.1) and PSHUFB (SSSE3).
++    if (is_trn && size <= 0b01 &&
++        (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3)) {
++      success_ = false;
++      return;
++    }
+ 
+     SimdRegister xn = AllocTempSimdReg();
+     SimdRegister xm = AllocTempSimdReg();
+@@ -1001,6 +1022,7 @@
+   void AdvSimdTableLookup(uint8_t rd, uint8_t rn, uint8_t rm, uint8_t len,
+                           uint8_t op, bool q) {
+     NonRaisingSimdScope non_raising(this);
++    if (!host_platform::kHasSSSE3) { success_ = false; return; }
+     const uint8_t table_regs = static_cast<uint8_t>(len + 1);  // 1..4
+     const int32_t vm_off = VRegOffset(rm);
+     const int32_t vd_off = VRegOffset(rd);
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_same.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_same.inc
+index 7d207a34..36188370 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_same.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_same.inc
+@@ -84,6 +84,9 @@
+         // .8H/.4H via PMULLW (SSE2); .4S/.2S via PMULLD (SSE4.1).
+         // .2D / scalar 64-bit is reserved by the ARM ARM and falls back to the interpreter.
+         if (args.size == 0b11) { Undefined(); return; }
++        if (args.size == 0b10 && !host_platform::kHasSSE4_1) {
++          Undefined(); return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         if (!success()) { return; }
+@@ -106,6 +109,9 @@
+         // .8H/.4H via PMULLW+PADDW (SSE2); .4S/.2S via PMULLD+PADDD (SSE4.1).
+         // .2D / scalar 64-bit is reserved by the ARM ARM and falls back to the interpreter.
+         if (args.size == 0b11) { Undefined(); return; }
++        if (args.size == 0b10 && !host_platform::kHasSSE4_1) {
++          Undefined(); return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xd = AllocTempSimdReg();
+@@ -136,6 +142,9 @@
+         // the product from Vd instead of PADDing it.  .2D / scalar
+         // 64-bit is reserved by the ARM ARM and falls back.
+         if (args.size == 0b11) { Undefined(); return; }
++        if (args.size == 0b10 && !host_platform::kHasSSE4_1) {
++          Undefined(); return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xd = AllocTempSimdReg();
+@@ -176,6 +185,10 @@
+         // Byte/word need SSE4.1 PMAX/PMINSB/D; halfword uses SSE2
+         // PMAXSW/PMINSW.  .2D is reserved by the ARM ARM and falls back.
+         if (args.size == 0b11) { Undefined(); return; }
++        if ((args.size == 0b00 || args.size == 0b10) &&
++            !host_platform::kHasSSE4_1) {
++          Undefined(); return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xmax = AllocTempSimdReg();
+@@ -212,6 +225,9 @@
+         // word uses PMAXUD/PMINUD (SSE4.1).  .2D is reserved by the ARM ARM
+         // (no AVX-512 PMAXUQ/PMINUQ dependency to worry about).
+         if (args.size == 0b11) { Undefined(); return; }
++        if (args.size != 0b00 && !host_platform::kHasSSE4_1) {
++          Undefined(); return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xmax = AllocTempSimdReg();
+@@ -249,6 +265,10 @@
+         // PSUB-then-sign-mask trick fails); then PADDx into Vd.
+         // .2D / scalar 64-bit is reserved by the ARM ARM and falls back.
+         if (args.size == 0b11) { Undefined(); return; }
++        if ((args.size == 0b00 || args.size == 0b10) &&
++            !host_platform::kHasSSE4_1) {
++          Undefined(); return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xmax = AllocTempSimdReg();
+@@ -289,6 +309,9 @@
+         // Byte uses PMAXUB/PMINUB (SSE2); halfword uses PMAXUW/PMINUW
+         // (SSE4.1); word uses PMAXUD/PMINUD (SSE4.1).  .2D is reserved.
+         if (args.size == 0b11) { Undefined(); return; }
++        if (args.size != 0b00 && !host_platform::kHasSSE4_1) {
++          Undefined(); return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xm = AllocTempSimdReg();
+         SimdRegister xmax = AllocTempSimdReg();
+@@ -519,6 +542,10 @@
+       //     into low qword position), PADDQ, then PUNPCKLQDQ to combine.
+       //     2D Q=0 (.1D) is reserved by ARM — bail.
+       case Decoder::AdvSimdThreeSameOpcode::kAddp: {
++        if ((args.size == 0b01 || args.size == 0b10) &&
++            !host_platform::kHasSSSE3) {
++          Undefined(); return;
++        }
+         if (args.size == 0) {
+           EmitNarrowPairwise(args, [&](SimdRegister dst, SimdRegister src) {
+             as_.Paddb(dst, src);
+@@ -680,6 +707,7 @@
+         const bool is_signed =
+             (args.opcode == Decoder::AdvSimdThreeSameOpcode::kShadd);
+         if (args.size == 0b00) {
++          if (!host_platform::kHasSSE4_1) { Undefined(); return; }
+           SimdRegister xn = AllocTempSimdReg();
+           SimdRegister xm = AllocTempSimdReg();
+           SimdRegister xn_hi = AllocTempSimdReg();
+@@ -777,6 +805,7 @@
+         }
+         if (args.size == 0b00) {
+           // SRHADD byte (signed): widen-PADDW-add1-PSRAW-PACKSSWB.
++          if (!host_platform::kHasSSE4_1) { Undefined(); return; }
+           SimdRegister xn = AllocTempSimdReg();
+           SimdRegister xm = AllocTempSimdReg();
+           SimdRegister xn_hi = AllocTempSimdReg();
+@@ -857,6 +886,7 @@
+         //    widening PMOVSXDQ vs PMOVZXDQ is what distinguishes the
+         //    two cases).
+         if (args.size == 0b11) { Undefined(); return; }
++        if (!host_platform::kHasSSE4_1) { Undefined(); return; }
+         const bool is_signed =
+             (args.opcode == Decoder::AdvSimdThreeSameOpcode::kShsub);
+         SimdRegister xn = AllocTempSimdReg();
+diff --git a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc
+index 436ec606..17e2b8dd 100644
+--- a/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc
++++ b/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc
+@@ -58,6 +58,7 @@
+       // PMOVZX widen + PSLL by 8/16/32.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kShll: {
+         if (args.size > 0b10) { success_ = false; return; }
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         SimdRegister xn = AllocTempSimdReg();
+         if (!success()) { return; }
+         as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
+@@ -79,6 +80,7 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kUrecpe:
+       case Decoder::AdvSimdTwoRegMiscOpcode::kUrsqrte: {
+         if (args.size != 0b10) { success_ = false; return; }  // 32-bit lanes only
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         const bool is_rsqrt =
+             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kUrsqrte);
+         SimdRegister xn = AllocTempSimdReg();
+@@ -114,6 +116,7 @@
+       // exception bits are preserved across the op.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtxn: {
+         if (args.size != 0b01) { success_ = false; return; }  // FP64 source only
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         SimdRegister xmm = AllocTempSimdReg();
+         SimdRegister xres = AllocTempSimdReg();
+         Register tmp = AllocTempReg();
+@@ -176,6 +179,9 @@
+       // Vd's low 64.  Truncation via mask-then-unsigned-pack (the mask makes
+       // PACKUS* saturation a no-op); .2D->.2S gathers the low dwords.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kXtn: {
++        if (args.size == 0b01 && !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xz = AllocTempSimdReg();
+         if (!success()) { return; }
+@@ -233,12 +239,20 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kUqxtn:
+       case Decoder::AdvSimdTwoRegMiscOpcode::kSqxtun: {
+         const auto opc = args.opcode;
++        if ((opc == Decoder::AdvSimdTwoRegMiscOpcode::kUqxtn ||
++             (args.size == 0b01 &&
++              opc == Decoder::AdvSimdTwoRegMiscOpcode::kSqxtun)) &&
++            !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         if (args.size == 0b10) {
+           // .2D->.2S / .2D->.4S(2): 64->32 saturating narrow. x86 has no 64->32
+           // pack, so clamp each 64-bit lane into the destination range, then
+-          // gather the two low dwords with PSHUFD. Signed clamps need PCMPGTQ
+-          // (SSE4.2); bail to the interpreter when the host lacks it.
+-          if (!host_platform::kHasSSE4_2) { success_ = false; return; }
++          // gather the two low dwords with PSHUFD. Uses PCMPEQQ/PCMPGTQ
++          // (SSE4.1/SSE4.2); bail when the host lacks either.
++          if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSE4_2) {
++            success_ = false; return;
++          }
+           SimdRegister x = AllocTempSimdReg();
+           SimdRegister c = AllocTempSimdReg();
+           SimdRegister m = AllocTempSimdReg();
+@@ -619,6 +633,9 @@
+         const bool is_accum =
+             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSadalp ||
+              args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kUadalp);
++        if (is_signed && args.size == 0b10 && !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xres = AllocTempSimdReg();
+         SimdRegister xtmp = AllocTempSimdReg();
+@@ -704,6 +721,9 @@
+       // size=01: halfword reverse (4H / 8H) — PSHUFLW + PSHUFHW imm=0x1B.
+       // size=10: word reverse (2S / 4S) — PSHUFD imm=0x01 (Q=0) or 0xB1 (Q=1).
+       case Decoder::AdvSimdTwoRegMiscOpcode::kRev64: {
++        if (args.size == 0b00 && args.q && !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         if (!success()) { return; }
+         as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
+@@ -750,6 +770,9 @@
+       // size=00: byte reverse (8B / 16B) — BSWAPL per 32-bit lane.
+       // size=01: halfword reverse (4H / 8H) — PSHUFLW/HW imm=0xB1 (swap pairs).
+       case Decoder::AdvSimdTwoRegMiscOpcode::kRev32: {
++        if (args.size == 0b00 && !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         if (!success()) { return; }
+         as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
+@@ -871,6 +894,9 @@
+       // defensively just in case.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kCnt: {
+         if (args.size != 0b00) { success_ = false; return; }
++        if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xt_hi = AllocTempSimdReg();
+         SimdRegister xtable_lo = AllocTempSimdReg();
+@@ -940,6 +966,9 @@
+         }
+         if (args.size == 0b01) {
+           // RBIT: two-PSHUFB nibble-LUT bit reversal.
++          if (!host_platform::kHasSSE4_1 || !host_platform::kHasSSSE3) {
++            success_ = false; return;
++          }
+           SimdRegister xn = AllocTempSimdReg();
+           SimdRegister xn_hi = AllocTempSimdReg();
+           SimdRegister xlow_table = AllocTempSimdReg();
+@@ -1010,6 +1039,7 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kUsqadd: {
+         const bool usqadd =
+             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kUsqadd);
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         if (args.size == 0b10) {
+           // .2S/.4S: per 32-bit lane, compute the mixed-sign sum in a 64-bit GP
+           // register (no overflow) and clamp to the destination range.
+@@ -1143,6 +1173,9 @@
+       // BSR-based scalar path is portable to any x86_64 host.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kClz: {
+         if (args.size == 0b11) { success_ = false; return; }
++        if (args.size != 0b01 && !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         const uint8_t lane_bits = static_cast<uint8_t>(8u << args.size);
+         const uint8_t bytes_per_lane = static_cast<uint8_t>(1u << args.size);
+         const int lanes_per_vec = (args.q ? 16 : 8) / bytes_per_lane;
+@@ -1197,6 +1230,9 @@
+       // matches.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kCls: {
+         if (args.size == 0b11) { success_ = false; return; }
++        if (args.size != 0b01 && !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         const uint8_t lane_bits = static_cast<uint8_t>(8u << args.size);
+         const uint8_t bytes_per_lane = static_cast<uint8_t>(1u << args.size);
+         const int lanes_per_vec = (args.q ? 16 : 8) / bytes_per_lane;
+@@ -1320,6 +1356,7 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFrintxV:
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFrintiV: {
+         using Op = Decoder::AdvSimdTwoRegMiscOpcode;
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         const bool ties_away = args.opcode == Op::kFrintaV;
+         int8_t round_imm;
+         switch (args.opcode) {
+@@ -1670,6 +1707,7 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtpsV:
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtmsV: {
+         if (args.is_fp16) { success_ = false; return; }
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         int8_t round_imm;
+         if (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFcvtnsV) {
+           round_imm = int8_t{0x08};   // RNE + suppress-inexact
+@@ -1750,6 +1788,7 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtpuV:
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtmuV: {
+         if (args.is_fp16) { success_ = false; return; }
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         int8_t round_imm;
+         if (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFcvtnuV) {
+           round_imm = int8_t{0x08};   // RNE + suppress-inexact
+@@ -1893,6 +1932,7 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtasV:
+       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtauV: {
+         if (args.is_fp16) { success_ = false; return; }
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         const bool is_unsigned =
+             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFcvtauV);
+         if ((args.size & 1) == 1) {
+@@ -2276,6 +2316,9 @@
+       // produces 16-bit byte sums in qword-lane positions; halfword/dword
+       // paths use cascading PHADDW / PHADDD to collapse the vector.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kAddv: {
++        if (args.size != 0b00 && !host_platform::kHasSSSE3) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         if (!success()) { return; }
+         as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
+@@ -2355,6 +2398,12 @@
+       case Decoder::AdvSimdTwoRegMiscOpcode::kUaddlv: {
+         const bool is_signed =
+             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSaddlv);
++        const bool baseline_unsigned_byte = (args.size == 0b00 && !is_signed);
++        if (!baseline_unsigned_byte &&
++            (!host_platform::kHasSSE4_1 ||
++             (args.size != 0b10 && !host_platform::kHasSSSE3))) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         if (!success()) { return; }
+         as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
+@@ -2499,6 +2548,13 @@
+         const bool is_signed =
+             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSmaxv) ||
+             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kSminv);
++        const bool needs_sse4_1 =
++            (args.size == 0b10) ||
++            (args.size == 0b00 && is_signed) ||
++            (args.size == 0b01 && !is_signed);
++        if (needs_sse4_1 && !host_platform::kHasSSE4_1) {
++          success_ = false; return;
++        }
+         SimdRegister xn = AllocTempSimdReg();
+         if (!success()) { return; }
+         SimdRegister xt = AllocTempSimdReg();
+@@ -2607,6 +2663,7 @@
+       // No AVX-512-BF16 dependency.
+       case Decoder::AdvSimdTwoRegMiscOpcode::kBfcvtn: {
+         if (args.size != 0b10) { success_ = false; return; }
++        if (!host_platform::kHasSSE4_1) { success_ = false; return; }
+         SimdRegister xn = AllocTempSimdReg();
+         SimdRegister xnan_val = AllocTempSimdReg();
+         SimdRegister xtmp = AllocTempSimdReg();
