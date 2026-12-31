@@ -28,7 +28,7 @@ spells it:
 | Patch directory | Applies to | Count |
 |---|---|---:|
 | `patches/android/art/` | `android_17/art` | 3 |
-| `patches/android/bionic/` | `android_17/bionic` | 3 |
+| `patches/android/bionic/` | `android_17/bionic` | 4 |
 | `patches/android/build/make/` | `android_17/build/make` | 1 |
 | `patches/android/build/release/` | `android_17/build/release` | 1 |
 | `patches/android/build/soong/` | `android_17/build/soong` | 3 |
@@ -48,9 +48,9 @@ spells it:
 | `patches/android/system/vold/` | `android_17/system/vold` | 1 |
 | `patches/linux/` | `linux/` (mainline v7.3.11) | 24 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| Total | | 130 |
+| Total | | 131 |
 
-That is 105 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
+That is 106 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
 patch.
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -102,7 +102,7 @@ Numbering is per directory and patches apply in sorted order, so keep the
 Changes to libnb belong in the libnb repository, not in `patches/`.
 
 - AOSP fold (2026-12-24): 185 patches were folded down to 87 (later grown to
-  105) and renumbered from `0001` with no gaps.
+  106) and renumbered from `0001` with no gaps.
 - Kernel fold (2026-12-15): 29 patches were folded down to 17 (later grown to
   24). Folded patches kept the number of the first patch they absorbed, so
   gaps in `patches/linux/` are intentional (`0008` absorbs the maps filter
@@ -165,10 +165,10 @@ patches, and its check reads `libnb`'s patch table.
 
 - `0001`: `gfxmenu`: do not present the cleared screen before repaint
 
-### `android/` (105 patches across 19 projects)
+### `android/` (106 patches across 19 projects)
 
 - **`art/` (3):** `0001` `loadLibraryExt` fallback for native bridge; `0002` app-ABI naming for install artifacts; `0003` drop unused `this` capture in app-ISA test lambda (`-Werror`).
-- **`bionic/` (3):** `0001` identity table, cores, enumeration, and CPU file; `0002` per-process property area for armed apps; `0003` UID-based arming and AOPC guest CPU file.
+- **`bionic/` (4):** `0001` identity table, cores, enumeration, and CPU file; `0002` per-process property area for armed apps; `0003` UID-based arming and AOPC guest CPU file; `0004` an armed process keeps its property area when properties re-init.
 - **`build/make/` (1):** `0001` AOPC build ID.
 - **`build/release/` (1):** `0001` platform codename `AOPC` (instead of `Baklava`).
 - **`build/soong/` (3):** `0001` release slot uses release number; `0002` forward `GOMEMLIMIT` / `GOGC` into `soong_build`; `0003` the build writes AOPC's own `ro.build.description`, on one line.

@@ -10966,3 +10966,8 @@ at **L3**.
 - **Changes.** `tools/mkdisk.sh` now globs `intel/ish/ish_lnlm*` and copies with `cp -aL`/`du -L` so the LENOVO/HP/dell symlink targets ship under their DMI-CRC names. `docs/49-sensors.md` describes the loader lookup and the local drop-in path.
 - **Checked.** `bash -n tools/mkdisk.sh`; host `/lib/firmware/intel/ish/` resolves the Lunar Lake `ish_lnlm*` symlinks; `git diff --check`. `./tools/precheck.sh` still stops only on the pre-existing unexported `android_17/bionic` commit `3e7ea37928`, not touched here.
 - **Not claimed.** No image rebuild or hardware boot; the 83LC ISH firmware load and a vendor-specific blob are not measured.
+
+## [2026-12-31] bionic, tooling - export the missing bionic patch
+- **Changes.** Exported `android_17/bionic` commit `3e7ea37928` as `patches/android/bionic/0004-aopc-an-armed-process-keeps-its-property-area-when-p.patch`; updated patch counts in `patches/README.md` and `docs/10-patches.md` (106 Android patches across 19 projects, 131 total).
+- **Checked.** `./tools/check-patch-series.sh` -> all series OK including `bionic` (4 patches); `./tools/precheck.sh --all`; `git diff --check`.
+- **Not claimed.** No Android build yet; runtime behavior awaits the image build and boot.
