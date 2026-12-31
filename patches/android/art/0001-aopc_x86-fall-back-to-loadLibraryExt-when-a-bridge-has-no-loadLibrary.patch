@@ -1,5 +1,5 @@
 From 32b36b50cf7267f55c1b32a0ba1e9c1bd1fea77b Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Tue, 3 Nov 2026 00:53:15 +0530
 Subject: [PATCH] aopc_x86: fall back to loadLibraryExt when a bridge has no
  loadLibrary

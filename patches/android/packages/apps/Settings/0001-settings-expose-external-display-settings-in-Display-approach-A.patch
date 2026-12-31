@@ -1,5 +1,5 @@
 From f8258114a4c4dae857eebbb917bbffedc3dace23 Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Tue, 3 Nov 2026 14:39:30 +0530
 Subject: [PATCH] settings: expose external display settings in Display
  (approach A)

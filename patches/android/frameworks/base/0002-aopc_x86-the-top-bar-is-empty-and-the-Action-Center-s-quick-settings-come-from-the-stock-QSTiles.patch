@@ -1,5 +1,5 @@
 From 734c20f96066d5bb7ec786e16f986a9b324e8968 Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Tue, 13 Oct 2026 11:28:43 +0530
 Subject: [PATCH] aopc_x86: the top bar is empty and the Action Center's quick settings come from the stock QSTiles
 

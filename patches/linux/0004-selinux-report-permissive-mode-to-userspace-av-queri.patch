@@ -1,5 +1,5 @@
 From 0275e0aca3d9e63524e3ee0d6ca63a8b873f1e6e Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Sat, 24 Oct 2026 17:16:15 +0530
 Subject: [PATCH] selinux: report permissive mode to userspace av queries too
 

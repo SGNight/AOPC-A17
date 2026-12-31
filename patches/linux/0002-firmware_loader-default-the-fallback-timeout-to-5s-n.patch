@@ -19,8 +19,6 @@ default.
 At 5s the same misses cost ~15s per amp and nothing ueventd can actually serve
 is lost. Runtime-tunable via /sys/class/firmware/timeout.
 
-Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01NzM9d6UTbgoE8FxzXbB9QK
 ---
  drivers/base/firmware_loader/fallback_table.c | 15 ++++++++++++++-
  1 file changed, 14 insertions(+), 1 deletion(-)

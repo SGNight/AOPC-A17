@@ -1,5 +1,5 @@
 From b45ae617d030052a692301f7a7de9565703752bb Mon Sep 17 00:00:00 2001
-From: Camoufox <camoufox@local>
+From: SGNight <sgnight@users.noreply.github.com>
 Date: Tue, 3 Nov 2026 00:54:12 +0530
 Subject: [PATCH] aopc_x86: the init hook runs after the APEXes, and kptr_restrict stays at 0
 
