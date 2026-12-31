@@ -10986,3 +10986,11 @@ at **L3**.
 - **Changes.** Added `tools/mk-aopc-src.sh` and `build.sh folder` to assemble `out/aopc-src/AOPC` (`findme`, `kernel`, `initrd.img`, `gpufw.img`, raw `system.img`/`vendor.img`, `metadata/`, `userdata/`, `grub.cfg`, theme) and the standalone loader (`EFI/AOPC/grubx64.efi`) searching `/AOPC/findme`. `grub.cfg` has six entries (Default Vulkan/OpenGL/AMD-Nvidia, Normal/Verbose), `SRC=/AOPC`, `androidboot.fstab_suffix=aopc`, no `boot_part_uuid`. `--install` updates only `/AOPC` and preserves other files plus existing `metadata/`/`userdata/`; `--esp` installs under `EFI/AOPC` by default, `--removable` writes `EFI/BOOT/BOOTX64.EFI`. `tools/mkdisk.sh` gained `GPUFW_ONLY=1`; `docs/11-image-installer.md` documents the layout and install commands.
 - **Checked.** `./tools/mk-aopc-src.sh` built the tree; `--install`/`--esp` test preserved unrelated and userdata files and installed the tree/loader; `bash -n build.sh tools/mkdisk.sh tools/mk-aopc-src.sh`; `./tools/precheck.sh --all` (clean, 15 warn); `./tools/check-patch-series.sh`; `git diff --check`.
 - **Not claimed.** No production folder boot in QEMU or hardware, no Android/image rebuild, and `--removable` not separately tested.
+
+## [2026-12-31] docs - CHANGELOG condensed by day
+- **Changes.** Replaced 10,720-line per-commit `CHANGELOG.md` (874 sections across 64 dates) with one short plain-language section per date, newest at bottom. Detailed measurements remain in `docs/log.md`; repo rename note preserved.
+- **Checked.** `./tools/precheck.sh --all` (clean, 15 warn); `git diff --check`.
+
+## [2026-12-31] test - released image QEMU boot
+- **Checked.** `./build.sh test --headless` on the built `android-pc.img` booted to `sys.boot_completed=1` (13 passed, including no crashes/fatals/watchdog/OOM and KernelSU in kallsyms). The `launcher resumed` assertion failed because first-boot `com.aopc.setupwizard.MainActivity` was the resumed top activity; the screenshot captured the wizard. QEMU exited on the harness timeout after 600 s.
+- **Not claimed.** Standard GPT image boot only; not the folder-backed layout and not hardware.
