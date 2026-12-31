@@ -10976,3 +10976,9 @@ at **L3**.
 - **Changes.** `tools/mkdisk.sh` renames the third submenu from `AOPC (dGPU Offload)` to `AOPC (AMD/Nvidia GPU)` (including the `Starting ...` echo lines). Corrected the entry list comments and `docs/11-image-installer.md` to the three submenus actually generated (Default Vulkan, OpenGL, AMD/Nvidia GPU) and updated `GRUB_DEFAULT=2` guidance. Updated `docs/41-hardware-support.md`, `aopc-help/app/src/main/assets/help/display-and-graphics.md` and `tools/esp-cmdline.py` to match.
 - **Checked.** `bash -n tools/mkdisk.sh`; `python3 -m py_compile tools/esp-cmdline.py`; `./tools/stage-aopchelp.sh`; `./tools/precheck.sh --all`; `git diff --check`.
 - **Not claimed.** No image rebuild; the renamed menu appears only after the next `./build.sh image` and ESP write.
+
+## [2026-12-31] system/core, fs_mgr - folder boot patch series
+- **Changes.** Added AOSP `system/core` patch `0003` (`8b275db0cb`) for `SRC=` folder boot: read-only ext4 `noload` probe for `SRC/findme`, mount at `/oem`, loop `system.img`/`vendor.img`, bind `metadata`/`userdata`, no `boot_part_uuid` requirement. Added `system/fs/fs_mgr` patch `0001` (`10c1bd19`) to skip block-device checks on `MS_BIND` entries and skip `/data` when already mounted. Registered the fs_mgr series in `tools/check-patch-series.sh` and `tools/check-patch-placement.py`; updated `patches/README.md` and `docs/10-patches.md` (108 Android patches across 20 projects, 133 total).
+- **Checked.** `./tools/check-patch-series.sh`, `python3 tools/check-patch-placement.py`, `git diff --check`. Earlier QEMU scratch folder-disk boot reached `sys.boot_completed=1` with a wrapper init, not this production patch.
+- **Not claimed.** Patched `init`/`fs_mgr` were not compiled or QEMU-booted because the Android build was not started; no hardware test.
+

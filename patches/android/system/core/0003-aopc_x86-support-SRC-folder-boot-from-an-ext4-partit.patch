@@ -1,0 +1,288 @@
+From 8b275db0cba656cc35378820f3cd6ac291add8c9 Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Wed, 30 Dec 2026 20:34:35 -0800
+Subject: [PATCH] aopc_x86: support SRC= folder boot from an ext4 partition
+
+When SRC= is on the command line, probe block devices read-only for an ext4 filesystem carrying SRC/findme, mount it at /oem, attach SRC/system.img and SRC/vendor.img as loop devices, point the in-memory fstab /system and /vendor entries at them, and replace /metadata and /data with bind mounts on SRC/metadata and SRC/userdata. The marker check runs read-only with noload so unrelated Linux ext4 partitions are never written; boot_part_uuid is not needed for this path.
+
+Change-Id: I44e1768c27b7736829accb79adca5011c8374d20
+---
+ init/first_stage_mount_android.cpp | 252 +++++++++++++++++++++++++++++
+ 1 file changed, 252 insertions(+)
+
+diff --git a/init/first_stage_mount_android.cpp b/init/first_stage_mount_android.cpp
+index 364ea89fba..27b216e3fe 100644
+--- a/init/first_stage_mount_android.cpp
++++ b/init/first_stage_mount_android.cpp
+@@ -16,7 +16,24 @@
+ 
+ #include "first_stage_mount_android.h"
+ 
++#include <dirent.h>
++#include <fcntl.h>
++#include <linux/loop.h>
++#include <sys/ioctl.h>
++#include <sys/mount.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <string>
++
++#include <android-base/file.h>
++#include <android-base/logging.h>
+ #include <android-base/strings.h>
++#include <android-base/unique_fd.h>
+ #include <fs_mgr.h>
+ #include <fs_mgr_overlayfs.h>
+ #include <libfiemap/image_manager.h>
+@@ -44,11 +61,246 @@ static inline bool IsDtVbmetaCompatible(const Fstab& fstab) {
+ FirstStageMountAndroid::FirstStageMountAndroid(Fstab fstab, bool data_on_userdata)
+     : FirstStageMount(std::move(fstab)), data_on_userdata_(data_on_userdata) {}
+ 
++static bool ReadDeviceNumber(const std::string& path, unsigned int* major_num,
++                             unsigned int* minor_num) {
++    std::string value;
++    if (!android::base::ReadFileToString(path, &value)) {
++        return false;
++    }
++    return sscanf(value.c_str(), "%u:%u", major_num, minor_num) == 2;
++}
++
++static bool MakeDeviceNode(const std::string& path, mode_t mode, unsigned int major_num,
++                           unsigned int minor_num) {
++    struct stat st;
++    if (stat(path.c_str(), &st) == 0) {
++        if ((st.st_mode & S_IFMT) == mode && major(st.st_rdev) == major_num &&
++            minor(st.st_rdev) == minor_num) {
++            return true;
++        }
++        unlink(path.c_str());
++    }
++    return mknod(path.c_str(), mode | 0600, makedev(major_num, minor_num)) == 0;
++}
++
++static int OpenLoopControl() {
++    int fd = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
++    if (fd >= 0) {
++        return fd;
++    }
++    if (errno != ENOENT) {
++        return -1;
++    }
++    unsigned int major_num = 0;
++    unsigned int minor_num = 0;
++    if (!ReadDeviceNumber("/sys/class/misc/loop-control/dev", &major_num, &minor_num) ||
++        !MakeDeviceNode("/dev/loop-control", S_IFCHR, major_num, minor_num)) {
++        return -1;
++    }
++    return open("/dev/loop-control", O_RDWR | O_CLOEXEC);
++}
++
++static int AttachLoopDevice(const std::string& image_path) {
++    android::base::unique_fd control(OpenLoopControl());
++    if (control < 0) {
++        PLOG(ERROR) << "aopc folder boot: cannot open /dev/loop-control";
++        return -1;
++    }
++    int number = ioctl(control.get(), LOOP_CTL_GET_FREE);
++    if (number < 0) {
++        PLOG(ERROR) << "aopc folder boot: LOOP_CTL_GET_FREE failed";
++        return -1;
++    }
++
++    std::string sysfs_dev = "/sys/class/block/loop" + std::to_string(number) + "/dev";
++    std::string loop_path = "/dev/block/loop" + std::to_string(number);
++    unsigned int major_num = 0;
++    unsigned int minor_num = 0;
++    mkdir("/dev/block", 0755);
++    if (!ReadDeviceNumber(sysfs_dev, &major_num, &minor_num) ||
++        !MakeDeviceNode(loop_path, S_IFBLK, major_num, minor_num)) {
++        PLOG(ERROR) << "aopc folder boot: cannot create " << loop_path;
++        return -1;
++    }
++
++    android::base::unique_fd image(open(image_path.c_str(), O_RDONLY | O_CLOEXEC));
++    if (image < 0) {
++        PLOG(ERROR) << "aopc folder boot: cannot open " << image_path;
++        return -1;
++    }
++    android::base::unique_fd loop(open(loop_path.c_str(), O_RDWR | O_CLOEXEC));
++    if (loop < 0) {
++        PLOG(ERROR) << "aopc folder boot: cannot open " << loop_path;
++        return -1;
++    }
++    if (ioctl(loop.get(), LOOP_SET_FD, image.get()) != 0) {
++        PLOG(ERROR) << "aopc folder boot: LOOP_SET_FD failed for " << image_path;
++        return -1;
++    }
++    // The backing file is opened O_RDONLY, so the loop device is read-only.
++    struct loop_info64 info = {};
++    snprintf(reinterpret_cast<char*>(info.lo_file_name), sizeof(info.lo_file_name), "%s",
++             image_path.c_str());
++    if (ioctl(loop.get(), LOOP_SET_STATUS64, &info) != 0) {
++        PLOG(ERROR) << "aopc folder boot: LOOP_SET_STATUS64 failed for " << image_path;
++        ioctl(loop.get(), LOOP_CLR_FD, 0);
++        return -1;
++    }
++    LOG(INFO) << "aopc folder boot: attached " << image_path << " to " << loop_path;
++    return number;
++}
++
++static void DetachLoopDevice(int number) {
++    if (number < 0) return;
++    std::string loop_path = "/dev/block/loop" + std::to_string(number);
++    android::base::unique_fd loop(open(loop_path.c_str(), O_RDONLY | O_CLOEXEC));
++    if (loop < 0) {
++        PLOG(ERROR) << "aopc folder boot: cannot open " << loop_path << " to detach";
++        return;
++    }
++    if (ioctl(loop.get(), LOOP_CLR_FD, 0) != 0) {
++        PLOG(ERROR) << "aopc folder boot: cannot detach " << loop_path;
++    }
++}
++
++static bool FindFolderSource(const std::string& src) {
++    DIR* dir = opendir("/sys/class/block");
++    if (dir == nullptr) {
++        PLOG(ERROR) << "aopc folder boot: cannot open /sys/class/block";
++        return false;
++    }
++    mkdir("/oem", 0755);
++    const std::string probe_dev = "/dev/aopc-source";
++    bool found = false;
++    while (struct dirent* de = readdir(dir)) {
++        std::string name = de->d_name;
++        if (name == "." || name == ".." || android::base::StartsWith(name, "loop") ||
++            android::base::StartsWith(name, "ram") || android::base::StartsWith(name, "zram") ||
++            android::base::StartsWith(name, "dm-") || android::base::StartsWith(name, "sr") ||
++            android::base::StartsWith(name, "md") || android::base::StartsWith(name, "nbd")) {
++            continue;
++        }
++        unsigned int major_num = 0;
++        unsigned int minor_num = 0;
++        if (!ReadDeviceNumber("/sys/class/block/" + name + "/dev", &major_num, &minor_num) ||
++            !MakeDeviceNode(probe_dev, S_IFBLK, major_num, minor_num)) {
++            continue;
++        }
++        if (mount(probe_dev.c_str(), "/oem", "ext4",
++                  MS_RDONLY | MS_SILENT | MS_NOSUID | MS_NODEV | MS_NOATIME, "noload") != 0) {
++            continue;
++        }
++        std::string marker = "/oem" + src + "/findme";
++        bool match = access(marker.c_str(), F_OK) == 0;
++        if (umount("/oem") != 0) {
++            PLOG(ERROR) << "aopc folder boot: cannot unmount probe at /oem";
++            match = false;
++        }
++        if (match) {
++            found = true;
++            break;
++        }
++    }
++    closedir(dir);
++
++    if (!found) {
++        unlink(probe_dev.c_str());
++        LOG(ERROR) << "aopc folder boot: no ext4 filesystem with " << src << "/findme";
++        return false;
++    }
++    if (mount(probe_dev.c_str(), "/oem", "ext4", MS_NOSUID | MS_NODEV | MS_NOATIME, nullptr) !=
++        0) {
++        unlink(probe_dev.c_str());
++        PLOG(ERROR) << "aopc folder boot: cannot mount source filesystem at /oem";
++        return false;
++    }
++    unlink(probe_dev.c_str());
++    LOG(INFO) << "aopc folder boot: mounted " << src << " source filesystem at /oem";
++    return true;
++}
++
++static FstabEntry MakeBindEntry(const std::string& source, const std::string& mount_point) {
++    FstabEntry entry;
++    entry.blk_device = source;
++    entry.mount_point = mount_point;
++    entry.fs_type = "none";
++    entry.flags = MS_BIND;
++    entry.fs_mgr_flags.first_stage_mount = true;
++    return entry;
++}
++
++static bool SetupFolderBoot(const std::string& cmdline, Fstab* fstab) {
++    std::string src;
++    bool folder_boot = false;
++    for (const auto& token : android::base::Tokenize(cmdline, " \t\r\n")) {
++        if (android::base::StartsWith(token, "SRC=")) {
++            src = token.substr(4);
++            folder_boot = true;
++        }
++    }
++    if (!folder_boot) {
++        return true;
++    }
++    while (src.size() > 1 && src.back() == '/') {
++        src.pop_back();
++    }
++    if (src.empty() || src.front() != '/' || src.find("..") != std::string::npos) {
++        LOG(ERROR) << "aopc folder boot: invalid SRC=" << src;
++        return false;
++    }
++    if (!FindFolderSource(src)) {
++        return false;
++    }
++
++    const std::string base = "/oem" + src;
++    mkdir((base + "/metadata").c_str(), 0755);
++    mkdir((base + "/userdata").c_str(), 0755);
++    int system_loop = AttachLoopDevice(base + "/system.img");
++    if (system_loop < 0) {
++        return false;
++    }
++    int vendor_loop = AttachLoopDevice(base + "/vendor.img");
++    if (vendor_loop < 0) {
++        DetachLoopDevice(system_loop);
++        return false;
++    }
++
++    bool have_system = false;
++    bool have_vendor = false;
++    bool have_metadata = false;
++    bool have_data = false;
++    for (auto& entry : *fstab) {
++        if (entry.mount_point == "/system") {
++            entry.blk_device = "/dev/block/loop" + std::to_string(system_loop);
++            have_system = true;
++        } else if (entry.mount_point == "/vendor") {
++            entry.blk_device = "/dev/block/loop" + std::to_string(vendor_loop);
++            have_vendor = true;
++        } else if (entry.mount_point == "/metadata") {
++            entry = MakeBindEntry(base + "/metadata", "/metadata");
++            have_metadata = true;
++        } else if (entry.mount_point == "/data") {
++            entry = MakeBindEntry(base + "/userdata", "/data");
++            have_data = true;
++        }
++    }
++    if (!have_system || !have_vendor || !have_metadata || !have_data) {
++        LOG(ERROR) << "aopc folder boot: fstab is missing system, vendor, metadata or data";
++        DetachLoopDevice(system_loop);
++        DetachLoopDevice(vendor_loop);
++        return false;
++    }
++    return true;
++}
++
+ Result<std::unique_ptr<FirstStageMount>> FirstStageMount::Create(const std::string& cmdline) {
+     Fstab fstab;
+     if (!ReadDefaultFstab(&fstab)) {
+         return Error() << "failed to read default fstab for first stage mount";
+     }
++    if (!SetupFolderBoot(cmdline, &fstab)) {
++        return Error() << "failed to set up AOPC folder boot";
++    }
+ 
+     bool data_on_userdata = false;
+     if (auto entry = GetEntryForMountPoint(&fstab, "/data"); entry) {

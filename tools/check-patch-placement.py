@@ -64,6 +64,7 @@ R1_BASES = {
     "packages/modules/ConfigInfrastructure": "333bc8067efc529ef4d197fec2f4f2cae1ad2ece",
     "packages/modules/Connectivity": "347fbd34b368d19f0d87e908ea101eed3601a731",
     "system/core": "545d2487e38192a2ce25040897ced877cf6b4f53",
+    "system/fs/fs_mgr": "157112fcbaa00b6e84c63146cfde249c56cd652c",
     "system/sepolicy": "e066568e98d86db31a9346d30977f3632fa7073c",
     "system/vold": "6d20a0078c2bcaa2499dc5d032f337bfe1182d9e",
 }

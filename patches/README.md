@@ -43,14 +43,15 @@ spells it:
 | `patches/android/packages/apps/Settings/` | `android_17/packages/apps/Settings` | 4 |
 | `patches/android/packages/modules/ConfigInfrastructure/` | `android_17/packages/modules/ConfigInfrastructure` | 1 |
 | `patches/android/packages/modules/Connectivity/` | `android_17/packages/modules/Connectivity` | 1 |
-| `patches/android/system/core/` | `android_17/system/core` | 2 |
+| `patches/android/system/core/` | `android_17/system/core` | 3 |
+| `patches/android/system/fs/fs_mgr/` | `android_17/system/fs/fs_mgr` | 1 |
 | `patches/android/system/sepolicy/` | `android_17/system/sepolicy` | 1 |
 | `patches/android/system/vold/` | `android_17/system/vold` | 1 |
 | `patches/linux/` | `linux/` (mainline v7.3.11) | 24 |
 | `patches/grub/` | GRUB gfxmenu build | 1 |
-| Total | | 131 |
+| Total | | 133 |
 
-That is 106 Android patches across 19 projects, 24 kernel patches, and 1 GRUB
+That is 108 Android patches across 20 projects, 24 kernel patches, and 1 GRUB
 patch.
 
 The kernel sits beside `android/` rather than under it because it is a plain
@@ -188,7 +189,8 @@ patches, and its check reads `libnb`'s patch table.
 - **`packages/apps/Settings/` (4):** `0001` external display settings; `0002` primary display selection & tests; `0003` top-level Device category; `0004` keyboard shortcuts entry on System page.
 - **`packages/modules/ConfigInfrastructure/` (1):** `0001` aconfigd rebuilds zero-length or truncated boot flag files and syncs boot copies.
 - **`packages/modules/Connectivity/` (1):** `0001` API 37 netd kernel rows covering 7.3.x.
-- **`system/core/` (2):** `0001` run init hook after APEXes & keep `kptr_restrict` at 0; `0002` persist boot-stage logs to `/data/local/tmp/bootlogs`.
+- **`system/core/` (3):** `0001` run init hook after APEXes & keep `kptr_restrict` at 0; `0002` persist boot-stage logs to `/data/local/tmp/bootlogs`; `0003` `SRC=` folder boot from an ext4 filesystem.
+- **`system/fs/fs_mgr/` (1):** `0001` skip block-device checks for `MS_BIND` entries and skip `/data` when it is already mounted.
 - **`system/sepolicy/` (1):** `0001` yield Widevine label to vendor policy.
 - **`system/vold/` (1):** `0001` mount foreign volumes read-only.
 
