@@ -335,4 +335,5 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Added folder-backed `/AOPC` boot: first-stage init mounts an ext4 folder with `SRC=`, loops `system.img`/`vendor.img`, and bind-mounts `metadata/` and `userdata/`; `fs_mgr` handles bind mounts and skips the missing by-name wait.
 - Added `tools/mk-aopc-src.sh`, `./build.sh folder`, non-destructive `--install`/`--esp` options and folder-layout docs.
 - Condensed this changelog into one plain-language entry per day; detailed notes stay in `docs/log.md`.
-- Full folder-layout QEMU boot and 83LC hardware sensor verification still pending.
+- Folder-layout QEMU boot verified with the production init and `fs_mgr`: `system.img`/`vendor.img` loop-mounted from `/AOPC`, `/metadata` and `/data` bind-mounted from `/AOPC`, and `late-fs` finished in under a second with no 20s `/data` wait.
+- 83LC hardware sensor verification still pending.
