@@ -218,7 +218,12 @@ instead of a pointer. Lenovo Yoga tablet mode is `CONFIG_LENOVO_YMC=y` alongside
 
 `device.mk` also copies `android.hardware.screen.portrait.xml` and
 `android.hardware.screen.landscape.xml`; `RotationPolicy.isRotationSupported()`
-requires both before the Rotate tile is available.
+requires both before the Rotate tile is available. The sensors HAL applies the
+`60-sensor.hwdb` `ACCEL_MOUNT_MATRIX` (shipped in
+`/vendor/etc/sensors/hwdb.d/`) and falls back to the kernel `in_mount_matrix`
+attributes, so a machine's accelerometer/gyroscope/magnetometer are rotated to
+the display frame before fusion; the ISH loader and the Lunar Lake firmware
+naming are described in `docs/49-sensors.md`.
 
 ## Graphics: GL and Vulkan driver selection
 

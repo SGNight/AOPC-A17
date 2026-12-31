@@ -1750,6 +1750,7 @@ PRODUCT_PACKAGES += \
 # proximity sensor is not among them: the tablet the port claims to be has
 # none, so the port does not claim one.
 PRODUCT_COPY_FILES += \
+    device/aopc/aopc/sensors/60-sensor.hwdb:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/hwdb.d/60-sensor.hwdb \
     frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml \
     frameworks/native/data/etc/android.hardware.sensor.gyroscope.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.gyroscope.xml \
     frameworks/native/data/etc/android.hardware.sensor.compass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.compass.xml \

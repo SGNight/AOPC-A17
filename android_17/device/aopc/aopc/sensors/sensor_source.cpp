@@ -6,12 +6,15 @@
 #include "sensor_source.h"
 
 #include <dirent.h>
+#include <fnmatch.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <utility>
 
 namespace aopc {
 namespace {
@@ -92,8 +95,8 @@ float noise(float amplitude) {
     return unit * amplitude;
 }
 
-// The IIO channel prefix for a kind: "in_accel", "in_gyro", "in_mag",
-// "in_illuminance".
+// The IIO channel prefix for a kind: "in_accel", "in_anglvel", "in_magn",
+// "in_illuminance" (the kernel IIO ABI names).
 const char* channelPrefix(SensorKind kind) {
     switch (kind) {
         case SensorKind::None:
@@ -101,9 +104,9 @@ const char* channelPrefix(SensorKind kind) {
         case SensorKind::Accelerometer:
             return "in_accel";
         case SensorKind::Gyroscope:
-            return "in_gyro";
+            return "in_anglvel";
         case SensorKind::Magnetometer:
-            return "in_mag";
+            return "in_magn";
         case SensorKind::Light:
             return "in_illuminance";
     }
@@ -118,16 +121,66 @@ int64_t monotonicNs() {
 }
 
 // Reads a whole (small) file. Returns false when it cannot be read.
+// hwdb files are tens of KiB, so keep reading until EOF, capped at 1 MiB.
 bool readFile(const std::string& path, std::string* out) {
     FILE* file = fopen(path.c_str(), "r");
     if (file == nullptr) {
         return false;
     }
-    char buffer[128];
-    size_t got = fread(buffer, 1, sizeof(buffer), file);
+    out->clear();
+    char buffer[4096];
+    size_t got;
+    while ((got = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        const size_t room = (1u << 20) - out->size();
+        const size_t take = std::min(got, room);
+        out->append(buffer, take);
+        if (take < got) {
+            break;
+        }
+    }
     fclose(file);
-    out->assign(buffer, got);
     return true;
+}
+
+void stripWhitespace(std::string* text) {
+    while (!text->empty() && std::isspace(static_cast<unsigned char>(text->front()))) {
+        text->erase(text->begin());
+    }
+    while (!text->empty() && std::isspace(static_cast<unsigned char>(text->back()))) {
+        text->pop_back();
+    }
+}
+
+// udev's substitution sanitising: characters outside the allowed set become
+// '_'. Modalias and DMI strings are ASCII in practice.
+std::string udevSanitize(const std::string& in) {
+    const std::string allowed = "#+-.:=@_/$%?,";
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char c : in) {
+        if (std::isalnum(c) || allowed.find(static_cast<char>(c)) != std::string::npos) {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('_');
+        }
+    }
+    return out;
+}
+
+// Reads the modalias of the IIO device or its nearest parent that has one.
+std::string readSensorModalias(const std::string& dir) {
+    std::string path = dir;
+    for (int depth = 0; depth < 5; ++depth) {
+        std::string value;
+        if (readFile(path + "/modalias", &value)) {
+            stripWhitespace(&value);
+            if (!value.empty()) {
+                return value;
+            }
+        }
+        path += "/..";
+    }
+    return "";
 }
 
 // The entries of a directory, without "." and "..", sorted so that the log
@@ -157,6 +210,171 @@ bool hasFile(const std::vector<std::string>& files, const std::string& name) {
 
 }  // namespace
 
+// Parses the systemd hwdb format (the subset 60-sensor.hwdb uses): unindented
+// match patterns, then lines starting with a single space holding key=value,
+// with records separated by blank lines and '#' starting comments.
+void IioSource::parseHwdb(const std::string& content, std::vector<HwdbEntry>* entries) {
+    enum class State { kNone, kMatch, kData };
+    State state = State::kNone;
+    HwdbEntry entry;
+    auto finish = [&]() {
+        if (!entry.patterns.empty() && !entry.properties.empty()) {
+            entries->push_back(entry);
+        }
+        entry = HwdbEntry{};
+    };
+    size_t pos = 0;
+    while (pos <= content.size()) {
+        size_t nl = content.find('\n', pos);
+        std::string line = content.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        if (nl == std::string::npos) {
+            pos = content.size() + 1;
+        } else {
+            pos = nl + 1;
+        }
+        if (!line.empty() && line[0] == '#') {
+            continue;
+        }
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos) {
+            line.resize(hash);
+        }
+        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) {
+            line.pop_back();
+        }
+
+        auto insertProperty = [&](const std::string& property) {
+            const size_t eq = property.find('=');
+            if (eq == std::string::npos) {
+                return;
+            }
+            size_t keyStart = 0;
+            while (keyStart + 1 < eq && property[keyStart] == ' ' &&
+                   property[keyStart + 1] == ' ') {
+                keyStart++;
+            }
+            keyStart++;
+            if (keyStart >= eq) {
+                return;
+            }
+            entry.properties.emplace_back(property.substr(keyStart, eq - keyStart),
+                                          property.substr(eq + 1));
+        };
+
+        switch (state) {
+            case State::kNone:
+                if (line.empty()) {
+                    break;
+                }
+                if (line[0] == ' ') {
+                    break;
+                }
+                state = State::kMatch;
+                entry.patterns.push_back(line);
+                break;
+            case State::kMatch:
+                if (line.empty()) {
+                    entry = HwdbEntry{};
+                    state = State::kNone;
+                    break;
+                }
+                if (line[0] != ' ') {
+                    entry.patterns.push_back(line);
+                    break;
+                }
+                state = State::kData;
+                insertProperty(line);
+                break;
+            case State::kData:
+                if (line.empty()) {
+                    finish();
+                    state = State::kNone;
+                    break;
+                }
+                if (line[0] != ' ') {
+                    finish();
+                    state = State::kMatch;
+                    entry.patterns.push_back(line);
+                    break;
+                }
+                insertProperty(line);
+                break;
+        }
+    }
+    if (state == State::kData) {
+        finish();
+    }
+}
+
+// The udev lookup key for a query; returns false when no record has the key.
+bool IioSource::hwdbLookup(const std::vector<HwdbEntry>& entries, const std::string& query,
+                           const char* key, std::string* value) {
+    bool found = false;
+    for (const HwdbEntry& entry : entries) {
+        bool matched = false;
+        for (const std::string& pattern : entry.patterns) {
+            if (fnmatch(pattern.c_str(), query.c_str(), 0) == 0) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            continue;
+        }
+        for (const auto& [name, propertyValue] : entry.properties) {
+            if (name == key) {
+                *value = propertyValue;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+bool parseMountMatrix(const std::string& text, MountMatrix* out) {
+    int values[9];
+    int count = 0;
+    const char* p = text.c_str();
+    while (count < 9) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',' || *p == ';') {
+            ++p;
+        }
+        if (*p == '\0') {
+            return false;
+        }
+        char* end = nullptr;
+        const long value = strtol(p, &end, 10);
+        if (end == p || value < -1000 || value > 1000) {
+            return false;
+        }
+        values[count++] = static_cast<int>(value);
+        p = end;
+    }
+    while (*p != '\0') {
+        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != ',' && *p != ';') {
+            return false;
+        }
+        ++p;
+    }
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            out->m[row][col] = values[row * 3 + col];
+        }
+    }
+    return true;
+}
+
+Vec3 applyMountMatrix(const MountMatrix& matrix, const Vec3& in) {
+    return Vec3{
+            static_cast<float>(matrix.m[0][0] * in.x + matrix.m[0][1] * in.y +
+                               matrix.m[0][2] * in.z),
+            static_cast<float>(matrix.m[1][0] * in.x + matrix.m[1][1] * in.y +
+                               matrix.m[1][2] * in.z),
+            static_cast<float>(matrix.m[2][0] * in.x + matrix.m[2][1] * in.y +
+                               matrix.m[2][2] * in.z),
+    };
+}
+
 const char* sensorKindName(SensorKind kind) {
     switch (kind) {
         case SensorKind::None:
@@ -181,11 +399,11 @@ bool classifyIioDevice(const std::vector<std::string>& files, SensorKind* kind) 
         *kind = SensorKind::Accelerometer;
         return true;
     }
-    if (hasFile(files, "in_gyro_x_raw")) {
+    if (hasFile(files, "in_anglvel_x_raw")) {
         *kind = SensorKind::Gyroscope;
         return true;
     }
-    if (hasFile(files, "in_mag_x_raw")) {
+    if (hasFile(files, "in_magn_x_raw")) {
         *kind = SensorKind::Magnetometer;
         return true;
     }
@@ -311,8 +529,110 @@ void modelReading(SensorKind kind, double seconds, Reading* out) {
     }
 }
 
-IioSource::IioSource(SensorKind kind, const std::string& root, double rescanSeconds)
-    : mKind(kind), mRoot(root), mRescanSeconds(rescanSeconds) {}
+IioSource::IioSource(SensorKind kind, const std::string& root, double rescanSeconds,
+                     const std::string& hwdbDir, const std::string& dmiModaliasPath)
+    : mKind(kind),
+      mRoot(root),
+      mHwdbDir(hwdbDir),
+      mDmiModaliasPath(dmiModaliasPath),
+      mRescanSeconds(rescanSeconds) {}
+
+void IioSource::loadHwdb() {
+    if (mHwdbLoaded) {
+        return;
+    }
+    mHwdbLoaded = true;
+    for (const std::string& name : listDir(mHwdbDir)) {
+        if (name.size() < 5 || name.compare(name.size() - 5, 5, ".hwdb") != 0) {
+            continue;
+        }
+        std::string content;
+        if (readFile(mHwdbDir + "/" + name, &content)) {
+            parseHwdb(content, &mHwdb);
+        }
+    }
+    if (mHwdbDir == "/vendor/etc/sensors/hwdb.d") {
+        std::string content;
+        if (readFile("/vendor/etc/hwdb.d/60-sensor.hwdb", &content)) {
+            parseHwdb(content, &mHwdb);
+        }
+    }
+}
+
+void IioSource::resolveMountMatrix(const std::string& dir) {
+    mMountMatrix = MountMatrix{};
+    if (mKind == SensorKind::Light) {
+        return;
+    }
+
+    // The kernel's own mount matrix for this sensor kind.
+    MountMatrix kernelMatrix;
+    bool haveKernel = false;
+    const std::string prefix(channelPrefix(mKind));
+    const std::vector<std::string> candidates = {
+            dir + "/" + prefix + "_mount_matrix",
+            dir + "/in_mount_matrix",
+            dir + "/mount_matrix",
+    };
+    for (const std::string& path : candidates) {
+        std::string value;
+        MountMatrix parsed;
+        if (readFile(path, &value) && parseMountMatrix(value, &parsed)) {
+            kernelMatrix = parsed;
+            haveKernel = true;
+            break;
+        }
+    }
+
+    // The hwdb's ACCEL_MOUNT_MATRIX is the accelerometer's matrix. Other
+    // kinds prefer their own kernel matrix and use it only as a fallback.
+    MountMatrix hwdbMatrix;
+    bool haveHwdb = false;
+    const std::string modalias = readSensorModalias(dir);
+    if (!modalias.empty()) {
+        std::string dmi;
+        if (readFile(mDmiModaliasPath, &dmi)) {
+            stripWhitespace(&dmi);
+        }
+        loadHwdb();
+        std::string label;
+        if (readFile(dir + "/label", &label)) {
+            stripWhitespace(&label);
+        }
+        const std::string sensor = udevSanitize(modalias);
+        const std::string dmiSanitized = udevSanitize(dmi);
+        std::string value;
+        bool found = false;
+        if (!label.empty()) {
+            const std::string query = "sensor:" + udevSanitize(label) + ":modalias:" + sensor +
+                                      ":" + dmiSanitized;
+            found = hwdbLookup(mHwdb, query, "ACCEL_MOUNT_MATRIX", &value);
+        }
+        if (!found) {
+            const std::string query = "sensor:modalias:" + sensor + ":" + dmiSanitized;
+            found = hwdbLookup(mHwdb, query, "ACCEL_MOUNT_MATRIX", &value);
+        }
+        if (found) {
+            MountMatrix parsed;
+            if (parseMountMatrix(value, &parsed)) {
+                hwdbMatrix = parsed;
+                haveHwdb = true;
+            }
+        }
+    }
+
+    if (mKind == SensorKind::Accelerometer) {
+        if (haveHwdb) {
+            mMountMatrix = hwdbMatrix;
+        } else if (haveKernel) {
+            mMountMatrix = kernelMatrix;
+        }
+    } else if (haveKernel) {
+        mMountMatrix = kernelMatrix;
+    } else if (haveHwdb) {
+        mMountMatrix = hwdbMatrix;
+    }
+}
 
 bool IioSource::discover() {
     // Whatever was found before is gone: the device may have been unplugged.
@@ -320,6 +640,7 @@ bool IioSource::discover() {
     mDir.clear();
     mDeviceName.clear();
     mScale = 1.0;
+    mMountMatrix = MountMatrix{};
 
     const std::string prefix(channelPrefix(mKind));
     const bool vector = mKind != SensorKind::Light;
@@ -361,6 +682,7 @@ bool IioSource::discover() {
         }
 
         mFound = true;
+        resolveMountMatrix(dir);
         return true;
     }
     return false;
@@ -404,6 +726,7 @@ void IioSource::read(Reading* out, double seconds) {
             if (readChannel(prefix, &lux)) {
                 mHardwareAnswered = true;
                 out->scalar = static_cast<float>(lux);
+                mLastReading = *out;
                 return;
             }
         } else {
@@ -413,14 +736,20 @@ void IioSource::read(Reading* out, double seconds) {
             if (readChannel(prefix + "_x", &x) && readChannel(prefix + "_y", &y) &&
                 readChannel(prefix + "_z", &z)) {
                 mHardwareAnswered = true;
-                out->vector = Vec3{static_cast<float>(x), static_cast<float>(y),
-                                   static_cast<float>(z)};
+                out->vector = applyMountMatrix(
+                        mMountMatrix, Vec3{static_cast<float>(x), static_cast<float>(y),
+                                           static_cast<float>(z)});
+                mLastReading = *out;
                 return;
             }
         }
+        // The PC has this sensor, so do not invent a value: repeat the last
+        // real sample (zero before the first answer).
+        *out = mLastReading;
+        return;
     }
 
-    // No device, or a device that does not answer: the model does.
+    // The PC has no such sensor: the model answers.
     modelReading(mKind, seconds, out);
 }
 

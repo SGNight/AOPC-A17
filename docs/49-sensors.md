@@ -13,7 +13,8 @@ AOPC's `android.hardware.sensors` HAL: an AIDL service, version 3, in
 | File | Contents |
 |---|---|
 | `aopc_sensors.cpp` | Service: sensor list, sampling thread, fast message queue |
-| `sensor_source.{h,cpp}` | Raw value source: kernel IIO devices, or the model |
+| `sensor_source.{h,cpp}` | Raw value source: kernel IIO devices, or the model; applies the mount matrix |
+| `60-sensor.hwdb` | systemd sensor database, installed to `/vendor/etc/sensors/hwdb.d/` |
 | `sensor_fusion.{h,cpp}` | Derived sensors: gravity, rotation vectors, orientation, triggers |
 | `Android.bp` | Packaging: `/vendor/bin/hw/aopc_sensors`, init rc, VINTF fragment |
 | `aopc_sensors.rc` | init service |
@@ -123,13 +124,35 @@ Three things are deliberately omitted:
 
 Three raw motion sensors are read from the kernel's IIO subsystem when the PC
 has the sensor and the kernel has the driver, and from the model otherwise. The
-light sensor is read the same way.
+light sensor is read the same way. Each sensor is decided on its own: a real
+accelerometer, gyroscope or magnetometer is used when its IIO device exists,
+and the model answers only for the kinds the PC does not have. When a real
+device does exist, the model's values for that kind are never used.
+
+Real vector readings are rotated into the display's coordinates before they
+reach the fusion and the framework. `sensor_source.cpp` looks the sensor up in
+the systemd-format `60-sensor.hwdb` installed at
+`/vendor/etc/sensors/hwdb.d/60-sensor.hwdb` (and the legacy
+`/vendor/etc/hwdb.d/60-sensor.hwdb`), matching both the sensor parent's
+`modalias` and `/sys/class/dmi/id/modalias` (`sensor:<label>:modalias:...` and
+`sensor:modalias:...`). The kernel's own mount-matrix attributes are
+`in_accel_mount_matrix`, `in_anglvel_mount_matrix` and `in_magn_mount_matrix`
+(plus `in_mount_matrix` / `mount_matrix`). The accelerometer prefers the hwdb
+`ACCEL_MOUNT_MATRIX` and falls back to its kernel matrix; the gyroscope and
+magnetometer prefer their own kernel matrix and use `ACCEL_MOUNT_MATRIX` only
+as a fallback, so all three stay in one frame when a machine has no separate
+entry for the others. If no entry or kernel matrix matches, the identity is
+used.
+
+The shipped hwdb is systemd's `60-sensor.hwdb` (GPL-2.0/LGPL-2.1, see systemd);
+the Yoga 9 83LC has no entry in it yet, so its rotation needs a measured entry
+or the kernel's matrix rather than a guess.
 
 | Sensor | Model value | Real source |
 |---|---|---|
 | Accelerometer | The weight, tilted with the tablet | `in_accel_{x,y,z}_raw` |
-| Gyroscope | The rate the tablet is turning at | `in_gyro_{x,y,z}_raw` |
-| Magnetic field | `(0, 25.0, −43.3)` µT, north and down | `in_mag_{x,y,z}_raw` |
+| Gyroscope | The rate the tablet is turning at | `in_anglvel_{x,y,z}_raw` |
+| Magnetic field | `(0, 25.0, −43.3)` µT, north and down | `in_magn_{x,y,z}_raw` |
 | Light | 250 lux | `in_illuminance_raw` |
 
 `sensor_fusion.cpp` derives the rest:
@@ -266,10 +289,11 @@ tries vendor-specific names first and falls back to `ish_lnlm.bin`; only the
 generic fallback is shipped, and the Yoga 9 83LC has no vendor-specific file in
 linux-firmware.
 
-The model therefore sits behind the IIO source: when a sensor exists but does
-not answer, the model answers that sample, and if the driver begins answering
-it takes over automatically. A present but silent sensor would be worse than a
-present modelled one.
+The model sits behind the IIO source only for a kind the PC does not have: if
+a sensor device exists but its read fails, the source repeats its last real
+sample (zero before the first answer) and never invents model values for it. If
+the driver begins answering, the real samples resume automatically. The model
+is used only when no device of that kind exists at all.
 
 IIO devices are looked up again every five seconds, so a sensor hub plugged in
 after startup is picked up. This is a directory listing of a small directory,
@@ -280,10 +304,12 @@ with negligible cost.
 PC-side checks without Android:
 
 - `tools/host-tests/sensors-model-test.sh` tests classification, model,
-  fallback, scaling, re-lookup, and fusion against the framework's own
-  mathematics: for ten poses, the calculated attitude is compared with the
-  legacy `getRotationMatrix` matrix for the same gravity and magnetic field,
-  and with the quaternions the matrix produces. 100 checks pass.
+  fallback, scaling, re-lookup, mount-matrix parsing/rotation (hwdb and kernel
+  attributes), label-prefixed and adjacent hwdb records, silent-device last
+  value, and fusion against the framework's own mathematics: for ten poses,
+  the calculated attitude is compared with the legacy `getRotationMatrix`
+  matrix for the same gravity and magnetic field, and with the quaternions the
+  matrix produces. 115 checks pass.
 - `aopc_sensors.cpp`, `sensor_source.cpp` and `sensor_fusion.cpp` compile clean
   with `-Wall -Wextra -Werror`, using hand-written stubs of the AIDL headers
   because the real ones exist only after a build.
@@ -365,3 +391,4 @@ adb logcat -d -s aopc_sensors       # "is modelled" or "has an IIO device"
   undeclared one, which is skipped.
 - A sampling period of zero spins the loop. Every requested period is clamped
   to what the sensor claims and never below the framework's fastest rate.
+
