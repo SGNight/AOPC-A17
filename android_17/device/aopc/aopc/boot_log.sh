@@ -26,7 +26,26 @@ setup)
     ;;
 follow)
     logcat -b all -v threadtime -f "$DIR/logcat_stream.txt" -r 8192 -n 4 &
-    exec cat /dev/kmsg > "$DIR/kmsg_stream.txt"
+    # A hung boot can repeat kernel messages forever: rotate the raw stream
+    # like logcat, 8192 records per file (each record is at most about 1 KiB).
+    (
+        n=0
+        while IFS= read -r line; do
+            printf '%s\n' "$line"
+            n=$((n + 1))
+            if [ "$n" -ge 8192 ]; then
+                n=0
+                exec >/dev/null
+                [ -e "$DIR/kmsg_stream.4.txt" ] && rm -f "$DIR/kmsg_stream.4.txt"
+                [ -e "$DIR/kmsg_stream.3.txt" ] && mv "$DIR/kmsg_stream.3.txt" "$DIR/kmsg_stream.4.txt"
+                [ -e "$DIR/kmsg_stream.2.txt" ] && mv "$DIR/kmsg_stream.2.txt" "$DIR/kmsg_stream.3.txt"
+                [ -e "$DIR/kmsg_stream.1.txt" ] && mv "$DIR/kmsg_stream.1.txt" "$DIR/kmsg_stream.2.txt"
+                [ -e "$DIR/kmsg_stream.txt" ] && mv "$DIR/kmsg_stream.txt" "$DIR/kmsg_stream.1.txt"
+                exec > "$DIR/kmsg_stream.txt"
+            fi
+        done
+    ) < /dev/kmsg > "$DIR/kmsg_stream.txt" &
+    wait
     ;;
 *)
     # Snapshots are cumulative: everything still buffered up to this stage.
