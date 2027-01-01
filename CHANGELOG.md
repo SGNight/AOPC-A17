@@ -363,3 +363,4 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Fixed ART secondary-dex artifact naming (`0004`): only anonymous dex files in app data directories follow the app's ABI while named secondary-dex artifacts keep the code ISA (matching artd), and non-app paths skip filesystem probes.
 - Removed Play Store (`com.android.vending`) from the armed identity app list; its drirc entry remains.
 - Precheck: skip `patches/grub` in the git-tree patch-series check (GRUB is a fetched tarball applied by `tools/build-grub.sh`) and report identity-profile cpuinfo notes as info rather than warnings (warnings 13 -> 8, all remaining are the intentionally skipped retired-module checks).
+- Precheck: removed the retired-module identity checks that always warned about `tools/aopc-spoof` being gone, keeping the live serial/BUILD_ID/release-codename/API-level/path-policy/cpuinfo checks; precheck now reports 0 warnings.

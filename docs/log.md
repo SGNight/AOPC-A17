@@ -11184,3 +11184,9 @@ at **L3**.
 - **Remaining 8 warns.** All are `device identity: ... did not run -- the module is retired (2026-12-07) ...` from `tools/precheck.sh`, intentionally kept so the skipped checks are visible until those checks are rewritten against the committed identity files or removed.
 - **Checked.** `./tools/precheck.sh` -> `precheck clean (8 warn)`; `python3 aopc-keymapper/tools/check-identities.py` -> all profiles checked, notes printed; `git diff --check` clean.
 - **Not claimed.** The retired module checks still do not run; no build or device test was performed.
+
+## 2027-01-01 - Precheck: retired-module checks removed
+- Deleted the dead `tools/aopc-spoof` profile/module comparison blocks from `tools/precheck.sh` (profile layout, image vs module identity, identity self-consistency, global reset vs module table, spoof config vs board platform, module profile SoC names, merged table limit, module projection check). Those checks could never run since the module was retired on 2026-12-07.
+- Kept the live checks from the same section: serialno vs `FAKE_SERIAL`, display id vs `BUILD_ID`, release codename `AOPC`, `ro.vendor.api_level` pin, path policy, guest cpuinfo, and the rest. The API-level check now runs unconditionally when `aopc.mk` exists (it was previously nested under the retired module branch).
+- **Checked.** `bash -n tools/precheck.sh`; `./tools/precheck.sh` -> `precheck clean (0 warn)`; `git diff --check` clean.
+- **Not claimed.** The removed module comparisons are not replaced by equivalent checks; no build or device test was performed.
