@@ -35,7 +35,7 @@ Order is mandatory: **`sync → mesa → kernel → android → image → run`**
 ./build.sh kernel-config
 ```
 
-Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤16), `ANDROID_TARGET` (a wrong target *succeeds* into another product directory — check the printed `TARGET_PRODUCT`), `USE_LLVM=1`, `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU=0`, `DEBUG=1`, `GOMEMLIMIT` (off by default).
+Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤16), `ANDROID_TARGET` (a wrong target *succeeds* into another product directory — check the printed `TARGET_PRODUCT`), `USE_LLVM=1`, `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU=0`, `DEBUG=1`, `GOMEMLIMIT` (off by default), `ZSTD_LEVEL` (default `-19`).
 
 `./tools/precheck.sh` is fast and runs automatically as `--all` in `kernel`/`android`/`image` builds. Modes: changed vs `HEAD` (default), `--all`, explicit files. It catches XML errors (including `--` in comments), bad/stale patch or staged copies, broken keymaps/identities, spoof drift, framework-API misuse and more. `WARN` does not fail; `FAIL` does.
 

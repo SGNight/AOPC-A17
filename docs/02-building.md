@@ -11,7 +11,7 @@ Run steps in this order: `sync -> mesa -> kernel -> android -> image -> run`.
 | mesa | `./build.sh mesa` | `DRIVERS=iris,radeonsi,nouveau,virgl,softpipe,zink`, `VULKAN_DRIVERS=nouveau`, `ABIS="x86_64 x86"`, `BINDGEN=<path>`, `JOBS` |
 | kernel | `./build.sh kernel [kernel-config]` | clamped to `min(JOBS,16)`; override with `KERNEL_JOBS`; `USE_LLVM=1` mandatory |
 | android | `./build.sh android` | `ANDROID_TARGET=aopc-trunk_staging-userdebug`; clamped to `min(JOBS,16)`, override with `SOONG_JOBS` |
-| image | `./build.sh image` | `DISK_SIZE_MB=14336`, `SYSTEM_MB=6144`, `GRUB_DEFAULT=2` (the verbose entry is default), `KERNEL_EXTRA_ARGS` |
+| image | `./build.sh image` | `DISK_SIZE_MB=14336`, `SYSTEM_MB=6144`, `GRUB_DEFAULT=2` (the verbose entry is default), `KERNEL_EXTRA_ARGS`; `COMPRESS=1`, `ZSTD_LEVEL=-19`, `SEVENZ=0` |
 | run | `./build.sh run` or `qemu.sh` | `GPU=virgl`, `DISPLAY_MODE=auto\|gtk\|vnc\|none`, `ADB_PORT=5555`, `CPUS=8`, `MEM=8G` |
 | test | `./build.sh test` | `TIMEOUT=600` |
 | usb/logs | `./build.sh usb /dev/sdX` | `--wipe-data`, `--dry-run` |

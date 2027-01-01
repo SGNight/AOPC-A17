@@ -6,7 +6,7 @@
 `android-pc.img` (16976 MiB by default). It contains an ESP (FAT32 with the
 standalone GRUB loader, `bzImage`, ramdisk, and `gpufw.img`), `system`, `vendor`,
 `metadata`, and `userdata`. Product and system_ext are folded into `/system`.
-`COMPRESS=1` produces `android-pc.img.zst` and its sha256 file for release.
+`COMPRESS=1` produces `android-pc.img.zst` and its sha256 file for release. The default is `zstd -19` (override with `ZSTD_LEVEL`, e.g. `ZSTD_LEVEL=-3` for a faster build); `SEVENZ=1` additionally writes a `.7z` archive.
 
 For an existing ext4 partition (including a dual-boot Linux disk or a USB
 stick), `./build.sh folder` assembles the alternative folder layout described

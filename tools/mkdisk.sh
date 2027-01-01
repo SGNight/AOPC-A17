@@ -48,12 +48,15 @@ SYSTEM_MB=${SYSTEM_MB:-6144}
 VENDOR_MB=${VENDOR_MB:-2048}
 # Release packaging: after the disk is assembled, also write a compressed
 # copy plus a SHA256 sidecar for upload (GitHub release, file share, ...).
-# zstd wins on this image (measured 2026-12-26, 17G apparent / 3.5G on disk):
-#   zstd -3: 2.0G, compress 9.3s, decompress 3.4s
-#   7z  -mx=1: 1.9G, compress 56.3s, decompress 16.1s
+# zstd wins on this image (measured 2027-01-01, 16.6 GiB / 17G apparent,
+# 3.4G on disk):
+#   zstd -3:  2,054,009,242 B, compress 9.3s, decompress 3.4s
+#   zstd -19: 1,843,569,404 B, compress 1m20s, decompress 4.0s
+#   zstd -19 stays under 2 GB (decimal) for ~1m of extra build time.
+# 7z -mx=1 measured 1.9G, compress 56.3s, decompress 16.1s.
 # so zstd is the default. 7z stays available (SEVENZ=1) if needed.
 COMPRESS=${COMPRESS:-1}
-ZSTD_LEVEL=${ZSTD_LEVEL:--3}
+ZSTD_LEVEL=${ZSTD_LEVEL:--19}
 SEVENZ=${SEVENZ:-0}
 SEVENZ_LEVEL=${SEVENZ_LEVEL:-1}
 # /metadata holds aconfig flag storage, apex data and encryption metadata.
