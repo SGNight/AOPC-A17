@@ -349,3 +349,6 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Verified the 83LC sensor report: the test initramfs loaded the ISH firmware but built-in ISHTP client drivers still missed the async firmware load; added kernel patch `0036` to let them register before enumeration, documented the exact 83LC firmware name and the 19-sensor HAL list, and added a host test for a real sensor appearing after startup.
 - Enabled auto-rotation in the SettingsProvider overlay with a one-time seed migration, and made the Action Center rotation tile cycle `USER_ROTATION` through 0→1→2→3→0 instead of only toggling rotation lock (framework patch `0036`).
 - Completed the full kernel (#146), Android and image build with the ISH registration fix, auto-rotation defaults and four-way rotation tile; release `AOPC-x86_64_31-12-2026.img.zst` is 2,089,628,850 bytes with sha256 `819624bef137fa29616037db6c28020122ca7d788cc9dcf4f2b50ba56e9cab2a`.
+
+## 2027-01-01
+- Fixed the Widevine init rc: `persist.drm.forcel3.enabled=1` was inside the `service` block where init rejected it (`Invalid keyword 'setprop'`); `tools/fetch-widevine.sh` now moves it into `on post-fs-data` after fetching.

@@ -102,5 +102,28 @@ fi
 mkdir -p "$(dirname "$TARGET")" || die "cannot create $(dirname "$TARGET")"
 cp -r "$EXTRACT" "$TARGET" || die "cannot install the tree into $TARGET"
 
+# The pinned tree puts setprop at the end of the service block, where init
+# rejects it ("Invalid keyword 'setprop'") and the CDM never gets the
+# property.  Move it into the post-fs-data action, where init accepts it.
+RC="$TARGET/prebuilts/etc/init/vendor.drm-widevine.rc"
+python3 - "$RC" <<'PY' || die "cannot fix the Widevine init rc"
+import sys
+path = sys.argv[1]
+with open(path) as f:
+    lines = f.readlines()
+line = "    setprop persist.drm.forcel3.enabled 1\n"
+if line not in lines:
+    sys.exit("no forcel3 setprop in " + path)
+out = [l for l in lines if l.strip() != "setprop persist.drm.forcel3.enabled 1"]
+for i, l in enumerate(out):
+    if l.strip() == "on post-fs-data":
+        out.insert(i + 1, line)
+        break
+else:
+    sys.exit("no post-fs-data action in " + path)
+with open(path, "w") as f:
+    f.writelines(out)
+PY
+
 have_tree || die "the installed tree does not carry widevine.mk"
 ok "the Widevine tree is installed at $TARGET"
