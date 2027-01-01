@@ -11195,3 +11195,9 @@ at **L3**.
 - `build.sh`: raised the default Soong ceiling from 4 to 16 (`SOONG_JOBS=min(JOBS,16)`), matching the kernel clamp. A plain `./build.sh android` on this 24-core host now runs `-j16`; `SOONG_JOBS` and `KERNEL_JOBS` still override.
 - Updated `docs/02-building.md` and `AGENTS.md` to say `-j16` for both targets, with the OOM/swap caveat and the no `-j$(nproc)` rule preserved.
 - **Checked.** `bash -n build.sh`; `./tools/precheck.sh` unchanged clean; build restarted at `-j16` (see build log).
+
+## 2027-01-01 - Release image compressed at zstd -19
+- `tools/mkdisk.sh`: default `ZSTD_LEVEL` raised from `-3` to `-19`; still overridable via `ZSTD_LEVEL` (and `COMPRESS=0` still skips packaging). Updated `docs/11-image-installer.md`, `docs/02-building.md`, and `AGENTS.md`.
+- Recompressed `release/AOPC-x86_64_31-12-2026.img` (17G apparent, 3.4G sparse): `zstd -3` 2,054,009,242 B -> `zstd -19` 1,843,569,404 B (1.72 GiB, under 2 GB decimal), compress 1m20.51s at 3.6 GB max RSS, decompress 4.00s.
+- **Checked.** `zstd -t` on the new archive passed; fresh `.sha256` generated and `sha256sum -c` passed.
+- **Not changed.** The previously published `release/AOPC-x86_64_01-01-2027.img.zst` release asset was left untouched.

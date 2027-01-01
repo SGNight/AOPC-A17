@@ -37,7 +37,7 @@ Mandatory order: **`sync → mesa → kernel → android → image → run`**. `
 ./build.sh grub        # build pinned GRUB loader
 ```
 
-Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤16), `ANDROID_TARGET` (wrong target *succeeds* into another product directory — check printed `TARGET_PRODUCT`), `USE_LLVM` (default 1), `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU` (default 1; `KSU=0` disables KernelSU), `DEBUG=1`, `GOMEMLIMIT` (off by default), `SEVENZ=1`, `COMPRESS=0`.
+Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤16), `ANDROID_TARGET` (wrong target *succeeds* into another product directory — check printed `TARGET_PRODUCT`), `USE_LLVM` (default 1), `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU` (default 1; `KSU=0` disables KernelSU), `DEBUG=1`, `GOMEMLIMIT` (off by default), `SEVENZ=1`, `COMPRESS=0`, `ZSTD_LEVEL` (default `-19`).
 
 `./tools/precheck.sh` is fast and also runs as `--all` automatically before `kernel`/`android`/`image`. Modes: changed vs `HEAD` (default), `--all`, explicit files. It checks XML (a `--` in a comment is illegal), patch series, staged-copy drift, keymaps, identities, spoof drift, framework API use and more. `WARN` does not fail; `FAIL` does.
 

@@ -365,3 +365,4 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Precheck: skip `patches/grub` in the git-tree patch-series check (GRUB is a fetched tarball applied by `tools/build-grub.sh`) and report identity-profile cpuinfo notes as info rather than warnings (warnings 13 -> 8, all remaining are the intentionally skipped retired-module checks).
 - Precheck: removed the retired-module identity checks that always warned about `tools/aopc-spoof` being gone, keeping the live serial/BUILD_ID/release-codename/API-level/path-policy/cpuinfo checks; precheck now reports 0 warnings.
 - Build defaults: raised the Soong job clamp from 4 to 16, so `./build.sh android` now runs `-j16` (kernel and Soong both capped at 16; never use `-j$(nproc)`).
+- Image packaging: default `zstd` compression raised from `-3` to `-19`; the 31-12-2026 image shrinks from 2,054,009,242 to 1,843,569,404 bytes (under 2 GB) for about 80 s more compression time.
