@@ -11058,3 +11058,9 @@ at **L3**.
 - `tools/precheck-lint.py` mapped `patches/grub` to `android_17/grub` and warned that no tree existed. GRUB is the pinned tarball `tools/build-grub.sh` unpacks and patches under `out/grub/src`; the patch-series order check now skips `grub`.
 - `aopc-keymapper/tools/check-identities.py` printed positive profile cpuinfo notes with a `warning:` prefix; it now prints `note:`, which `tools/precheck.sh` reports as info instead of incrementing WARN.
 - **Checked.** `./tools/precheck.sh`; `python3 aopc-keymapper/tools/check-identities.py` -> all profiles checked, notes printed; `git diff --check` clean.
+
+## 2027-01-01 - Precheck: retired-module checks removed
+- Deleted the dead `tools/aopc-spoof` profile/module comparison blocks from `tools/precheck.sh` (profile layout, image vs module identity, identity self-consistency, global reset vs module table, spoof config vs board platform, module profile SoC names, merged table limit, module projection check), which could never run since the module was retired on 2026-12-07.
+- Kept the live checks from the same section: serialno vs `FAKE_SERIAL`, display id vs `BUILD_ID`, release codename `AOPC`, `ro.vendor.api_level` pin, path policy, guest cpuinfo, and the rest. The API-level check now runs unconditionally when `aopc.mk` exists.
+- **Checked.** `bash -n tools/precheck.sh`; `./tools/precheck.sh` -> `precheck clean (0 warn)`; `git diff --check` clean.
+- **Not claimed.** The removed module comparisons are not replaced by equivalent checks; no build or device test was performed.
