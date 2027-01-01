@@ -26,15 +26,16 @@
 #
 # Environment overrides:
 #   JOBS=<n>                     base parallelism; clamped per target below
-#                                 (kernel <= 16, soong <= 4). This host
-#                                 thrashes at -j$(nproc): a bare `./build.sh
-#                                 android` once drove SISO into a "memory
-#                                 stall 522ms/s" lockup and forced a hard
-#                                 reboot (logs/android-build.log, 2026-10-12),
+#                                 (kernel <= 16, soong <= 16). This host has
+#                                 24 cores, 31 GB RAM and 63 GB swap; do not
+#                                 pass -j$(nproc): a bare `./build.sh android`
+#                                 once drove SISO into a "memory stall 522ms/s"
+#                                 lockup (logs/android-build.log, 2026-10-12),
 #                                 and soong_build OOMs (killed at exit 137)
-#                                 around 28 GB RSS on 31 GB of RAM.
+#                                 around 28 GB RSS. The owner chose -j16 for
+#                                 both targets on 2026-12-31.
 #   KERNEL_JOBS=<n>              override kernel `make -j` (default min(JOBS,16))
-#   SOONG_JOBS=<n>               override android `m -j`     (default min(JOBS,4))
+#   SOONG_JOBS=<n>               override android `m -j`     (default min(JOBS,16))
 #   GOMEMLIMIT=<n>               the Go runtime's soft heap limit for the
 #                                 build's Go processes (soong_build's graph
 #                                 pass and siso). DEFAULT: off, since
@@ -115,9 +116,10 @@ ANDROID_TARGET="${ANDROID_TARGET:-aopc-trunk_staging-userdebug}"
 
 JOBS="${JOBS:-$(nproc)}"
 # Per-target ceilings, overridable. soong_build is the one that dies: 31 GB of
-# RAM, ~28 GB RSS, exit 137 at -j8 (see the help text above).
+# RAM, ~28 GB RSS, exit 137 at -j8 (see the help text above); the owner chose
+# -j16 with swap on 2026-12-31.
 KERNEL_JOBS="${KERNEL_JOBS:-$(( JOBS < 16 ? JOBS : 16 ))}"
-SOONG_JOBS="${SOONG_JOBS:-$(( JOBS < 4 ? JOBS : 4 ))}"
+SOONG_JOBS="${SOONG_JOBS:-$(( JOBS < 16 ? JOBS : 16 ))}"
 # The Go runtime's soft heap limit, OFF by default since 2026-12-17: the
 # owner measured the uncapped builder on this host (soong_build at ~25 GB
 # resident in the blueprint pass, siso at ~20 GB in the compile phase) and

@@ -10,7 +10,7 @@ Native **Android 17** on bare-metal x86_64 PCs: a port layer of out-of-tree patc
 
 ## Rules that matter most
 
-- **Ask the owner before expensive or destructive operations**: `./build.sh android|image|kernel|mesa|sync`, rebooting the port, or writing the port's disk. Full `android` takes **3–5 h**, incremental `m` **1–2 h**, and `soong_build` OOMs near 28 GB RSS. **One build at a time**, `JOBS=4` on this host (Soong clamped to 4, kernel to 16); never pass `-j$(nproc)`. Cheap local checks need no permission.
+- **Ask the owner before expensive or destructive operations**: `./build.sh android|image|kernel|mesa|sync`, rebooting the port, or writing the port's disk. Full `android` takes **3–5 h**, incremental `m` **1–2 h**, and `soong_build` OOMs near 28 GB RSS. **One build at a time**, `-j16` on this host (Soong and kernel clamped to 16); never pass `-j$(nproc)`. Cheap local checks need no permission.
 - **Go incremental first.** App-only APKs, shell checks and hot-swap scripts take seconds–minutes; an app-only APK is **not** the image — `./build.sh android` remains the shipping path.
 - **A change in an upstream tree is a patch, not an edit.** Commit inside `android_17/<project>` or `linux/`, then export with `git format-patch` into `patches/android/<manifest project path>/NNNN-*.patch` or `patches/linux/NNNN-*.patch`. Patch directories map to trees by path; keep `NNNN-` sequential. `./build.sh sync patches` applies plain `git am`, skips subjects already in git log, and dies on conflicts. A hand edit is deleted by the next sync; an applied patch must be tracked in git.
 - **Commit only your own work.** Read `git status` before starting and committing; this tree is shared. Stage explicit paths (`git add <path> ...`), never `git add -A` or `git add .` (under an ignored directory those exit 0 and silently drop files). Never `checkout`/`restore`/`stash`/`reset --hard`/`clean` paths you did not change. Never rebase, amend, squash or reword another author's commit. Branch from `main`; never push to `main`; ask before pushing anywhere.
@@ -37,7 +37,7 @@ Mandatory order: **`sync → mesa → kernel → android → image → run`**. `
 ./build.sh grub        # build pinned GRUB loader
 ```
 
-Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤4), `ANDROID_TARGET` (wrong target *succeeds* into another product directory — check printed `TARGET_PRODUCT`), `USE_LLVM` (default 1), `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU` (default 1; `KSU=0` disables KernelSU), `DEBUG=1`, `GOMEMLIMIT` (off by default), `SEVENZ=1`, `COMPRESS=0`.
+Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤16), `ANDROID_TARGET` (wrong target *succeeds* into another product directory — check printed `TARGET_PRODUCT`), `USE_LLVM` (default 1), `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU` (default 1; `KSU=0` disables KernelSU), `DEBUG=1`, `GOMEMLIMIT` (off by default), `SEVENZ=1`, `COMPRESS=0`.
 
 `./tools/precheck.sh` is fast and also runs as `--all` automatically before `kernel`/`android`/`image`. Modes: changed vs `HEAD` (default), `--all`, explicit files. It checks XML (a `--` in a comment is illegal), patch series, staged-copy drift, keymaps, identities, spoof drift, framework API use and more. `WARN` does not fail; `FAIL` does.
 
