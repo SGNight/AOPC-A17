@@ -135,7 +135,7 @@ Three shims were built from one source tree with one NDK (`27.2.12479018`, `-DAN
 
 | shim | sha256 | result on AOPC |
 |---|---|---|
-| without the rel32 site | `1fea2bb6…` | clean: `com.panda.mouse`, `aopc.osarch.probe`, and `com.google.android.gms` stayed up, no `Fatal signal` in logcat |
+| without the rel32 site | `1fea2bb6…` | clean: an arm64 app, `aopc.osarch.probe`, and `com.google.android.gms` stayed up, no `Fatal signal` in logcat |
 | with the rel32 site | `ae88d70b…` | every arm64 app died: `Fatal signal 11 (SIGSEGV)`, fault addr `0xdead1007` |
 | with the rel32 site and the repair on a copy | `6eb8d64c…` | the same crash, byte for byte |
 
@@ -213,7 +213,7 @@ The instrument is in the libnb tree on branch `feature/elf-capture` (commit `482
 
 The hook is the call at `0x3110e3` (`call sub_31E510`), the parser the app's libraries go through that the withdrawn patch did not touch. The shim's wrapper calls the donor's parser and returns its result, so donor behaviour is unchanged; the wrapper only reads the context.
 
-Measured on AOPC (pid 3166, `com.panda.mouse`): the parser is called once per translated library, and the context carries:
+Measured on AOPC (pid 3166, a translated arm64 app): the parser is called once per translated library, and the context carries:
 
 | field | offset | value read |
 |---|---|---|
@@ -243,7 +243,7 @@ Writes that install a hook have two ways: with `mprotect()`, which splits the do
 | build | what it is | result on AOPC |
 |---|---|---|
 | `65259629…` | the capture, and the donor's first mapping taken apart | every arm64 app died: 20 x `Fatal signal 11`, fault addr `0xdead1007` |
-| `d8b5161d…` | the same capture, no split | clean: `com.panda.mouse` (3397) and `aopc.osarch.probe` (3314) up, 0 `Fatal signal` |
+| `d8b5161d…` | the same capture, no split | clean: an arm64 app (3397) and `aopc.osarch.probe` (3314) up, 0 `Fatal signal` |
 | `ce46e713…` | the tree's own shim (`e151027`), no capture | clean: both apps up, 0 `Fatal signal` |
 
 Nothing else differs: no byte of the donor changed in the first build; page `0x28f000` was made writable and put back, and the kernel split the VMA anyway. The crash is the same one:

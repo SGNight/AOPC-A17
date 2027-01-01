@@ -151,7 +151,7 @@ The file is mapped under its new name in the process where it belongs. Measured 
 |---|---|---|
 | `zygote64` (2842) | mapped | not mapped |
 | `com.android.settings` (an x86_64 app) | mapped | not mapped |
-| `com.panda.mouse` (an arm64 app) | mapped | mapped at `0x400060000000` |
+| a translated arm64 app | mapped | mapped at `0x400060000000` |
 
 The donor loads the companion when there is ARM code to translate and not before: the new name is what the donor's own `dlopen` asks for, the old name is gone from the system, and the mapped file is the tree's `houdini/lib64/libdvb.so` (1,277,376 bytes, the vendor's bytes under AOPC's name). The translated app cannot find it because of the app-side filter, and the anti-cheat does not know the name.
 

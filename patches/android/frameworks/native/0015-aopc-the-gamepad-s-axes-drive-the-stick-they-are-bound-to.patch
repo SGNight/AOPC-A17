@@ -13,7 +13,7 @@ binding and compared it with a threshold, so an axis was a key that
 happened to be a number, and a stick was four of those keys -- which is
 a stick a player feels the edges of.
 
-Panda's own joystick is not four keys.  It is one touch that follows the
+The reference mapper's joystick is not four keys.  It is one touch that follows the
 stick, and the axes are read as a pair with a radius-shaped dead zone
 around the centre: a light push is a light push, and a stick pushed
 diagonally has to travel further to leave the zone than one pushed
@@ -38,7 +38,7 @@ idle pad reports nothing that would correct it.
 
 The wire grows two fields: the second axis and the dead zone.  The older
 versions are still read, so a layout written by an older app still works,
-and a layout with no dead zone of its own gets Panda's.
+and a layout with no dead zone of its own gets the reference mapper's.
 
 The hat comes with it: it is two axes like any other, and it was not in
 the catalogue at all -- the picker offered six axes and a pad has more
@@ -74,7 +74,7 @@ index 758584ffd47..b3d4129a39d 100644
 + * The dead zone of an analog stick: how far the axes have to leave the centre before the
 + * stick moves at all.
 + *
-+ * <p>It is Panda's own number. Panda's dead zone is a radius, not a pair of squares: a
++ * <p>It is the reference mapper's own number. Its dead zone is a radius, not a pair of squares: a
 + * stick that is pushed diagonally has to travel further to leave the zone than one pushed
 + * straight, which is what a radius does and what a pair of squares does not.
 + */
@@ -83,7 +83,7 @@ index 758584ffd47..b3d4129a39d 100644
 + * The outer edge of an analog stick's travel: the radius at which the stick is pushed all
 + * the way over.
 + *
-+ * <p>It is Panda's own number, and it is the outside of the curve: between the dead zone
++ * <p>It is the reference mapper's own number, and it is the outside of the curve: between the dead zone
 + * and this the stick's push grows linearly, so a small push is a small push and the
 + * player is not fighting a stick that snaps to full speed.
 + */
@@ -118,7 +118,7 @@ index 758584ffd47..b3d4129a39d 100644
 +     * binding names the two axes -- the one across and the one up -- and the dead zone
 +     * around the centre.
 +     *
-+     * <p>It is Panda's own: Panda's joystick is one touch that follows the stick, and the
++     * <p>It is the reference mapper's own: its joystick is one touch that follows the stick, and the
 +     * axes are read as a pair with a radius-shaped dead zone around the centre.
 +     */
 +    AxisStick = 15,
@@ -302,7 +302,7 @@ index 758584ffd47..b3d4129a39d 100644
          //
 @@ -1902,8 +2024,12 @@ void GameKeyMapper::updateJoystickLocked(const Config& config, const Binding& bi
      // slower than it walked straight ahead, which is the one thing a stick must not do.
-     // Panda puts the diagonal on the circle with the rest of the directions, and so does
+     // The reference mapper puts the diagonal on the circle with the rest of the directions, and so does
      // the port now: a direction is a direction, and it is as strong as any other.
 -    const float ox = (dx / len) * reach;
 -    const float oy = (dy / len) * reach;
@@ -381,7 +381,7 @@ index 758584ffd47..b3d4129a39d 100644
 +        float dx = 0.f;
 +        float dy = 0.f;
 +        if (len > binding->deadzone) {
-+            // Panda's curve: the push grows linearly from the edge of the dead zone to
++            // The reference mapper's curve: the push grows linearly from the edge of the dead zone to
 +            // the stick's full travel, and the direction is the direction the player
 +            // pushed.
 +            const float outer = AXIS_OUTER_DEFAULT;

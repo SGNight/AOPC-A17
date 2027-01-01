@@ -29,7 +29,7 @@
 # What is hidden is the LIST, not the name.
 #
 # A/B on the port, 2026-12-11: three leaks with the rules off, zero with
-# them on.  See docs/codm/README.md and docs/34-the-mouse-lock-and-the-tap.md.
+# them on.  See docs/codm/README.md.
 #
 # One path per line.  A comment and an empty line are not a path.
 /dev/input

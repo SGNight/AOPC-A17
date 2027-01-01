@@ -51,12 +51,7 @@ changes under DHCP, so use `tools/port-device.sh` instead of hard-coding it.
 
 - [Game Manager and key mapper](21-keymapper.md): input engine, bridge, control surface, and wire format.
 - [Key mapper reference](../aopc-keymapper/README.md): app structure, profiles, layouts, and build commands.
-- [Mouse model](24-panda-mouse-pro.md): control behavior derived from Panda Mouse Pro.
-- [WASD movement key](30-the-movement-key-and-what-panda-mouse-does.md): stick movement and diagonal behavior.
-- [Mouse sensitivity and shoot key](32-the-mouse-sensitivity-and-the-shoot-key.md): sensitivity scale, save behavior, and fire key.
 - [Screen mapping and control catalogue](33-the-screen-and-the-catalogue.md): screen measurement and editor layout.
-- [Mouse lock and tap injection](34-the-mouse-lock-and-the-tap.md): mouse button lock and touch injection.
-- [Panda Mouse Pro keymaps](53-panda-mouse-16-2-and-our-keymapper.md): keymap comparison and imported layouts.
 - [Per-app GL identity spoofing](19-gl-spoofing.md): Mesa `drirc` configuration and per-game graphics identity.
 - [Game GLES version testing](22-game-gl-version-ab.md): A/B testing a game's OpenGL ES version.
 - [Memory identity](35-the-memory-the-port-claims.md): `/proc/meminfo` answers for armed apps.

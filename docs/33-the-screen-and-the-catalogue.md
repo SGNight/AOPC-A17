@@ -1,40 +1,12 @@
 # Screen measurement, the editor's display size, and the key catalogue
 
-This covers the key mapper's handling of display size compared with Panda Mouse Pro, and the layout of the key catalogue.
+This covers the key mapper's handling of display size and the layout of the key catalogue.
 
-Panda has no screen test module to copy. Its screen handling is four mechanisms, and AOPC already has a stronger version of the one that matters: positions are stored as **fractions** of the display, resolution-independent by construction, whereas Panda stores pixels and rescales them. Comparing AOPC's code against Panda's turned up a real app-side defect, now fixed: the app measured the display once when its service started and never again, while the engine reads the display live. After a display size change, the editor drew keys against the old screen. The **Fire** key at 0.874 of the width was drawn **1679 px** from the left on a 1600 px screen, off-screen and 280 px from where the engine actually touched. The app now re-measures on configuration changes and re-places everything, measured on the system.
+Positions are stored as **fractions** of the display, resolution-independent by construction, and the engine reads the display live. Comparing this model with the app turned up a real app-side defect, now fixed: the app measured the display once when its service started and never again. After a display size change, the editor drew keys against the old screen. The **Fire** key at 0.874 of the width was drawn **1679 px** from the left on a 1600 px screen, off-screen and 280 px from where the engine actually touched. The app now re-measures on configuration changes and re-places everything, measured on the system.
 
 The key catalogue is wider, shorter and larger: the card is **960 dp** wide with **six** columns, shows **exactly three rows**, names are **1.35x** Material's `labelSmall`, the key under each name is **1.6x**, and gaps are **4 dp** across and **6 dp** down. The card is centred to the pixel (480..1439 on a 1920-wide screen, centre **959.5**).
 
-Related pages: [21-keymapper](21-keymapper.md), [24-panda-mouse-pro](24-panda-mouse-pro.md), [30-the-movement-key-and-what-panda-mouse-does](30-the-movement-key-and-what-panda-mouse-does.md), and [32-the-mouse-sensitivity-and-the-shoot-key](32-the-mouse-sensitivity-and-the-shoot-key.md).
-
-## Panda's screen handling
-
-Panda Mouse Pro has no "test module". It has a screen measurement traveling from app to daemon, a conversion in the daemon, and a rescale in the keymap format:
-
-### The app measures the display and sends it
-
-`p303lLlii/il1.java:44` builds the measurement:
-
-```java
-DisplayMetrics metrics = new DisplayMetrics();
-display.getRealMetrics(metrics);
-...
-```
-
-`ScreenInfoBean` carries rotation, width, height, display id, a "touch translated" flag and density, and is sent to the daemon with `MESSAGE_SET_CONFIG`.
-
-### The daemon stores it as the input configuration
-
-`com/chaozhuo/gameassistant/inject/GetEventService.java:426` writes width and height into the daemon's `InputConfiguration`. The daemon also reads its own display the same way (`p000iL/Il1iLli.java:250`, `getRealMetrics`).
-
-### The daemon converts screen coordinates to raw touch range
-
-`com/chaozhuo/gameassistant/inject/input/TouchInputMapper.java:227` writes raw evdev events, so it converts a point in screen space to a point in the touch device's range, for each of the four rotations and with letterbox centring.
-
-### The keymap stores its authoring screen
-
-The keymap's first command is `CommandInfo.parseLine("size W H")` (`com/chaozhuo/gameassistant/czkeymap/view/liIli.java:643` and `SettingView.java:2124`). `CommandInfo.optimizeCommands()` (`com/chaozhuo/gameassistant/convert/bean/CommandInfo.java:164`) rescales the whole keymap when played on a different screen.
+Related pages: [21-keymapper](21-keymapper.md).
 
 ## AOPC's model
 
@@ -42,13 +14,11 @@ AOPC stores a position as a **fraction** of the display (`x`, `y` in `MapDocumen
 
 - There is no "size W H" line and nothing to rescale; a position is the same on any screen by construction.
 - The engine multiplies the fraction by the display's logical size (`InputDispatcher.cpp:7566` -> `GameKeyMapper::setScreenSize()`, `GameKeyMapper.cpp:474`) and reads the size live from the display on every injection, not from a cache.
-- Rotation and letterboxing are handled by the framework, not the mapper: AOPC injects through `injectInputEvent` -> `transformMotionEntryForInjectionLocked` (`InputDispatcher.cpp:5399`), so the window transform is applied on the way in. Panda needs its own conversion because its daemon writes raw evdev events and bypasses the framework.
-
-Panda's screen measurement serves a purpose that is already covered in AOPC, measured in the engine on every event.
+- Rotation and letterboxing are handled by the framework, not the mapper: AOPC injects through `injectInputEvent` -> `transformMotionEntryForInjectionLocked` (`InputDispatcher.cpp:5399`), so the window transform is applied on the way in.
 
 ## The app measured the display once
 
-Panda's app measures the display on every configuration change and sends the measurement. AOPC's app measured it once in `readDisplaySize()`, called only from `onCreate` (`MapperService.kt:386`). The engine reads the display live, so the two halves disagreed as soon as the display changed.
+The app measured the display once in `readDisplaySize()`, called only from `onCreate` (`MapperService.kt:386`). The engine reads the display live, so the two halves disagreed as soon as the display changed.
 
 Measured with the editor open and the display resized to 1600x1000 with `wm size`:
 
@@ -112,4 +82,4 @@ The changes in `ui/EditorScreen.kt`:
 
 - **The image with this change was built but not run.** The change is in the app's Kotlin and travels inside the APK. The image of 2026-12-25 was built with `./build.sh android` + `./build.sh image` and includes the shell (the 48 MB `SystemUI.apk` carries it). What was running during measurement was the image of 2026-12-23 and the hand-installed APK, with matching digests: the build's sha256 and the installed `base.apk`'s sha256 are identical.
 - **One anomaly was not reproduced.** In an earlier round, the layout file's stick `y` moved once from **0.582** to **0.505**, exactly one reach below the centre at the new screen size, and the engine then injected the touch at the arm's end instead of the centre. It did not happen again: the sequence was reproduced **four times** with an instrumented build logging every drag and save, and the document never moved. The only difference in the failing run was that the previous build (without the display-change handler) had the editor open with a stale 1920x1200 window on a 1600x1000 display before the app was reinstalled. No code path that writes a binding's position was found other than the board's drag and the editor's dialogs, and neither fired in the reproductions. This remains a documented unknown, not a fixed bug.
-- **Panda's knobs are still not adopted.** The throw percent, diagonal angle, slide duration, drag speed and fire/press modes need new fields in the layout wire format (`AOPCKEYMAP6` -> v7), which cannot move before the engine that reads it; the engine lives in `system_server`, and an image build has been deferred.
+- **The remaining tuning knobs are still not adopted.** The throw percent, diagonal angle, slide duration, drag speed and fire/press modes need new fields in the layout wire format (`AOPCKEYMAP6` -> v7), which cannot move before the engine that reads it; the engine lives in `system_server`, and an image build has been deferred.

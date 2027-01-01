@@ -50,7 +50,7 @@ patches/android/art/aopc-native-bridge-cli.patch
 
 Verified in the tree at `frameworks/base/core/jni/AndroidRuntime.cpp:1147-1158` and `art/runtime/runtime.cc:1177-1195`.
 
-Parked as of 2026-10-23. Panda Mouse's vendor APK ships its own `x86_64` libraries and installs as `primaryCpuAbi=x86_64`, so no known tool needs this path today. The code remains in the tree and is inert unless `persist.aopc.nb.cli` is set. It is still unverified on hardware.
+Parked as of 2026-10-23. Some apps ship their own `x86_64` libraries and install as `primaryCpuAbi=x86_64`, so no known tool needs this path today. The code remains in the tree and is inert unless `persist.aopc.nb.cli` is set. It is still unverified on hardware.
 
 Usage:
 
@@ -92,68 +92,6 @@ File `/data/aopc/apps.json`, seeded by `aopc_seed.sh` beside `dric/`. Do not use
 
 Not implemented. The shipped mechanism for per-package ABI is upstream's `pm install --abi`, plus `persist.aopc.nb.cli` for CLI use.
 
-## Worked example: Panda Mouse's `app_process` injector
+## Tools with x86_64 libraries need no bridge
 
-Measured from the vendor APK and `assets/`, decompiled with jadx r2736 (`assets/com.panda.mouseinject.dex`), cross-checked with `dexdump -d`, the `.so` files examined in IDA, and exercised end to end under QEMU on the 2026-10-16 image. This example motivates the CLI bridge and shows why an x86_64 PC can still fail after the loader question is settled.
-
-### Launch chain
-
-```
-nohup_activate.sh
- └─ sh /sdcard/Android/data/com.panda.mouse/files/scripts/activate.sh
-     ├─ settings put global block_untrusted_touches 0
-     ├─ rm -f /data/local/tmp/2/*.so *.dex *.sh        # stale-artifact guard
-     ├─ cp -r {gamepad,touch,mouse}/files/scripts/* /data/local/tmp/2/
-     ├─ chmod -R 777 /data/local/tmp/2 ; chmod 555 /data/local/tmp/2/*.so
-     └─ sh /data/local/tmp/2/inject2.sh
-         └─ nohup app_process -Djava.class.path=/data/local/tmp/2/com.panda.mouseinject.dex \
-                  /data/local/tmp/2/ com.chaozhuo.gameassistant.inject.InjectService \
-                  >/dev/null 2>&1 &
-```
-
-`inject2.sh` repeats that line for up to three dex files (gamepad, mouse, touch), all with the same class name, and discards all output.
-
-The command shape is already valid for this tree:
-
-- `-Djava.class.path=` is an ART option (`art/runtime/parsed_options.cc:94`).
-- The positional `/data/local/tmp/2/` is the parent-dir argument `app_main.cpp` skips (`++i; // Skip unused "parent dir" argument`).
-- The third token must be the class name (`app_main.cpp:292`); a dex path there would be looked up as a class.
-- The dex is architecture-neutral; only the `.so` needs a bridge.
-
-### What the dex does on load
-
-`InjectService.java:657-690` (jadx; byte-identical to `dexdump` at `0x2356c-0x2365a`): if `Process.is64Bit()`, try `x64com.panda.mouselibinject.so` and fall back to `x86_64com.panda.mouselibinject.so`; otherwise load `com.panda.mouselibinject.so`.
-
-| File | ELF machine | Size | Role |
-|---|---|---|---|
-| `x64com.panda.mouselibinject.so` | `EM_AARCH64` | 61,496 | First choice, 64-bit |
-| `x86_64com.panda.mouselibinject.so` | `EM_X86_64` | 60,712 | 64-bit fallback |
-| `com.panda.mouselibinject.so` | `EM_ARM` (32-bit) | 40,844 | The only 32-bit path |
-
-On an x86_64 PC, the first `System.load` fails:
-
-```
-dlopen failed: "/data/local/tmp/2/x64com.panda.mouselibinject.so"
-  is for EM_AARCH64 (183) instead of EM_X86_64 (62)
-```
-
-That message is the designed probe, caught one frame up. Two paths remain:
-
-1. Arm the bridge: the AArch64 library loads under Houdini and the fallback never runs.
-2. Let the fallback run: the x86_64 library loads natively.
-
-`Process.is64Bit()` is always `true` on AOPC (there is no 32-bit `app_process` and `abilist32` is empty), so the `EM_ARM` branch is dead code and the "32-bit Android-x86 has no fallback" failure cannot occur.
-
-### The x86_64 fallback is a real implementation
-
-Both 64-bit libraries have the same NEEDED set (`liblog libm libdl libc`), 53 `FUNC` dynsyms, an exported `JNI_OnLoad`, and register the same five natives on the same class: `JNI_OnLoad` (ARM64 `0x9b84`, x86_64 `0x9adf`) -> `GetEnv(JNI 1.6)` -> `FindClass("com/chaozhuo/gameassistant/inject/GetEventService")` -> `RegisterNatives(table, 5)` -> returns `0x10006`, or `-1` on failure.
-
-### Tools with x86_64 libraries need no bridge
-
-Panda Mouse's vendor APK declares arm64-v8a, armeabi-v7a, and x86_64, so on AOPC it installs as `primaryCpuAbi=x86_64` and runs natively. Its injector starts (`bootstrapNative=0`, prints `OK`, `HSServer` listens on 9378).
-
-Before spending a rebuild on `persist.aopc.nb.cli`, check the app's `lib/x86_64/`. If present, the CLI bridge is irrelevant to it.
-
-### Counter-example: a re-signed APK
-
-A re-signed APK cannot use that injector and fails silently. `bootstrapNative` computes the SHA-256 of the first certificate in the APK's v2/v3 signing block and compares it with a constant stored beside the `"APK Sig Block 42"` literal. A modified APK is re-signed (`CN=IN`) and returns `-5`; `main()` then calls `System.exit(-1)` (exit 255) with no output because logging is licence-gated. This is the app's own anti-tamper, not an ABI, loader, or AOPC problem; the same modified APK fails on an ARM64 phone.
+Check an app's `lib/x86_64/`. If present, the app can install as `primaryCpuAbi=x86_64` and run natively, so the CLI bridge is irrelevant to it.

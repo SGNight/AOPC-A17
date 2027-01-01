@@ -76,7 +76,7 @@ Type behavior:
 - `recoil` pulls the look down while held; its rate is `dx` in screen heights per second (0–0.5, default 0.05). `precision` halves mouse look while held.
 - `multiply` taps while held; `order` plays a point sequence from one press. Both are expanded by the app into timed steps.
 
-Layout files carry format 2. Legacy format 1 files hold Panda's signed pointer-speed offset instead of the current system multiplier and are migrated on read with `aopc_panda_system_multiplier()`; the format marker prevents a deliberate negative multiplier from being migrated again.
+Layout files carry format 2. Legacy format 1 files hold a signed pointer-speed offset instead of the current system multiplier and are migrated on read to the multiplier; the format marker prevents a deliberate negative multiplier from being migrated again.
 
 The app's model and arithmetic live in `app/src/main/cpp/aopc_model.c` (plain C, no JNI), exposed through `NativeModel.kt`; JNI is isolated in `jni_bridge.c`. The model owns wire expansion, sensitivity folding, geometry, and slider conversions so app and engine share one set of limits.
 
@@ -299,7 +299,7 @@ The platform build signs with the platform key because `FILTER_EVENTS` is a sign
 
 ## Limits and traps
 
-- The macro engine and Panda's "visual angle" second look are not implemented. A binding's `scriptId` slot is idle except for timelines; the Macro tile is a placeholder.
+- The macro engine and a visual-angle second look are not implemented. A binding's `scriptId` slot is idle except for timelines; the Macro tile is a placeholder.
 - A layout carries one anchor per binding; extra positions are extra bindings sharing a key and control id, edited as separate circles.
 - Headless controller mappings (no hardware events in tests) cannot validate real input paths; verify with uinput on the system.
 - Do not modify `android_17/frameworks/native` directly; changes belong in `patches/android/frameworks/native/` with a sequential `NNNN-` patch.

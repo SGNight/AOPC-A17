@@ -11074,3 +11074,9 @@ at **L3**.
 - `tools/mkdisk.sh`: default `ZSTD_LEVEL` raised from `-3` to `-19`; still overridable via `ZSTD_LEVEL` (and `COMPRESS=0` still skips packaging). Updated `docs/11-image-installer.md`, `docs/02-building.md`, and `AGENTS.md`.
 - Measured on the Digitalis branch's `AOPC-x86_64_31-12-2026.img` (17G apparent, 3.4G sparse): `zstd -3` 2,054,009,242 B -> `zstd -19` 1,843,569,404 B (1.72 GiB, under 2 GB decimal), compress 1m20.51s at 3.6 GB max RSS, decompress 4.00s. `zstd -t` and `sha256sum -c` passed on that branch.
 - **Not claimed.** `main`'s own `AOPC-x86_64_31-12-2026.img` was not recompressed by this commit; the next `./build.sh image` on main uses `-19`.
+
+## 2027-01-01 - Removed reference-app research docs
+- Deleted the five dedicated research pages and removed their links/mentions from current docs, the index, and `tools/check-data/measured-input-holes.txt`. Historical entries in this log were left unchanged.
+- Neutralized the reference app's name in the keymapper patches (`0006`, `0008`, `0013`, `0015`) without changing behavior; all native patches were forward-applied onto the pinned base in a throwaway index.
+- **Checked.** `git diff --check`; documentation links scan; native patch forward-apply check.
+- **Not claimed.** No Android/image rebuild or device test was performed.

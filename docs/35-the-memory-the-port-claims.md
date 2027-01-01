@@ -91,4 +91,3 @@ Scaling the body down was the other option and is wrong. A scaled body would als
 
 - [codm/README.md](codm/README.md): what the game sees
 - [26-the-platform-is-called-aopc](26-the-platform-is-called-aopc.md): the platform's own name
-- [34-the-mouse-lock-and-the-tap](34-the-mouse-lock-and-the-tap.md): the input hardware games cannot read

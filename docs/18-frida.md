@@ -222,7 +222,7 @@ The controlled experiment on 2026-12-23:
 
 The verdict and fault address match 2026-12-02.
 
-The crash is caused by the translator, not by AOPC's identity arming. It reproduces in an unarmed ARM64 app (`com.panda.mouse`) exactly as in the armed game, by attach and by spawn, with the same fault address and same `rip` page offset. Neither the path policy nor the identity is on this path: the translator cannot survive an x86_64 library injected into a translated process.
+The crash is caused by the translator, not by AOPC's identity arming. It reproduces in an unarmed ARM64 app exactly as in the armed game, by attach and by spawn, with the same fault address and same `rip` page offset. Neither the path policy nor the identity is on this path: the translator cannot survive an x86_64 library injected into a translated process.
 
 One measurement is weaker than it appears. The 2026-12-23 tombstone prints `frame #00 is in <unknown>` and the script reports `0 of them in the agent's own mapping`. That refers to the tombstone's map section, not the crash: AOPC gives every process 391 property areas, which fill the 1965-entry cap before libraries are printed, so the crashing page is absent from the map. The 2026-12-02 run had frames in the agent's mapping; the signal, fault address, and page offset match.
 

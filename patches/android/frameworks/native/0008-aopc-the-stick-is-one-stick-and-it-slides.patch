@@ -62,8 +62,8 @@ W to D moved the touch from one tip of the cross to another in one frame.
 
 The touch travels now. It goes down at the **centre** of the stick -- where the
 player's thumb is, and where the game's own joystick is -- and slides out to the
-arm, eased, in ten-millisecond steps. The easing is Panda's own (t^3 (6t^2 -
-15t + 10), a smootherstep: no jolt at either end), the time is Panda's own (60
+arm, eased, in ten-millisecond steps. The easing is the reference mapper's own (t^3 (6t^2 -
+15t + 10), a smootherstep: no jolt at either end), the time is the reference mapper's own (60
 milliseconds, scaled by how far the touch has to travel, between 10 and 120), and
 so is the step.
 
@@ -217,7 +217,7 @@ index 0b6cc130ba2..d48174487b5 100644
 +    // where two of them meet. The diagonal was the corner of that cross, which is a third
 +    // nearer the centre than a straight push reaches -- so the character walked diagonally
 +    // slower than it walked straight ahead, which is the one thing a stick must not do.
-+    // Panda puts the diagonal on the circle with the rest of the directions, and so does
++    // The reference mapper puts the diagonal on the circle with the rest of the directions, and so does
 +    // the port now: a direction is a direction, and it is as strong as any other.
 +    const float ox = (dx / len) * reach;
 +    const float oy = (dy / len) * reach;
@@ -254,7 +254,7 @@ index 0b6cc130ba2..d48174487b5 100644
 +}
 +
 +float GameKeyMapper::smootherstep(float t) {
-+    // Panda's own easing for the slide: t^3 (6t^2 - 15t + 10). It starts and ends
++    // The reference mapper's own easing for the slide: t^3 (6t^2 - 15t + 10). It starts and ends
 +    // without a jolt, so the touch leaves the middle of the stick and arrives at the arm
 +    // without a corner at either end.
 +    return t * t * t * (t * (t * 6.f - 15.f) + 10.f);
@@ -282,9 +282,9 @@ index 0b6cc130ba2..d48174487b5 100644
 +            return; // the dispatcher refused the press: there is nothing to slide
 +        }
 +    }
-+    // How long the travel takes. Panda's rule: the time scales with how far the touch has
++    // How long the travel takes. The reference mapper's rule: the time scales with how far the touch has
 +    // to go, so a short hop is quick and the first push out of the centre is the whole of
-+    // the time. The bounds are Panda's own: ten milliseconds at the least and a hundred
++    // the time. The bounds are the reference mapper's own: ten milliseconds at the least and a hundred
 +    // and twenty at the most.
 +    const float travelPx =
 +            std::hypot((toX - fromX) * static_cast<float>(mScreenW),
@@ -368,7 +368,7 @@ index bd9f57fb45c..0b3f899a81c 100644
 +                          float radiusPx);
 +
 +    /**
-+     * The easing the slide uses: Panda's own, t^3 (6t^2 - 15t + 10).
++     * The easing the slide uses: the reference mapper's own, t^3 (6t^2 - 15t + 10).
 +     *
 +     * <p>It starts and ends without a jolt -- the first and the second derivative are zero
 +     * at both ends -- so the touch leaves the middle of the stick and arrives at the arm
@@ -380,7 +380,7 @@ index bd9f57fb45c..0b3f899a81c 100644
 +    /**
 +     * How long the stick's touch takes to travel out to the arm it is pushed to.
 +     *
-+     * <p>Panda's own compass slides in sixty milliseconds, and the time scales with how far
++     * <p>The reference mapper's compass slides in sixty milliseconds, and the time scales with how far
 +     * the touch has to travel: a short hop is quick and the first push out of the centre is
 +     * the whole of it.
 +     */
@@ -389,7 +389,7 @@ index bd9f57fb45c..0b3f899a81c 100644
 +    /**
 +     * How far apart the steps of a slide are, in milliseconds.
 +     *
-+     * <p>Ten milliseconds is Panda's own step, and it is short enough that the touch reads
++     * <p>Ten milliseconds is the reference mapper's step, and it is short enough that the touch reads
 +     * as travelling and long enough that the game is not sent a hundred events a second.
       */
 -    static constexpr float STICK_DEAD_ZONE = 0.25f;
@@ -611,7 +611,7 @@ index 90d4236eb87..13413d64549 100644
 +    // The touch area of a stick used to be a cross, and the diagonal was the corner of that
 +    // cross -- a third nearer the centre than a straight push reaches. So the character
 +    // walked diagonally slower than it walked straight ahead, which is the one thing a
-+    // stick must not do. Panda puts the diagonal on the circle with the rest.
++    // stick must not do. The reference mapper puts the diagonal on the circle with the rest.
 +    ASSERT_TRUE(mMapper.setKeyMap(kGame, kStickSpec));
 +    mMapper.setActivePackage(kGame);
 +

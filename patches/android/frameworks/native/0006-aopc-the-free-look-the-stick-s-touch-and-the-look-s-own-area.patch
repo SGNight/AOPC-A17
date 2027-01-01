@@ -82,7 +82,7 @@ The free look was a hold: the middle mouse button looked around for as long as
 it was down, and the view stopped when the button came up. That was a decision
 of the port's own (0022), and it is the wrong shape for a shooting mode.
 
-Panda's free look is a toggle: one press hides the cursor and brings the view
+The reference mapper's free look is a toggle: one press hides the cursor and brings the view
 on, and the next press gives it back. The view keeps following the mouse with
 nothing held down, which is what a shooter wants -- the player lets go of the
 button and keeps looking around.
@@ -117,7 +117,7 @@ Change-Id: I214d7d792d958cce62ffee0a4ab7627ab5a0cfca
 The look's pan area was the engine's own: the largest box around the
 anchor that still fits on the screen, so a look in the middle of the
 screen could pan the whole screen and a look at 0.62 could pan 0.38 of
-it. Panda's is a fixed rectangle -- the anchor plus or minus 0.2 across
+it. The reference mapper's is a fixed rectangle -- the anchor plus or minus 0.2 across
 and 0.1 to 0.9 up -- and the player can set it.
 
 So the rectangle is in the record now: four edges, in fractions of the
@@ -229,7 +229,7 @@ index ee726aea3c2..d58c3e1687c 100644
 +     * The area the look may pan inside, in fractions of the screen: four edges.
 +     *
 +     * <p>It is the player's, and it is four edges and not a radius because the area is not
-+     * always centred on the anchor -- Panda's own is the anchor plus or minus 0.2 across
++     * always centred on the anchor -- the reference mapper's is the anchor plus or minus 0.2 across
 +     * and 0.1 to 0.9 up.
 +     *
 +     * <p>The default is the whole screen, which is the automatic box the engine used before

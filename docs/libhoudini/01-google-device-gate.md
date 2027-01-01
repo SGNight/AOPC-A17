@@ -82,7 +82,7 @@ This picks Google's ANGLE EGL instead of the platform one. On AOPC `ro.hardware.
 
 ## 2. No anti-tamper
 
-* No APK or certificate check. No `PackageManager`, no `signatures`, no `META-INF`, no `CERT.RSA`. The Panda Mouse Pro injector does hash the APK signing block, but that is the app's own anti-tamper, not the bridge's; see [05](05-mesa-drirc.md) for why that matters.
+* No APK or certificate check. No `PackageManager`, no `signatures`, no `META-INF`, no `CERT.RSA`. An app's own anti-tamper may hash the APK signing block, but that is not the bridge's check; see [05](05-mesa-drirc.md) for why that matters.
 * No `/proc/self/maps` scan for injected libraries. The blob has two readers of `/proc/<pid>/maps`, `sub_2A5CE0` and `sub_2A6650`, and both are generic map enumerators used to find a loaded object's base.
 * No `gDebuggerPresent`-style checks. The string `gDebuggerPresent` exists in `.rodata` at `0x5D19CF` but is a symbol name, not a comparison.
 * No `LD_PRELOAD` gate. `setenv("LD_PRELOAD", …)` at `0x31B5B0` is the loader's own plumbing for translated child processes.

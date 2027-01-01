@@ -48,7 +48,7 @@ The apparent x86_64/ARM discriminator in the loader path is therefore the per-th
 
 The x86_64 `dlsym` never reaches the donor's linker at all, so there is nothing to discriminate. Three measurements on AOPC, 2026-12-23:
 
-1. The donor does not hijack the x86_64 loader code. In a running translated app process (`com.panda.mouse`), the x86_64 `linker64` (512 KB of `r-xp`) and `libdl.so` (4 KB of `r-xp`) were read out of `/proc/<pid>/mem` and compared with the files on disk:
+1. The donor does not hijack the x86_64 loader code. In a running translated app process, the x86_64 `linker64` (512 KB of `r-xp`) and `libdl.so` (4 KB of `r-xp`) were read out of `/proc/<pid>/mem` and compared with the files on disk:
 
 ```
 linker64  mapping eec48c0e…28  file  eec48c0e…28   (the same)
@@ -100,7 +100,7 @@ So the offsets below are the offsets that run.
 ```
 signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0000000000000058 (read)
 Cause: null pointer dereference
-com.panda.mouse (pid 4606), tid 10423
+translated app (pid 4606), tid 10423
 
 rdi 0000000000000058   r14 0000000000000058   r15 0000000000000000   rbx 0000000000000000
 #00 agent+0xf9d920   #01 agent+0xf9d5af
@@ -132,11 +132,11 @@ The loader is not on this path. The chain touches the agent's own module list, b
 
 The attach works against an x86_64 process (`system_server`: five hooks, 59 hits in the earlier round) and dies against a translated process. The two inputs the list builder reads differ measurably:
 
-| | x86_64 (`system_server`) | translated (`com.panda.mouse`) |
+| | x86_64 (`system_server`) | translated app |
 |---|---|---|
 | `/proc/self/maps` | 4,000-odd lines | 4,195 lines, 382 distinct `.so` |
 | the app's own arm64 libraries | none | 55 mappings of `/system/lib64/arm64/*.so` (`libdl.so`, `ld-android.so`, …) at the translator's `0x4000200…` region |
-| `/proc/self/cmdline` | `system_server` | `com.panda.mouse` |
+| `/proc/self/cmdline` | `system_server` | the app package |
 | the main module | `/system/bin/app_process64`, the same first mappings as the translated process | the same |
 
 The translated process's map carries 55 mappings the x86_64 process's does not: the translator's arm64 app libraries. They are the first difference to test against the list builder.
