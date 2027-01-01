@@ -143,6 +143,7 @@ if [ -f aopc-keymapper/tools/check-identities.py ]; then
         case "$line" in
             error:\ *) fail "${line#error: }" ;;
             warning:\ *) warn "${line#warning: }" ;;
+            note:\ *) info "${line#note: }" ;;
         esac
     done <<< "$IDENT_OUT"
     if [ "$IDENT_RC" -ne 0 ] && [ "$FAILS" -eq "$before" ]; then
