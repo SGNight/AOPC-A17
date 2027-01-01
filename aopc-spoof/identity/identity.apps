@@ -7,14 +7,6 @@
 # is retired -- so the projection does not carry it and the precheck gate
 # allows it as the port's own.
 aopc.osarch.probe
-#
-# The PLAY STORE.  It is armed like a game because it is one in the only sense
-# that matters here: it is the app that decides what a device can install, and it
-# decides that from the ABI list it is told.  Armed, the store is told the port is
-# a Galaxy Tab S9 Ultra (arm64), and it serves the arm64 catalogue -- so an
-# arm64-only game is installable through the real store.  Unarmed, it is told the
-# port is x86_64 and every arm64 game is "not compatible with your device".
-com.android.vending
 com.activision.callofduty.shooter
 com.critical.strike2
 com.dts.freefiremax

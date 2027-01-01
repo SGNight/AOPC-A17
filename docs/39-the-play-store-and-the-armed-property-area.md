@@ -152,3 +152,16 @@ The store's arm64 response also applies to itself and the Play Services it updat
 The cause is the same mechanism: the store is armed, so it tells the catalogue the system is an ARM64 tablet, and the catalogue serves ARM64 variants, including to the store itself. The cost is the translator: ARM64 Play Services runs under it, and its native module crashes with SIGSEGV in `libtflite_gmscore_jni.so` about once per boot session (docs/52).
 
 The image's native x86_64 build cannot take over because of a versionCode: app clients require a newer Play Services than LiteGapps' x86_64 release provides (`error 9`, `SERVICE_VERSION_UPDATE_REQUIRED`), and an ARM64 app cannot load the x86_64 GMS native Dynamite module (`DynamiteModule: Invalid GmsCore APK`). Details and measurements are in [07-gapps](07-gapps.md).
+
+
+## The store is unarmed again (2027-01-01)
+
+`com.android.vending` is no longer in the identity app list
+(`android_17/device/aopc/aopc/identity/identity.apps`). Armed, the store told
+the catalogue the device was an ARM64 tablet and pulled its own ARM64 build and
+ARM64 Play Services; Play Services then ran under the translator and its
+native module crashed on every boot session ([doc 07](07-gapps.md)). Unarmed,
+the store sees the system's `x86_64` ABI list again, and the arm64 catalogue
+path documented above no longer applies. Its drirc entry stays, so its GL and
+Vulkan identity is unchanged. The catalogue result and the installed versions
+after this change are unmeasured until an image built from it boots.

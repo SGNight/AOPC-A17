@@ -94,9 +94,8 @@ The drirc (`android_17/device/aopc/aopc/drirc/drirc`): every application entry
 carries the identity (vendor, renderer, version suffix, extension list, EGL
 version and Vulkan fields) and no driver. It carried
 `<option name="dri_driver" value="zink" />` from 2026-12-20 to 2026-12-25;
-that option is gone. The two armed packages the drirc did not name
-(`com.android.vending` and `com.supercell.clashofclans`) now have entries, so
-they keep the identity.
+that option is gone. The two packages the drirc did not name (`com.android.vending` and
+`com.supercell.clashofclans`) now have entries, so they keep the identity.
 
 The property table (`android_17/device/aopc/aopc/identity/identity.env`):
 `debug.mesa.loader.driver.override` and `debug.mesa.shader.cache.max.size` are

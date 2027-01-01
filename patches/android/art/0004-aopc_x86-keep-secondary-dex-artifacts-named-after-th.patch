@@ -1,0 +1,143 @@
+From 6a41a08721b0dd5342864159cb6a90130c3b3b9d Mon Sep 17 00:00:00 2001
+From: Ni8 <thisismycoolid@gmail.com>
+Date: Thu, 31 Dec 2026 22:22:55 -0500
+Subject: [PATCH] aopc_x86: keep secondary dex artifacts named after the code,
+ and cheapen lookup
+
+The first patch named every path under an app's own data directory after
+the ISA the framework gave the app. artd, which writes the artifacts of a
+secondary dex file, has no runtime and so cannot know that ISA; it kept the
+name of the ISA it was given. The runtime looked for a secondary dex's
+artifacts under the app's ABI name and artd wrote them under the code's
+ISA name, so an app that loads a secondary dex never found the compiled
+artifacts and stayed on the JIT.
+
+Only the runtime writes the artifacts of an anonymous dex, so only an
+anonymous dex in an app's data directory is named after the app's ABI. A
+named file keeps the name of the ISA of the code on both ends.
+
+The lookup also ran getenv, a stat of the data directory, the runtime query
+and up to five stats of the native library directory for every dex
+location, including the frameworks and the apexes. It now rejects every
+location that is neither an app install nor an anonymous dex without
+touching the file system, reads the runtime only for an anonymous dex and
+probes the library directory only for an install.
+
+Test: OatFileAssistantUtilsTest.SelectIsaDirName (host test source; the
+tree has no host build on this machine).
+
+Change-Id: I28286dc0927119bef261fc477040a69267cd50d8
+---
+ runtime/oat/oat_file_assistant.cc      | 41 +++++++++++++++++++++-----
+ runtime/oat/oat_file_assistant.h       |  4 ++-
+ runtime/oat/oat_file_assistant_test.cc |  8 +++++
+ 3 files changed, 44 insertions(+), 9 deletions(-)
+
+diff --git a/runtime/oat/oat_file_assistant.cc b/runtime/oat/oat_file_assistant.cc
+index b684133945f..2a59d334fe2 100644
+--- a/runtime/oat/oat_file_assistant.cc
++++ b/runtime/oat/oat_file_assistant.cc
+@@ -106,7 +106,15 @@ static std::string GetAppIsaDirName(const std::string& location) {
+   if (pos == std::string::npos) {
+     return "";
+   }
+-  std::string dir = location.substr(0, pos + 1);
++  std::string_view basename = std::string_view(location).substr(pos + 1);
++  bool is_anonymous_dex = basename.starts_with(kAnonymousDexPrefix);
++
++  // Reject the frameworks, the apexes, the dalvik-cache and every other
++  // location that is neither an app install nor an anonymous dex without
++  // touching the file system.
++  if (!is_anonymous_dex && location.find("/app/") == std::string::npos) {
++    return "";
++  }
+ 
+   std::string error_msg;
+   std::string data_dir = GetAndroidDataSafe(&error_msg);
+@@ -114,18 +122,31 @@ static std::string GetAppIsaDirName(const std::string& location) {
+     return "";
+   }
+ 
++  std::string dir = location.substr(0, pos + 1);
++
+   // The ISA the framework named the app with. The runtime is the app's own
+-  // process, so it is the only place that knows it.
++  // process, so it is the only place that knows it, and only its own
++  // anonymous dex files are named after it. Read it after the cheap path
++  // checks so that artd and the frameworks never pay for it.
+   std::string app_isa_string;
+-  Runtime* runtime = Runtime::Current();
+-  if (runtime != nullptr) {
+-    app_isa_string = runtime->GetAppIsaString();
++  if (is_anonymous_dex &&
++      (dir.starts_with(data_dir + "/user/") || dir.starts_with(data_dir + "/user_de/"))) {
++    Runtime* runtime = Runtime::Current();
++    if (runtime != nullptr) {
++      app_isa_string = runtime->GetAppIsaString();
++    }
++  }
++
++  // Only an install has the native library directory that names its ABI.
++  std::string lib_isa_dir_name;
++  if (dir.starts_with(data_dir + "/app/")) {
++    lib_isa_dir_name = FindLibIsaDirName(dir);
+   }
+ 
+   return OatFileAssistant::SelectIsaDirName(location,
+                                              data_dir,
+                                              app_isa_string,
+-                                             FindLibIsaDirName(dir));
++                                             lib_isa_dir_name);
+ }
+ 
+ std::ostream& operator<<(std::ostream& stream, const OatFileAssistant::OatStatus status) {
+@@ -675,9 +696,13 @@ std::string OatFileAssistant::SelectIsaDirName(const std::string& location,
+ 
+   // The app's own data directory, where the files of an anonymous dex live:
+   // the runtime is the app's own process, so the ISA the framework named the
+-  // app with is the answer.
++  // app with is the answer. A named file in the data directory keeps the
++  // name of the ISA of the code: artd writes the artifacts of a secondary
++  // dex file and has no runtime to learn the app's ABI, so the runtime
++  // looks for them under that name too.
+   if (dir.starts_with(data_dir + "/user/") || dir.starts_with(data_dir + "/user_de/")) {
+-    return app_isa_string;
++    std::string_view basename = std::string_view(location).substr(pos + 1);
++    return basename.starts_with(kAnonymousDexPrefix) ? app_isa_string : "";
+   }
+ 
+   // An app install on the data partition, where the artifacts of the install
+diff --git a/runtime/oat/oat_file_assistant.h b/runtime/oat/oat_file_assistant.h
+index 03f4c34c90c..3c51e80cc5c 100644
+--- a/runtime/oat/oat_file_assistant.h
++++ b/runtime/oat/oat_file_assistant.h
+@@ -371,7 +371,9 @@ class OatFileAssistant {
+   //    live;
+   //  - `app_isa_string`, the ISA the framework named the app with, which is
+   //    where the files of an anonymous dex live, in the app's own data
+-  //    directory.
++  //    directory. Named files in the data directory keep the name of the
++  //    ISA of the code, because artd writes a secondary dex file's
++  //    artifacts and has no runtime to learn the app's ABI.
+   //
+   // `data_dir` is the root of the data partition.
+   EXPORT static std::string SelectIsaDirName(const std::string& location,
+diff --git a/runtime/oat/oat_file_assistant_test.cc b/runtime/oat/oat_file_assistant_test.cc
+index c0dc26990da..75a6464f1bd 100644
+--- a/runtime/oat/oat_file_assistant_test.cc
++++ b/runtime/oat/oat_file_assistant_test.cc
+@@ -1693,6 +1693,14 @@ TEST(OatFileAssistantUtilsTest, SelectIsaDirName) {
+                                                 "/data",
+                                                 /*app_isa_string=*/"",
+                                                 /*lib_isa_dir_name=*/""));
++  // A named secondary dex file in the app's data directory is written by
++  // artd, which has no runtime to learn the app's ABI, so it keeps the name
++  // of the ISA of the code and the runtime looks for it there.
++  EXPECT_EQ("",
++            OatFileAssistant::SelectIsaDirName("/data/user/0/com.example/files/plugin.jar",
++                                                "/data",
++                                                /*app_isa_string=*/"arm64",
++                                                /*lib_isa_dir_name=*/""));
+ 
+   // The image keeps the name of the ISA its artifacts were built for.
+   EXPECT_EQ("",

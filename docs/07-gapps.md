@@ -62,6 +62,11 @@ the translator, and its native module crashes: 44 dropbox entries, all for
 (`lowpool[N]`, fault address 0). This happens about once per boot session and
 predates the current work ([doc 52](52-the-font-crash-in-system-server.md)).
 
+The Play Store was removed from the identity app list on 2027-01-01
+([doc 39](39-the-play-store-and-the-armed-property-area.md)), so it is
+unarmed and sees the system's x86_64 ABI list; the effect on the catalogue is
+unmeasured until an image built from that change boots.
+
 The native x86_64 Play Services from the image cannot be the active version.
 With it active, apps reject it:
 
