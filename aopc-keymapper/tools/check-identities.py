@@ -483,7 +483,7 @@ def main(argv):
         for problem in problems:
             print("error: %s: %s" % (name, problem))
         for note in notes:
-            print("warning: %s: %s" % (name, note))
+            print("note: %s: %s" % (name, note))
         if problems:
             failures += 1
         else:

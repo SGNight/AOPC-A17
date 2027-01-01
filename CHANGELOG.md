@@ -352,3 +352,4 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 
 ## 2027-01-01
 - Fixed the Widevine init rc: `persist.drm.forcel3.enabled=1` was inside the `service` block where init rejected it (`Invalid keyword 'setprop'`); `tools/fetch-widevine.sh` now moves it into `on post-fs-data` after fetching.
+- Precheck: skip `patches/grub` in the git-tree patch-series check (GRUB is a fetched tarball applied by `tools/build-grub.sh`) and report identity-profile cpuinfo notes as info rather than warnings.

@@ -650,6 +650,10 @@ def check_patch_series():
         rel = os.path.relpath(dirpath, os.path.join(ROOT, "patches"))
         if rel.startswith("android" + os.sep):
             rel = rel[len("android") + 1:]
+        if rel == "grub":
+            # GRUB is the pinned tarball tools/build-grub.sh unpacks and
+            # patches into out/grub/src; it is not an AOSP or kernel git tree.
+            continue
         tree = os.path.join(ROOT, "android_17", rel)
         if rel == "linux":
             tree = os.path.join(ROOT, "linux")

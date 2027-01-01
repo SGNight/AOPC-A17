@@ -11053,3 +11053,8 @@ at **L3**.
 - **Fix.** `tools/fetch-widevine.sh` now moves the `setprop` line into an `on post-fs-data` action in the fetched tree; the fix is idempotent when run twice.
 - **Checked.** `bash -n tools/fetch-widevine.sh`; `./tools/precheck.sh` clean; `git diff --check` clean.
 - **Not claimed.** No Android/image rebuild or boot was run on main after this change.
+
+## 2027-01-01 - Precheck: grub patch series and profile notes
+- `tools/precheck-lint.py` mapped `patches/grub` to `android_17/grub` and warned that no tree existed. GRUB is the pinned tarball `tools/build-grub.sh` unpacks and patches under `out/grub/src`; the patch-series order check now skips `grub`.
+- `aopc-keymapper/tools/check-identities.py` printed positive profile cpuinfo notes with a `warning:` prefix; it now prints `note:`, which `tools/precheck.sh` reports as info instead of incrementing WARN.
+- **Checked.** `./tools/precheck.sh`; `python3 aopc-keymapper/tools/check-identities.py` -> all profiles checked, notes printed; `git diff --check` clean.
