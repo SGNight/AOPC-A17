@@ -8,7 +8,7 @@ Live versions: kernel **v7.3.11** + `patches/linux/`, **Mesa 26.3.3**, adb over 
 
 ## Rules that matter most
 
-- **Ask the owner before expensive or destructive operations**: `./build.sh android|image|kernel|mesa|sync`, rebooting the port, or writing the port's disk. Full `./build.sh android` takes **3–5 h**, incremental `m` **1–2 h**, and `soong_build` OOMs around 28 GB RSS — **one build at a time**, `JOBS=4` on this host (soong clamped to 4, kernel to 16). Never pass `-j$(nproc)`. **Cheap local checks need no permission**: precheck, typechecks, rules checks, host tests, keymap validator and spoof drift.
+- **Ask the owner before expensive or destructive operations**: `./build.sh android|image|kernel|mesa|sync`, rebooting the port, or writing the port's disk. Full `./build.sh android` takes **3–5 h**, incremental `m` **1–2 h**, and `soong_build` OOMs around 28 GB RSS — **one build at a time**, `-j16` on this host (soong and kernel clamped to 16). Never pass `-j$(nproc)`. **Cheap local checks need no permission**: precheck, typechecks, rules checks, host tests, keymap validator and spoof drift.
 - **Go incremental first.** App-only builds, shell checks and hot-swap scripts are seconds–minutes vs hours. An app-only APK is *not* the image — `./build.sh android` remains the shipping path.
 - **A change in an upstream tree is a patch, not an edit.** `android_17/` and `linux/` are pinned upstream checkouts. Commit inside the tree, then export with `git format-patch` into `patches/android/<manifest project path>/NNNN-*.patch` or `patches/linux/NNNN-*.patch` (sequential per directory; the relative path to the repo root depends on tree depth — see `patches/README.md`). `./build.sh sync patches` applies them and skips subjects already in git log. A hand edit is deleted by the next sync; an applied patch must be tracked in git.
 - **Commit only your own work.** Read `git status` before starting and before committing; this tree is shared. Stage explicit paths (`git add <path> ...`), never `git add -A` or `git add .` — under an ignored directory those exit 0 having silently dropped files. Never `git checkout`/`restore`/`stash`/`reset --hard`/`clean` over paths you did not change. Never rebase, amend, squash or reword another author's commit. Branch from `main`; never push to `main`; ask the owner before pushing anywhere.
@@ -35,7 +35,7 @@ Order is mandatory: **`sync → mesa → kernel → android → image → run`**
 ./build.sh kernel-config
 ```
 
-Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤4), `ANDROID_TARGET` (a wrong target *succeeds* into another product directory — check the printed `TARGET_PRODUCT`), `USE_LLVM=1`, `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU=0`, `DEBUG=1`, `GOMEMLIMIT` (off by default).
+Env overrides: `JOBS`, `KERNEL_JOBS` (≤16), `SOONG_JOBS` (≤16), `ANDROID_TARGET` (a wrong target *succeeds* into another product directory — check the printed `TARGET_PRODUCT`), `USE_LLVM=1`, `DRIVERS`, `VULKAN_DRIVERS`, `ABIS`, `KSU=0`, `DEBUG=1`, `GOMEMLIMIT` (off by default).
 
 `./tools/precheck.sh` is fast and runs automatically as `--all` in `kernel`/`android`/`image` builds. Modes: changed vs `HEAD` (default), `--all`, explicit files. It catches XML errors (including `--` in comments), bad/stale patch or staged copies, broken keymaps/identities, spoof drift, framework-API misuse and more. `WARN` does not fail; `FAIL` does.
 

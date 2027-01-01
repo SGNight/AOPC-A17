@@ -354,3 +354,4 @@ Short day-by-day summary of the port (newest at the bottom). Detailed notes and 
 - Fixed the Widevine init rc: `persist.drm.forcel3.enabled=1` was inside the `service` block where init rejected it (`Invalid keyword 'setprop'`); `tools/fetch-widevine.sh` now moves it into `on post-fs-data` after fetching.
 - Precheck: skip `patches/grub` in the git-tree patch-series check (GRUB is a fetched tarball applied by `tools/build-grub.sh`) and report identity-profile cpuinfo notes as info rather than warnings.
 - Precheck: removed dead checks that always warned about the retired `tools/aopc-spoof` module; live serial, build-id, release-codename, API-level, path-policy and cpuinfo checks remain, and precheck reports 0 warnings.
+- Build defaults: raised the Soong job clamp from 4 to 16, so `./build.sh android` now runs `-j16` (kernel and Soong both capped at 16; never use `-j$(nproc)`).

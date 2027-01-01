@@ -11064,3 +11064,8 @@ at **L3**.
 - Kept the live checks from the same section: serialno vs `FAKE_SERIAL`, display id vs `BUILD_ID`, release codename `AOPC`, `ro.vendor.api_level` pin, path policy, guest cpuinfo, and the rest. The API-level check now runs unconditionally when `aopc.mk` exists.
 - **Checked.** `bash -n tools/precheck.sh`; `./tools/precheck.sh` -> `precheck clean (0 warn)`; `git diff --check` clean.
 - **Not claimed.** The removed module comparisons are not replaced by equivalent checks; no build or device test was performed.
+
+## 2027-01-01 - Build parallelism is -j16
+- `build.sh`: raised the default Soong ceiling from 4 to 16 (`SOONG_JOBS=min(JOBS,16)`), matching the kernel clamp. A plain `./build.sh android` on this 24-core host now runs `-j16`; `SOONG_JOBS` and `KERNEL_JOBS` still override.
+- Updated `docs/02-building.md` and `AGENTS.md` to say `-j16` for both targets, with the OOM/swap caveat and the no `-j$(nproc)` rule preserved.
+- **Checked.** `bash -n build.sh`; `./tools/precheck.sh` unchanged clean; build restarted at `-j16` (see build log).

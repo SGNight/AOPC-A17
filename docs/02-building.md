@@ -10,7 +10,7 @@ Run steps in this order: `sync -> mesa -> kernel -> android -> image -> run`.
 | sync | `./build.sh sync [aosp\|kernel\|patches\|verify]` | `JOBS=32`, `REFERENCE=<path>` (reuse git objects), `PINNED=0` |
 | mesa | `./build.sh mesa` | `DRIVERS=iris,radeonsi,nouveau,virgl,softpipe,zink`, `VULKAN_DRIVERS=nouveau`, `ABIS="x86_64 x86"`, `BINDGEN=<path>`, `JOBS` |
 | kernel | `./build.sh kernel [kernel-config]` | clamped to `min(JOBS,16)`; override with `KERNEL_JOBS`; `USE_LLVM=1` mandatory |
-| android | `./build.sh android` | `ANDROID_TARGET=aopc-trunk_staging-userdebug`; clamped to `min(JOBS,4)`, override with `SOONG_JOBS` |
+| android | `./build.sh android` | `ANDROID_TARGET=aopc-trunk_staging-userdebug`; clamped to `min(JOBS,16)`, override with `SOONG_JOBS` |
 | image | `./build.sh image` | `DISK_SIZE_MB=14336`, `SYSTEM_MB=6144`, `GRUB_DEFAULT=2` (the verbose entry is default), `KERNEL_EXTRA_ARGS` |
 | run | `./build.sh run` or `qemu.sh` | `GPU=virgl`, `DISPLAY_MODE=auto\|gtk\|vnc\|none`, `ADB_PORT=5555`, `CPUS=8`, `MEM=8G` |
 | test | `./build.sh test` | `TIMEOUT=600` |
@@ -22,9 +22,11 @@ and takes about 4 h 45 min. An incremental `m` takes 1 to 2 hours (measured
 runs: 02:21:30 and 01:47:59). The 30 to 45 minute figure in older PC notes
 belongs to a 192-core, 246 GB machine, not this one.
 
-The job clamps are enforced in `build.sh`: `KERNEL_JOBS` is capped at 16 and
-`SOONG_JOBS` at 4, and the effective values are printed under `jobs`. Without
-the Soong clamp, `soong_build` ran out of memory at about 28 GB RSS.
+The job clamps are enforced in `build.sh`: `KERNEL_JOBS` and `SOONG_JOBS` are
+both capped at 16, and the effective values are printed under `jobs`. The owner
+chose `-j16` for both targets on 2026-12-31; `soong_build` can still run out of
+memory at about 28 GB RSS, so the 63 GB swap must stay available. Never use
+`-j$(nproc)`.
 
 ## What a fresh clone does not have
 
@@ -174,7 +176,7 @@ free. Use `dnf`, not `apt`; some scripts print apt advice that does not apply.
 - Mesa uses `~/.cargo/bin/bindgen` (0.73.2) through `BINDGEN`. Do not overwrite
   `out/soong/host/linux-x86/bin/bindgen`, which Soong needs.
 - `soong_build` runs out of memory at about 28 GB RSS, so use swap, keep
-  `JOBS=4` (the default clamp), and leave `GOMEMLIMIT` unset.
+  the default `-j16` clamp (choose `JOBS=16`), and leave `GOMEMLIMIT` unset.
 - Never use `-j$(nproc)`; use at most `-j16` and run one build at a time.
 - New stable kernel tags need the `stable` remote (`torvalds/linux` has none).
 - Run long jobs detached, for example
